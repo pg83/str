@@ -35,7 +35,7 @@ def load(path):
     traces = collections.defaultdict(dict)
     with gzip.open(path, 'rt') as f:
         for r in csv.DictReader(f):
-            if r['regime'] == 'trace':
+            if r['regime'] == 'trace' and r['prim'] != 'lib':  # the kernels' rows; a run with --libs has the whole tables' too
                 traces[r['scenario'][6:]][r['kernel']] = float(r['med_ns'])
     return traces
 
