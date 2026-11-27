@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The lab's outside inputs, pinned by sha256, fetched into one directory.
 
-    deps.py --out DIR
+    deps.py --out DIR [--only NAME,...]
 
 Nothing of these is kept in the repository; every file is checked against its
-hash, every URL list has a fallback that serves the same bytes:
+hash, every URL list has a fallback that serves the same bytes (--only: those
+files alone, musl.tar.gz for dev/musl.py):
   libc6-dev.deb, libgcc-dev.deb  Debian's static glibc 2.44 (the C runtime of
                                  kbench and every IFUNC variant as a kernel)
                                  and gcc's startup objects and libgcc;
@@ -73,13 +74,20 @@ def lock(name):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True, type=Path)
+    ap.add_argument('--only', help='comma list of the files to fetch (default: every one)')
     args = ap.parse_args()
+    only = set(args.only.split(',')) if args.only else set(FILES) | set(TREES)
+    unknown = only - set(FILES) - set(TREES)
+    if unknown:
+        raise SystemExit('deps.py: no such file: %s' % ', '.join(sorted(unknown)))
     args.out.mkdir(parents=True, exist_ok=True)
     for name, (sha, urls) in FILES.items():
         path = args.out / name
-        if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+        if name in only and (not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha):
             path.write_bytes(download(urls, sha))
     for name, (lockfile, pattern) in TREES.items():
+        if name not in only:
+            continue
         commit, entries = lock(lockfile)
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as tar:

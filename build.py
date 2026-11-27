@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 
 import build
@@ -62,15 +63,43 @@ libstr_wasm2o = command(
     color="cyan",
 )
 
-# tst/test.c against the C library of the host: every level the host supports, and the dispatched table.
-test = program(
+# musl from its release tarball (dev/musl.py; the tarball pinned in dev/lab/deps.py): the C library
+# of the test binaries, so that the test's reference functions and everything else of a C library
+# they run on are this musl on every host, never the host's own. CC by its path: the compiler is in
+# the nodes' uids, as program() pins it.
+CC = shutil.which(os.environ.get("CC", "cc")) or os.environ.get("CC", "cc")
+musl_src = command(
+    name="musl_src",
+    inputs=["$(S)/dev/lab/deps.py"],
+    outputs=["$(B)/musl/musl.tar.gz"],
+    cmd=["python3", "$(S)/dev/lab/deps.py", "--out", "$(B)/musl", "--only", "musl.tar.gz"],
+    descr="FE",
+    color="yellow",
+    local=True,
+)
+musl = command(
+    name="musl",
+    inputs=["$(S)/dev/musl.py"],
+    outputs=["$(B)/musl/root"],
+    deps=[musl_src],
+    cmd=["python3", "$(S)/dev/musl.py", "build", "--tarball", "$(B)/musl/musl.tar.gz", "--cc", CC, "--out", "$(B)/musl/root"],
+    descr="MU",
+    color="cyan",
+)
+MUSL_CC = ["python3", "$(S)/dev/musl.py", "cc", "--root", "$(B)/musl/root", "--cc", CC]
+MUSL_LD = ["python3", "$(S)/dev/musl.py", "link", "--root", "$(B)/musl/root", "--cc", CC]
+
+# tst/test.c against musl: every level the host supports, and the dispatched table.
+test = command(
     name="test",
-    output="$(B)/test",
-    srcs=["$(S)/tst/test.c"],
-    includes=["$(S)"],
-    cflags=["-Wall"],
-    ldflags=["-no-pie"],
-    deps=[libstr],
+    inputs=["$(S)/tst/test.c", "$(S)/common.h", "$(S)/dev/musl.py"],
+    outputs=["$(B)/test"],
+    deps=[libstr, musl],
+    cmd=[[*MUSL_CC, "-O3", "-fno-builtin", "-fno-stack-protector", "-fomit-frame-pointer", "-fno-pic", "-fno-pie", "-Wall", "-I", "$(S)", "-c",
+          "$(S)/tst/test.c", "-o", "$(B)/test.o"],
+         [*MUSL_LD, "-o", "$(B)/test", "$(B)/test.o", "$(B)/libstr.a"]],
+    descr="LD",
+    color="cyan",
 )
 
 checks = [
@@ -103,12 +132,13 @@ checks = [
         descr="CK",
         color="light-green",
     ),
-    # The decoder and emitter against every unit at every optimization level.
+    # The decoder and emitter against every unit at every optimization level (CC on musl's headers).
     command(
         name="check_roundtrip",
         inputs=[*build.glob("$(S)/dev/*.py"), "$(S)/tst/roundtrip.py", *build.glob("$(S)/*.c"), "$(S)/common.h"],
         outputs=["$(B)/checks/roundtrip.txt"],
-        cmd=["sh", "-c", 'python3 "$0" --out "$1" > "$2"', "$(S)/tst/roundtrip.py", "$(B)/roundtrip", "$(B)/checks/roundtrip.txt"],
+        deps=[musl],
+        cmd=["sh", "-c", 'python3 "$0" --cc "$1" --out "$2" > "$3"', "$(S)/tst/roundtrip.py", " ".join(MUSL_CC), "$(B)/roundtrip", "$(B)/checks/roundtrip.txt"],
         descr="CK",
         color="light-green",
     ),
