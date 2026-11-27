@@ -60,4 +60,29 @@ extern const char kl_base_rev[];
    a primitive (the address of memcpy & co. in a static binary is an IPLT stub). */
 const char *glibc_variant(void *p);
 void *resolved_glibc(void *entry);
+
+/* strbench's variants of ours (lab.py --alt): the whole library again, its names
+   prefixed with the variant's, every function's entry at one place in its 64-byte
+   line (strcc.py --phase): p0, p16, p32, p48. None in kbench. */
+typedef struct {
+    const char *name;
+    const struct str_config *configs;
+    unsigned nconfigs;
+    struct str_table *table;
+} KlAlt;
+
+extern const KlAlt kl_alts[];
+extern const unsigned kl_nalts;
+
+/* glibc's entries, the primitives in P_* order and then the derived functions in
+   D_* order (the C library's own memcpy & co. in kbench; strbench's island's
+   glibc_memcpy & co.); its setup, which strbench needs before any call of them
+   (its init_cpu_features, then its IFUNC slots filled; kbench's C library did
+   both itself); the cache sizes and thresholds it chose, as JSON members. */
+extern void *const kl_glibc_entries[P_N + D_N];
+void kl_glibc_init(void);
+int kl_glibc_facts(char *out, size_t cap);
+extern const int kl_portable;    /* strbench: musl, glibc an island, the plan the default */
+extern const char kl_build_id[]; /* libstr.a's and the lab's sources' digests */
+extern const char kl_licenses[]; /* strbench --licenses: what it carries of others' code, under which terms */
 #endif

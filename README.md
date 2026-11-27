@@ -21,6 +21,7 @@ routines.
 ./build -j8 libstr             # .build/libstr.a; Python only
 ./build -j8 libstr_wasm2o      # .build/wasm2o/libstr.o: the same code for pizdos's wasm2o
 ./build -j8 checks             # compiler tests, C test driver (on musl built from its tarball), decoder round-trip, the wasm2o contract
+./build -j8 strbench           # .build/strbench/strbench: the lab in one static binary, for any x86-64 Linux (dev/lab/README.md)
 ```
 
 ## Results

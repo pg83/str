@@ -21,6 +21,7 @@
  */
 #define _GNU_SOURCE
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,14 +29,44 @@
 #include <strings.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "common.h"
 #include "dev/lab/kl.h"
+#include "dev/lab/workload.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "kbench: %s:%d: %s\n", __FILE__, __LINE__, #x); exit(2); } } while (0)
+
+/* Every line of results goes out here: counted and summed (CRC-32), so that the
+   plan's last line (--auto) tells whether what comes back is what was written. */
+static uint32_t out_crc = 0xffffffffu;
+static uint64_t out_lines, out_bytes;
+
+static void out(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void out(const char *fmt, ...) {
+    char buf[16384];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    CHECK(n >= 0 && (size_t)n < sizeof buf);
+
+    for (int i = 0; i < n; i++) {
+        out_crc ^= (u8)buf[i];
+
+        for (int b = 0; b < 8; b++) {
+            out_crc = (out_crc >> 1) ^ (0xedb88320u & (0u - (out_crc & 1)));
+        }
+
+        out_lines += buf[i] == '\n';
+    }
+
+    out_bytes += (uint64_t)n;
+    fwrite(buf, 1, (size_t)n, stdout);
+}
 
 static const char *PN[P_N] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen"};
 static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen",
@@ -173,6 +204,7 @@ typedef struct {
     double s[64]; /* this cell's samples */
     uint64_t sum; /* a trace's checksum */
     double ghz[64]; /* the core's average clock in each trace pass, when the MSRs can be read */
+    double own;     /* the median ns a call on its primitive's own trace (0: not run) */
 } Kernel;
 
 static Kernel *K;
@@ -354,6 +386,28 @@ static void build_kernels(void) {
             k->fn = ((void *const *)&k->table)[p];
             unsigned n = kl_base_configs[c].needs;
             k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
+        }
+
+        /* strbench's variants (lab.py --alt): the host's configuration of each, the
+           same code with every entry at one place in its line */
+
+        for (unsigned a = 0; a < kl_nalts; a++) {
+            for (unsigned c = 0; c < kl_alts[a].nconfigs; c++) {
+                if (strcmp(kl_alts[a].configs[c].name, base_config->name)) {
+                    continue;
+                }
+
+                Kernel *k = add_kernel();
+                snprintf(k->name, sizeof k->name, "alt/%s/%s", kl_alts[a].name, kl_alts[a].configs[c].name);
+                k->origin = "alt";
+                k->prim = p;
+                k->ours = 1;
+                k->table = kl_alts[a].configs[c].table;
+                k->tgt = kl_alts[a].table;
+                k->fn = ((void *const *)&k->table)[p];
+                unsigned n = kl_alts[a].configs[c].needs;
+                k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
+            }
         }
 
         if (!have_ours(p, &plain)) {
@@ -1294,6 +1348,14 @@ static int cmp_double(const void *a, const void *b) {
 
 static int samples = 5;
 static double target_ns = 40000;
+/* --auto's matrix: a line a cell, the kernels' minima in the order of the primitive's MK line */
+static int compact;
+
+/* ns a call in three digits or so: the matrix's figures, short */
+static const char *num(double v, char *buf, size_t cap) {
+    snprintf(buf, cap, v < 10 ? "%.2f" : v < 100 ? "%.1f" : "%.0f", v);
+    return buf;
+}
 
 static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
     int lat = !strcmp(regime, "lat");
@@ -1353,7 +1415,21 @@ static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
         memcpy(v, k->s, samples * sizeof *v);
         qsort(v, samples, sizeof *v, cmp_double);
         k->est = v[0];
-        printf("%s,%s,%s,%zu,%s,%s,%.4f,%.4f,%zu,,\n", PN[c->prim], c->scenario, regime, c->n, c->aname, k->name, v[0], v[samples / 2], k->iters);
+
+        if (!compact) {
+            out("%s,%s,%s,%zu,%s,%s,%.4f,%.4f,%zu,,\n", PN[c->prim], c->scenario, regime, c->n, c->aname, k->name, v[0], v[samples / 2], k->iters);
+        }
+    }
+
+    if (compact) {
+        char line[8192], b[32];
+        size_t w = (size_t)snprintf(line, sizeof line, "M,%s,%s,%s,%zu,%s", PN[c->prim], c->scenario, regime, c->n, c->aname);
+
+        for (int i = 0; i < nk && w < sizeof line - 32; i++) {
+            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", num(ks[i]->est, b, sizeof b));
+        }
+
+        out("%s\n", line);
     }
 }
 
@@ -1558,6 +1634,17 @@ static void matrix(const char *regimes) {
             continue;
         }
 
+        if (compact) {
+            char line[16384];
+            size_t w = (size_t)snprintf(line, sizeof line, "MK,%s,%d", PN[p], nk);
+
+            for (int i = 0; i < nk && w < sizeof line - 256; i++) {
+                w += (size_t)snprintf(line + w, sizeof line - w, ",%s", ks[i]->name);
+            }
+
+            out("%s\n", line);
+        }
+
         const char *sc[8];
         int nsc = scenarios(p, sc);
         char rbuf[64];
@@ -1608,7 +1695,7 @@ static void matrix(const char *regimes) {
 
 /* -------------------------------------------------------------- the traces */
 
-typedef struct { uint8_t op, pad[3]; uint32_t n; uint64_t a, b; } Rec;
+typedef WRec Rec; /* workload.h: {u8 op, pad[3]; u32 n; u64 a, b} */
 /* W_MEMCPY_DST: a memcpy with both objects in dst (pizdos.py trace: a program's
    memory is one), as W_MEMMOVE_OVL is a memmove's. From W_BCMP on derived.c's
    functions (workload.py OPS, the same order), in the mixed trace and their own
@@ -1909,13 +1996,16 @@ static void build_tables(void) {
 
     Table *g = &tables[ntables++];
     snprintf(g->name, sizeof g->name, "glibc/dispatch");
-    void *const pub[] = {resolved_glibc((void *)memcpy), resolved_glibc((void *)memmove), resolved_glibc((void *)memset), resolved_glibc((void *)memcmp),
-                         resolved_glibc((void *)strlen), resolved_glibc((void *)strcpy), resolved_glibc((void *)strcat), resolved_glibc((void *)strcmp),
-                         resolved_glibc((void *)strspn), resolved_glibc((void *)strcspn), resolved_glibc((void *)memchr), resolved_glibc((void *)strnlen)};
-    void *const der[D_N] = {resolved_glibc((void *)bcmp), resolved_glibc((void *)bcopy), resolved_glibc((void *)bzero), resolved_glibc((void *)mempcpy),
-                            resolved_glibc((void *)strncat), resolved_glibc((void *)strlcpy), resolved_glibc((void *)strlcat),
-                            resolved_glibc((void *)strpbrk), resolved_glibc((void *)strsep), resolved_glibc((void *)strtok), resolved_glibc((void *)strtok_r),
-                            resolved_glibc((void *)memmem), resolved_glibc((void *)strstr)};
+    void *pub[P_N], *der[D_N];
+
+    for (int p = 0; p < P_N; p++) {
+        pub[p] = resolved_glibc(kl_glibc_entries[p]);
+    }
+
+    for (int d = 0; d < D_N; d++) {
+        der[d] = resolved_glibc(kl_glibc_entries[P_N + d]);
+    }
+
     memcpy(&g->t, pub, sizeof pub);
     memcpy(g->d, der, sizeof der);
 
@@ -2215,11 +2305,33 @@ static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x 
             pmu_stop(pm, sizeof pm, (double)(count * x->iters));
         }
 
-        printf("lib,trace:%s,trace,%" PRIu64 ",-,%s,%.4f,%.4f,%zu,%.3f,%s\n", name, count, tables[i].name, v[0], v[np / 2], tables[i].iters, g[np / 2], pm);
+        out("lib,trace:%s,trace,%" PRIu64 ",-,%s,%.4f,%.4f,%zu,%.3f,%s\n", name, count, tables[i].name, v[0], v[np / 2], tables[i].iters, g[np / 2], pm);
     }
 
     fflush(stdout);
     fprintf(stderr, "trace %s: %d tables, %ld s\n", name, non, (long)(time(0) - t0));
+}
+
+/* --traces: the traces to run, by name (default every one); --tables-only: of each, the
+   whole tables alone (--auto's tuned table on the mixed trace) */
+static const char *tfilter;
+static int tables_only;
+
+static int trace_wanted(const char *name) {
+    if (!tfilter) {
+        return 1;
+    }
+
+    char buf[1024], *sv;
+    snprintf(buf, sizeof buf, "%s", tfilter);
+
+    for (char *t = strtok_r(buf, ",", &sv); t; t = strtok_r(0, ",", &sv)) {
+        if (!strcmp(t, name)) {
+            return 1;
+        }
+    }
+
+    return 0;
 }
 
 /* The primitive a trace calls, by its name: NAME, or NAME/... for a part of
@@ -2270,61 +2382,74 @@ static size_t written(const Rec *recs, uint64_t count, size_t dsz) {
     return end < dsz ? end : dsz;
 }
 
-static void traces(const char *path, int passes) {
+/* A workload file (workload.py's format, version 1 to 3: the pools, then the traces) into
+   memory; *zero for version 2 (pizdos.py trace, bigfill.py): the pools zeros, not in the
+   file, a run resetting only what its trace writes. */
+static void load_workload(const char *path, Workload *w, int *zero) {
     FILE *f = fopen(path, "rb");
     CHECK(f);
     char magic[4];
     uint32_t version, ntraces;
-    uint64_t ssz, dsz;
+    memset(w, 0, sizeof *w);
     CHECK(fread(magic, 1, 4, f) == 4 && !memcmp(magic, "STRW", 4));
-    CHECK(fread(&version, 4, 1, f) == 1 && fread(&ssz, 8, 1, f) == 1 && fread(&dsz, 8, 1, f) == 1 && fread(&ntraces, 4, 1, f) == 1 &&
-          version >= 1 && version <= 3);
-    /* version 3: each pool continues in zeros, not in the file (the workload's tail of large blocks) */
-    uint64_t szero = 0, dzero = 0;
+    CHECK(fread(&version, 4, 1, f) == 1 && fread(&w->src_size, 8, 1, f) == 1 && fread(&w->dst_size, 8, 1, f) == 1 && fread(&ntraces, 4, 1, f) == 1 &&
+          version >= 1 && version <= 3 && ntraces <= sizeof w->traces / sizeof *w->traces);
 
+    /* version 3: each pool continues in zeros, not in the file (the workload's tail of large blocks) */
     if (version == 3) {
-        CHECK(fread(&szero, 8, 1, f) == 1 && fread(&dzero, 8, 1, f) == 1);
+        CHECK(fread(&w->src_zeros, 8, 1, f) == 1 && fread(&w->dst_zeros, 8, 1, f) == 1);
     }
 
-    u8x *src, *dst, *image;
-    CHECK(!posix_memalign((void **)&src, 4096, ssz + szero) && !posix_memalign((void **)&dst, 4096, dsz + dzero) &&
-          !posix_memalign((void **)&image, 4096, dsz + dzero));
+    *zero = version == 2;
+    CHECK((w->src = calloc(1, w->src_size + 1)) && (w->dst = calloc(1, w->dst_size + 1)));
 
     if (version != 2) {
-        CHECK(fread(src, 1, ssz, f) == ssz && fread(image, 1, dsz, f) == dsz);
-        memset(src + ssz, 0, szero);
-        memset(image + dsz, 0, dzero);
-        ssz += szero;
-        dsz += dzero;
-    } else {
-        /* version 2 (pizdos.py trace: programs' calls of memcpy, memmove and
-           memset, whose bytes do not matter): the pools are zeros, not in the
-           file, and a run resets only the part of dst its trace writes, which
-           may be a small part of pools sized for the largest */
-        memset(src, 0, ssz);
-        memset(image, 0, dsz);
+        CHECK(fread(w->src, 1, w->src_size, f) == w->src_size && fread(w->dst, 1, w->dst_size, f) == w->dst_size);
     }
+
+    for (uint32_t t = 0; t < ntraces; t++) {
+        WTrace *x = &w->traces[w->ntraces++];
+        uint32_t nl;
+        CHECK(fread(&nl, 4, 1, f) == 1 && nl < sizeof x->name && fread(x->name, 1, nl, f) == nl);
+        x->name[nl] = 0;
+        CHECK(fread(&x->count, 8, 1, f) == 1);
+        x->recs = malloc(x->count * sizeof *x->recs + 1);
+        CHECK(x->recs && fread(x->recs, sizeof *x->recs, x->count, f) == x->count);
+    }
+
+    fclose(f);
+}
+
+static void traces(const Workload *w, int zero, int passes) {
+    uint64_t ssz = w->src_size, dsz = w->dst_size;
+    u8x *src, *dst, *image;
+    CHECK(!posix_memalign((void **)&src, 4096, ssz + w->src_zeros) && !posix_memalign((void **)&dst, 4096, dsz + w->dst_zeros) &&
+          !posix_memalign((void **)&image, 4096, dsz + w->dst_zeros));
+    memcpy(src, w->src, ssz);
+    memcpy(image, w->dst, dsz);
+    memset(src + ssz, 0, w->src_zeros);
+    memset(image + dsz, 0, w->dst_zeros);
+    ssz += w->src_zeros;
+    dsz += w->dst_zeros;
 
     Kernel **ks = malloc(NK * sizeof *ks);
 
-    for (uint32_t t = 0; t < ntraces; t++) {
-        uint32_t nl;
-        char name[64];
-        uint64_t count;
-        CHECK(fread(&nl, 4, 1, f) == 1 && nl < 64 && fread(name, 1, nl, f) == nl);
-        name[nl] = 0;
-        CHECK(fread(&count, 8, 1, f) == 1);
-        Rec *recs = malloc(count * sizeof *recs);
-        CHECK(recs && fread(recs, sizeof *recs, count, f) == count);
+    for (int t = 0; t < w->ntraces; t++) {
+        const char *name = w->traces[t].name;
+        uint64_t count = w->traces[t].count;
+        const Rec *recs = w->traces[t].recs;
         int p = trace_prim(name);
-        size_t reset = version != 2 ? dsz : written(recs, count, dsz);
+        size_t reset = !zero ? dsz : written(recs, count, dsz);
+
+        if (!trace_wanted(name)) {
+            continue;
+        }
 
         if (count && (want_libs || (want_mixed && !strcmp(name, "mixed")))) {
             tables_trace(name, recs, count, src, dst, image, reset, passes);
         }
 
-        if (p < 0 || !want_prim[p] || !count) {
-            free(recs);
+        if (p < 0 || !want_prim[p] || !count || tables_only) {
             continue;
         }
 
@@ -2414,15 +2539,21 @@ static void traces(const char *path, int passes) {
                 pmu_stop(pm, sizeof pm, (double)(count * k->iters));
             }
 
-            printf("%s,trace:%s,trace,%" PRIu64 ",-,%s,%.4f,%.4f,%zu,%.3f,%s\n", PN[p], name, count, ks[i]->name, v[0], v[np / 2], ks[i]->iters, g[np / 2], pm);
+            out("%s,trace:%s,trace,%" PRIu64 ",-,%s,%.4f,%.4f,%zu,%.3f,%s\n", PN[p], name, count, ks[i]->name, v[0], v[np / 2], ks[i]->iters, g[np / 2], pm);
+
+            if (!strcmp(name, PN[p])) {
+                ks[i]->own = v[np / 2]; /* its primitive's own trace: what --auto's tuning weighs */
+            }
         }
 
         fflush(stdout);
         fprintf(stderr, "trace %s: %d kernels, %ld s\n", name, nk, (long)(time(0) - t0));
-        free(recs);
     }
 
     free(ks);
+    free(src);
+    free(dst);
+    free(image);
 }
 
 /* -------------------------------------------------------------------- main */
@@ -2498,11 +2629,9 @@ static void meta(const char *path) {
     CHECK(f);
     fprintf(f, "{\n \"brand\": \"%s\",\n \"features\": %u,\n \"clock_ghz\": [%.3f, %.3f],\n \"ours_config\": \"%s\",\n \"base_rev\": \"%s\",\n \"stand\": %d,\n \"glibc\": {",
             brand, host, ghz_start, ghz_end, base_config->name, kl_base_rev, stand);
-    static void *const gl[] = {(void *)memcpy, (void *)memmove, (void *)memset, (void *)memcmp, (void *)strlen, (void *)strcpy,
-                               (void *)strcat, (void *)strcmp, (void *)strspn, (void *)strcspn, (void *)memchr};
 
     for (int p = 0; p < P_N; p++) {
-        fprintf(f, "%s\"%s\": \"%s\"", p ? ", " : "", PN[p], glibc_variant(resolved_glibc(gl[p])));
+        fprintf(f, "%s\"%s\": \"%s\"", p ? ", " : "", PN[p], glibc_variant(resolved_glibc(kl_glibc_entries[p])));
     }
 
     fprintf(f, "},\n \"kernels\": [\n");
@@ -2529,9 +2658,880 @@ static void meta(const char *path) {
     fclose(f);
 }
 
+/* ------------------------------------------------------------------ --auto */
+
+/* The plan (strbench's default, kbench --auto): what a host's table and its
+   thresholds are chosen from, in one run that comes back as its output alone
+   (dev/lab/README.md, "strbench"). What the host is; every kernel validated; on
+   the idlest core (and, on Intel's hybrids, on one of the other kind) the
+   workload's traces with every kernel and every whole library, and the table
+   those propose checked on the mixed trace; then the matrix of sizes, the long
+   inputs through every kernel of ours, and the large copies and fills by size,
+   cold and warm. Results on stdout, a line each, its kind first (F a fact, C a
+   cpuid leaf, K a kernel, the CSV rows of the traces, MK and M the matrix, T the
+   tuned table, SK and SW the sweeps, P the phases, E the end: lines, bytes and
+   CRC-32 of everything before it); progress on stderr. dev/lab/strbench.py
+   reads it. Nothing else is written, nothing is sent anywhere, no privilege is
+   needed. */
+
+#define PLAN_VERSION 1
+
+static time_t plan_t0;
+
+static void phase(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void phase(const char *fmt, ...) {
+    char what[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    long t = (long)(time(0) - plan_t0);
+    fprintf(stderr, "strbench: %4ld s  %s\n", t, what);
+    out("P,%ld,%s\n", t, what);
+    fflush(stdout);
+}
+
+/* F,key,value: a fact, the value to the end of the line (newlines and commas kept out) */
+static void fact(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void fact(const char *key, const char *fmt, ...) {
+    char v[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(v, sizeof v, fmt, ap);
+    va_end(ap);
+
+    for (char *q = v; *q; q++) {
+        if (*q == '\n' || *q == '\r' || *q == ',' || (unsigned char)*q < 32) {
+            *q = *q == ',' ? ';' : ' ';
+        }
+    }
+
+    out("F,%s,%s\n", key, v);
+}
+
+/* Every cpuid leaf, and the subleaves of those that have them. */
+static void cpuid_leaf(unsigned leaf) {
+    static const unsigned multi[] = {4, 7, 0xb, 0xd, 0xf, 0x10, 0x12, 0x14, 0x17, 0x18, 0x1b, 0x1d, 0x1e, 0x1f, 0x20, 0x23, 0x24, 0x8000001du,
+                                     0x80000020u, 0x80000026u};
+    int subs = 1;
+
+    for (size_t i = 0; i < sizeof multi / sizeof *multi; i++) {
+        subs = multi[i] == leaf ? 32 : subs;
+    }
+
+    for (int sub = 0; sub < subs; sub++) {
+        unsigned r[4];
+        cpuid(leaf, (unsigned)sub, r);
+        int last = ((leaf == 4 || leaf == 0x8000001du) && !(r[0] & 31)) || ((leaf == 0xb || leaf == 0x1f || leaf == 0x80000026u) && !((r[2] >> 8) & 255));
+
+        if (sub && !(r[0] | r[1] | r[2] | r[3])) {
+            continue;
+        }
+
+        out("C,%x,%x,%08x,%08x,%08x,%08x\n", leaf, (unsigned)sub, r[0], r[1], r[2], r[3]);
+
+        if (last) {
+            break;
+        }
+    }
+}
+
+static void cpuid_dump(void) {
+    unsigned r[4];
+    cpuid(0, 0, r);
+    unsigned max = r[0];
+    int centaur = r[1] == 0x746e6543 || r[1] == 0x68532020; /* CentaurHauls, "  Shanghai  " */
+    cpuid(1, 0, r);
+    int hv = (r[2] >> 31) & 1, osxsave = (r[2] >> 27) & 1;
+
+    for (unsigned leaf = 0; leaf <= max && leaf < 0x40; leaf++) {
+        cpuid_leaf(leaf);
+    }
+
+    cpuid(0x80000000u, 0, r);
+
+    for (unsigned leaf = 0x80000000u, top = r[0]; top >= 0x80000000u && leaf <= top && leaf < 0x80000040u; leaf++) {
+        cpuid_leaf(leaf);
+    }
+
+    if (hv) {
+        cpuid(0x40000000u, 0, r);
+
+        for (unsigned leaf = 0x40000000u, top = r[0]; leaf <= top && leaf < 0x40000020u; leaf++) {
+            cpuid_leaf(leaf);
+        }
+    }
+
+    if (centaur) {
+        cpuid(0xc0000000u, 0, r);
+
+        for (unsigned leaf = 0xc0000000u, top = r[0]; top >= 0xc0000000u && leaf <= top && leaf < 0xc0000010u; leaf++) {
+            cpuid_leaf(leaf);
+        }
+    }
+
+    if (osxsave) {
+        unsigned lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        out("C,xcr0,0,%08x,%08x,0,0\n", lo, hi);
+    }
+}
+
+/* A file's first line, or its line that starts with key (to the colon), trimmed. */
+static int read_line(const char *path, const char *key, char *out_, size_t cap) {
+    FILE *f = fopen(path, "r");
+    char line[8192];
+    int found = 0;
+
+    if (!f) {
+        return 0;
+    }
+
+    while (!found && fgets(line, sizeof line, f)) {
+        if (key && strncmp(line, key, strlen(key))) {
+            continue;
+        }
+
+        char *v = key ? strchr(line, ':') : line;
+
+        if (!v) {
+            continue;
+        }
+
+        v += key ? 1 : 0;
+
+        while (*v == ' ' || *v == '\t') {
+            v++;
+        }
+
+        v[strcspn(v, "\n")] = 0;
+        snprintf(out_, cap, "%s", v);
+        found = 1;
+    }
+
+    fclose(f);
+    return found;
+}
+
+/* The CPUs this process may run on (sched_getaffinity by its number). */
+static int allowed_cpus(int *cpus, int cap) {
+    unsigned long mask[16] = {0};
+    long r;
+    int n = 0;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(204), "D"(0), "S"(sizeof mask), "d"(mask) : "rcx", "r11", "memory");
+
+    for (int i = 0; r > 0 && i < (int)(8 * r) && i < 1024 && n < cap; i++) {
+        if (mask[i / 64] >> (i % 64) & 1) {
+            cpus[n++] = i;
+        }
+    }
+
+    return n;
+}
+
+static void restore_affinity(const int *cpus, int n) {
+    unsigned long mask[16] = {0};
+    long r;
+
+    for (int i = 0; i < n; i++) {
+        mask[cpus[i] / 64] |= 1ul << (cpus[i] % 64);
+    }
+
+    __asm__ volatile("syscall" : "=a"(r) : "a"(203), "D"(0), "S"(sizeof mask), "d"(mask) : "rcx", "r11", "memory");
+    (void)r;
+}
+
+/* /proc/stat's idle and total time per CPU: 0 where it cannot be read */
+static int cpu_times(unsigned long long *idle, unsigned long long *total, int cap) {
+    FILE *f = fopen("/proc/stat", "r");
+    char line[1024];
+    int n = 0;
+
+    if (!f) {
+        return 0;
+    }
+
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long v[8] = {0};
+        int cpu;
+
+        if (strncmp(line, "cpu", 3) || line[3] < '0' || line[3] > '9' ||
+            sscanf(line + 3, "%d %llu %llu %llu %llu %llu %llu %llu %llu", &cpu, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) < 5 || cpu < 0 ||
+            cpu >= cap) {
+            continue;
+        }
+
+        idle[cpu] = v[3] + v[4];
+        total[cpu] = v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7];
+        n = cpu + 1 > n ? cpu + 1 : n;
+    }
+
+    fclose(f);
+    return n;
+}
+
+/* The core type of a CPU on a hybrid (cpuid 0x1a: 0x40 the big cores, 0x20 the
+   small), 0 elsewhere; the process runs there after. */
+static unsigned core_type(int cpu) {
+    unsigned r[4];
+    cpuid(0, 0, r);
+
+    if (r[0] < 0x1a) {
+        return 0;
+    }
+
+    cpuid(7, 0, r);
+
+    if (!(r[3] >> 15 & 1) || pin(cpu)) {
+        return 0;
+    }
+
+    cpuid(0x1a, 0, r);
+    return r[0] >> 24;
+}
+
+/* The CPUs to measure on: the idlest one (CPU 0 last: it takes the interrupts), and
+   on a hybrid the idlest of the small cores as well. */
+static int choose_cpus(int *chosen, unsigned *types) {
+    static int cpus[1024];
+    static unsigned long long i0[1024], t0[1024], i1[1024], t1[1024];
+    int n = allowed_cpus(cpus, 1024), have = cpu_times(i0, t0, 1024) > 0;
+
+    if (!n) {
+        cpus[n++] = 0;
+    }
+
+    struct timespec nap = {0, 500000000};
+    nanosleep(&nap, 0);
+    have = have && cpu_times(i1, t1, 1024) > 0;
+    int k = 0;
+    unsigned want[2] = {0, 0x20};
+    unsigned type0 = core_type(cpus[0]);
+    want[0] = type0 ? 0x40 : 0;
+
+    for (int t = 0; t < (type0 ? 2 : 1); t++) {
+        int best = -1;
+        double best_idle = -1;
+
+        for (int i = 0; i < n; i++) {
+            int c = cpus[i];
+            unsigned ty = type0 ? core_type(c) : 0;
+            double idle = have && t1[c] > t0[c] ? (double)(i1[c] - i0[c]) / (double)(t1[c] - t0[c]) : 0.5;
+
+            if (ty != want[t]) {
+                continue;
+            }
+
+            idle -= (c == 0 && n > 1) ? 0.5 : 0;
+
+            if (idle > best_idle + 1e-9) {
+                best = c;
+                best_idle = idle;
+            }
+        }
+
+        if (best >= 0) {
+            chosen[k] = best;
+            types[k++] = want[t];
+        }
+    }
+
+    restore_affinity(cpus, n);
+    return k;
+}
+
+static void host_facts(int cpu, unsigned type, int allowed) {
+    struct utsname u;
+    char v[8192];
+
+    if (!uname(&u)) { /* everything but the host's name */
+        fact("uname", "%s %s %s %s", u.sysname, u.release, u.version, u.machine);
+    }
+
+    fact("cpu", "%d", cpu);
+    fact("core_type", "0x%x", type);
+    fact("brand", "%s", brand);
+    fact("cpus.allowed", "%d", allowed);
+
+    if (read_line("/sys/devices/system/cpu/online", 0, v, sizeof v)) {
+        fact("cpus.online", "%s", v);
+    }
+
+    /* /proc/cpuinfo's lines of the CPU measured */
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    int mine = 0;
+    char line[8192];
+
+    while (f && fgets(line, sizeof line, f)) {
+        int p;
+
+        if (sscanf(line, "processor : %d", &p) == 1 || sscanf(line, "processor\t: %d", &p) == 1) {
+            mine = p == cpu;
+        }
+
+        static const char *keys[] = {"model name", "microcode", "flags", "bugs", "cpu MHz"};
+
+        for (size_t i = 0; mine && i < sizeof keys / sizeof *keys; i++) {
+            if (!strncmp(line, keys[i], strlen(keys[i])) && strchr(line, ':')) {
+                char *q = strchr(line, ':') + 1;
+                q += strspn(q, " \t");
+                q[strcspn(q, "\n")] = 0;
+                char key[64];
+                snprintf(key, sizeof key, "cpuinfo.%s", keys[i]);
+
+                for (char *c = key; *c; c++) {
+                    *c = *c == ' ' ? '_' : *c;
+                }
+
+                fact(key, "%s", q);
+            }
+        }
+    }
+
+    if (f) {
+        fclose(f);
+    }
+
+    static const char *files[][2] = {{"meminfo.MemTotal", "/proc/meminfo"}, {"meminfo.MemAvailable", "/proc/meminfo"},
+                                     {"perf_event_paranoid", "/proc/sys/kernel/perf_event_paranoid"},
+                                     {"cpufreq.driver", "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver"},
+                                     {"cpufreq.governor", "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor"},
+                                     {"cpufreq.max_khz", "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq"},
+                                     {"cpufreq.base_khz", "/sys/devices/system/cpu/cpu%d/cpufreq/base_frequency"},
+                                     {"cpufreq.boost", "/sys/devices/system/cpu/cpufreq/boost"},
+                                     {"intel_pstate.no_turbo", "/sys/devices/system/cpu/intel_pstate/no_turbo"},
+                                     {"smt.active", "/sys/devices/system/cpu/smt/active"},
+                                     {"thp", "/sys/kernel/mm/transparent_hugepage/enabled"}};
+
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        char path[256];
+        snprintf(path, sizeof path, files[i][1], cpu);
+        const char *key = strncmp(files[i][0], "meminfo.", 8) ? 0 : files[i][0] + 8;
+
+        if (read_line(path, key, v, sizeof v)) {
+            fact(files[i][0], "%s", v);
+        }
+    }
+
+    fact("features", "%#x", host); /* kl.h F_*: what the kernels' needs are matched against */
+
+    for (int sl = 0; sl < NSLOTS; sl++) { /* the dispatched configuration's functions, dev/phases.json's names */
+        char key[64];
+        snprintf(key, sizeof key, "ours.slot.%s", SLOTN[sl]);
+        fact(key, "%s", slot_fn_name(sl, ((void *const *)&base_config->table)[sl]));
+    }
+
+    fact("ours.host", "%#x", str_host());
+    fact("ours.config", "%s", str_choose()->name);
+
+    for (int p = 0; p < P_N; p++) {
+        char key[64];
+        snprintf(key, sizeof key, "glibc.%s", PN[p]);
+        fact(key, "%s", glibc_variant(resolved_glibc(kl_glibc_entries[p])));
+    }
+
+    kl_glibc_facts(v, sizeof v);
+    fact("glibc.facts", "{%s}", v);
+}
+
+/* ------------------------------------------------------------ the tuned table */
+
+/* The table the traces propose, dev/lab/tune.py's rule: for every slot of the
+   host's configuration, its implementation whose time on the traces of the
+   primitives through the slot, each to the configuration's own table (through
+   the table: ours/CONFIG.t) and weighted by the primitive's share of the mix,
+   is the lowest, where that gains TUNE_GAIN. Then the mixed trace decides: that
+   table beside the configuration's, the same through the table, and glibc's. */
+#define TUNE_GAIN 0.03
+static const double MIXW[P_N] = {25, 5, 10, 10, 20, 8, 2, 12, 3, 5, 5, 1}; /* workload.py MIX in P_* order */
+
+static int jcc_config(const char *name) {
+    for (int i = 0; kl_jcc_configs[i]; i++) {
+        if (!strcmp(kl_jcc_configs[i], name)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static int tune(char *spec, size_t cap) {
+    const char *cfg = base_config->name;
+    char base[96];
+    snprintf(base, sizeof base, "ours/%s.t", cfg);
+    double own[P_N] = {0};
+
+    for (int i = 0; i < NK; i++) {
+        if (!strcmp(K[i].name, base) && K[i].own > 0) {
+            own[K[i].prim] = K[i].own;
+        }
+    }
+
+    int changes = 0;
+    size_t w = 0;
+    spec[0] = 0;
+
+    for (int slot = 0; slot < NSLOTS; slot++) {
+        /* the candidates: implementation -> its ratio on each primitive's trace */
+        struct { char fn[96]; double r[P_N]; unsigned have; } c[32];
+        int nc = 0;
+        unsigned prims = 0;
+        char pre[160];
+        snprintf(pre, sizeof pre, "%s+%s=", base, SLOTN[slot]);
+
+        for (int i = 0; i < NK; i++) {
+            Kernel *k = &K[i];
+
+            if (strncmp(k->name, pre, strlen(pre)) || k->own <= 0 || own[k->prim] <= 0) {
+                continue;
+            }
+
+            const char *fn = k->name + strlen(pre);
+            size_t fl = strlen(fn);
+
+            if ((fl > 4 && !strcmp(fn + fl - 4, "_jcc")) != jcc_config(cfg)) {
+                continue;
+            }
+
+            int j = 0;
+
+            while (j < nc && strcmp(c[j].fn, fn)) {
+                j++;
+            }
+
+            if (j == nc) {
+                if (nc == 32) {
+                    continue;
+                }
+
+                memset(&c[nc], 0, sizeof c[nc]);
+                snprintf(c[nc++].fn, sizeof c[0].fn, "%s", fn);
+            }
+
+            c[j].r[k->prim] = k->own / own[k->prim];
+            c[j].have |= 1u << k->prim;
+            prims |= 1u << k->prim;
+        }
+
+        double best = 1;
+        int bj = -1;
+
+        for (int j = 0; j < nc; j++) {
+            if (c[j].have != prims) {
+                continue;
+            }
+
+            double sum = 0, total = 0;
+
+            for (int p = 0; p < P_N; p++) {
+                if (prims >> p & 1) {
+                    sum += MIXW[p] * c[j].r[p];
+                    total += MIXW[p];
+                }
+            }
+
+            double score = sum / total;
+            char ev[512];
+            size_t e = 0;
+            ev[0] = 0;
+
+            for (int p = 0; p < P_N; p++) {
+                if (prims >> p & 1) {
+                    e += (size_t)snprintf(ev + e, sizeof ev - e, "%s%s=%.3f", e ? ";" : "", PN[p], c[j].r[p]);
+                }
+            }
+
+            out("TS,%s,%s,%.4f,%s\n", SLOTN[slot], c[j].fn, score, ev);
+
+            if (score < best) {
+                best = score;
+                bj = j;
+            }
+        }
+
+        if (bj >= 0 && best <= 1 - TUNE_GAIN) {
+            w += (size_t)snprintf(spec + w, cap - w, "%s%s=%s", changes++ ? "," : "", SLOTN[slot], c[bj].fn);
+        }
+    }
+
+    out("T,%s,%s\n", cfg, changes ? spec : "none");
+    return changes;
+}
+
+/* The mixed trace with the tuned table beside the configuration's own (its copies;
+   through the table), glibc's and the empty stand's. */
+static void tuned_on_mixed(const Workload *w, const char *spec, int passes) {
+    static Table saved[64];
+    int nsaved = ntables;
+    memcpy(saved, tables, sizeof tables);
+    ntables = 0;
+    const char *cfg = base_config->name;
+
+    for (int i = 0; i < nsaved; i++) {
+        char own[96];
+        snprintf(own, sizeof own, "ours/%s", cfg);
+
+        if (!strcmp(saved[i].name, own) || !strcmp(saved[i].name, "glibc/dispatch") || !strcmp(saved[i].name, "noop")) {
+            tables[ntables++] = saved[i];
+        }
+    }
+
+    for (int t = 0; t < (spec[0] ? 2 : 1); t++) {
+        Table *x = &tables[ntables++];
+        memset(x, 0, sizeof *x);
+        snprintf(x->name, sizeof x->name, "ours/%s%s", cfg, t ? "-tuned" : ".t");
+        x->t = base_config->table;
+        x->ours = 1;
+        derived_of("ours", x->d);
+        through_table(&x->t, cfg);
+
+        char buf[1024], *sv;
+        snprintf(buf, sizeof buf, "%s", t ? spec : "");
+
+        for (char *a = strtok_r(buf, ",", &sv); a; a = strtok_r(0, ",", &sv)) {
+            char *e = strchr(a, '=');
+            CHECK(e);
+            *e = 0;
+
+            for (int s = 0; s < NSLOTS; s++) {
+                for (unsigned j = 0; !strcmp(SLOTN[s], a) && j < kl_nslots; j++) {
+                    if (kl_slots[j].slot == s && !kl_slots[j].spec && !strcmp(kl_slots[j].name, e + 1)) {
+                        ((void **)&x->t)[s] = kl_slots[j].fn;
+                    }
+                }
+            }
+        }
+    }
+
+    const char *tf = tfilter;
+    int lib = want_libs, to = tables_only;
+    tfilter = "mixed";
+    want_libs = 1;
+    tables_only = 1;
+    traces(w, 0, passes);
+    tfilter = tf;
+    want_libs = lib;
+    tables_only = to;
+    memcpy(tables, saved, sizeof tables);
+    ntables = nsaved;
+}
+
+/* ------------------------------------------------------------------ sweeps */
+
+/* Large copies and fills by size (bigfill.py's question, every copy and fill kernel):
+   warm, the same bytes again and again; cold, each call at the next place of a pool
+   four times the last level of cache, never in it; for copies also warm with the two
+   objects at different offsets in their lines (rep movsb's slow case). SK: the kernels
+   in order, SW: their minimum ns a call over the passes. */
+static size_t llc_bytes(void) {
+    unsigned r[4], best = 0;
+    cpuid(0, 0, r);
+    unsigned max = r[0];
+    int amd = r[1] == 0x68747541 || r[1] == 0x6f677948; /* AuthenticAMD, HygonGenuine */
+
+    for (unsigned sub = 0; !amd && max >= 4 && sub < 16; sub++) {
+        cpuid(4, sub, r);
+
+        if (!(r[0] & 31)) {
+            break;
+        }
+
+        unsigned size = ((r[1] >> 22) + 1) * (((r[1] >> 12) & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1);
+        best = size > best ? size : best;
+    }
+
+    for (unsigned sub = 0; amd && sub < 16; sub++) {
+        cpuid(0x8000001du, sub, r);
+
+        if (!(r[0] & 31)) {
+            break;
+        }
+
+        unsigned size = ((r[1] >> 22) + 1) * (((r[1] >> 12) & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1);
+        best = size > best ? size : best;
+    }
+
+    return best ? best : 32u << 20;
+}
+
+static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t pool, int cold, size_t calls) {
+    install(k);
+    size_t step = (n + 4095) & ~(size_t)4095, off = 0;
+    uint64_t t0 = now();
+
+    for (size_t i = 0; i < calls; i++) {
+        if (k->prim == P_MEMSET) {
+            vsink += (uintptr_t)((f_set)k->fn)(d + off, 0x5a, n);
+        } else {
+            vsink += (uintptr_t)((f_cpy)k->fn)(d + off, s + off, n);
+        }
+
+        if (cold) {
+            off = off + step + n > pool ? 0 : off + step;
+        }
+    }
+
+    return (double)(now() - t0) / (double)calls;
+}
+
+static void sweeps(int passes, int quick) {
+    static const size_t sizes_[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20,
+                                    64u << 20};
+    size_t nsz = sizeof sizes_ / sizeof *sizes_ - (quick ? 6 : 0);
+    size_t pool = 4 * llc_bytes(), avail = 0;
+    char v[256];
+
+    if (read_line("/proc/meminfo", "MemAvailable", v, sizeof v)) {
+        avail = (size_t)strtoull(v, 0, 10) << 10;
+    }
+
+    pool = pool < (64u << 20) ? 64u << 20 : pool > (1u << 30) ? 1u << 30 : pool;
+
+    if (avail && 2 * pool > avail / 4) {
+        pool = avail / 8;
+    }
+
+    while (sizes_[nsz - 1] > pool / 2 && nsz > 1) {
+        nsz--;
+    }
+
+    u8x *s, *d;
+
+    if (posix_memalign((void **)&s, 4096, pool + 4096) || posix_memalign((void **)&d, 4096, pool + 4096)) {
+        fact("sweeps", "no memory for two pools of %zu bytes", pool);
+        return;
+    }
+
+    memset(s, 1, pool + 4096);
+    memset(d, 2, pool + 4096);
+    fact("sweeps.pool", "%zu", pool);
+    fact("sweeps.llc", "%zu", llc_bytes());
+    static const struct { int prim; const char *mode; int cold, skew; } modes[] = {
+        {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "warm_skew", 0, 33}, {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}};
+    /* the kernels: whole tables and every slot of ours, every library's, the lab's rep and non-temporal ones */
+    static const char *keep[] = {"ours/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
+                                 "kl/kl_memset_sse2_rep"};
+    Kernel **ks = malloc(NK * sizeof *ks);
+
+    for (size_t m = 0; m < sizeof modes / sizeof *modes; m++) {
+        int nk = 0, p = modes[m].prim;
+
+        for (int i = 0; i < NK; i++) {
+            int keepit = 0;
+
+            for (size_t j = 0; j < sizeof keep / sizeof *keep; j++) {
+                keepit |= !strncmp(K[i].name, keep[j], strlen(keep[j]));
+            }
+
+            if (K[i].prim == p && K[i].status == 1 && keepit) {
+                ks[nk++] = &K[i];
+            }
+        }
+
+        char line[16384], b[32];
+        size_t w = (size_t)snprintf(line, sizeof line, "SK,%s,%s,%d", PN[p], modes[m].mode, nk);
+
+        for (int i = 0; i < nk && w < sizeof line - 256; i++) {
+            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", ks[i]->name);
+        }
+
+        out("%s\n", line);
+
+        for (size_t z = 0; z < nsz; z++) {
+            size_t n = sizes_[z];
+            u8x *dd = d + modes[m].skew;
+            double best[1024];
+            size_t calls[1024];
+
+            for (int i = 0; i < nk; i++) {
+                double one = sweep_once(ks[i], dd, s, n, pool, modes[m].cold, 1); /* the first call faults nothing in: the pools are touched */
+                calls[i] = (size_t)(5e6 / (one > 1 ? one : 1)) + 1; /* some 5 ms a measurement */
+                calls[i] = calls[i] > 100000 ? 100000 : calls[i];
+                best[i] = 1e300;
+            }
+
+            int order[1024];
+
+            for (int r = 0; r < passes; r++) {
+                for (int i = 0; i < nk; i++) {
+                    order[i] = i;
+                }
+
+                for (int i = nk - 1; i > 0; i--) {
+                    int j = (int)(rnd() % (unsigned)(i + 1)), t = order[i];
+                    order[i] = order[j];
+                    order[j] = t;
+                }
+
+                for (int i = 0; i < nk; i++) {
+                    int x = order[i];
+                    double t = sweep_once(ks[x], dd, s, n, pool, modes[m].cold, calls[x]);
+                    best[x] = t < best[x] ? t : best[x];
+                }
+            }
+
+            w = (size_t)snprintf(line, sizeof line, "SW,%s,%s,%zu", PN[p], modes[m].mode, n);
+
+            for (int i = 0; i < nk && w < sizeof line - 32; i++) {
+                w += (size_t)snprintf(line + w, sizeof line - w, ",%s", num(best[i], b, sizeof b));
+            }
+
+            out("%s\n", line);
+            fflush(stdout);
+        }
+    }
+
+    free(ks);
+    free(s);
+    free(d);
+}
+
+/* --------------------------------------------------------------- the plan */
+
+/* The counters --pmu would open, those of them perf_event_open allows here (a
+   paranoid kernel, a VM without them: none). */
+static void pmu_try(char *list, size_t cap) {
+    static const struct { const char *name; uint64_t config; } ev[] = {{"cycles", 0}, {"instructions", 1}, {"branch-misses", 5}};
+    size_t w = 0;
+    list[0] = 0;
+
+    for (size_t i = 0; i < sizeof ev / sizeof *ev; i++) {
+        struct { uint32_t type, size; uint64_t config, period, sample_type, read_format, flags; uint32_t wakeup, bp_type; uint64_t config1; } at = {0};
+        at.size = sizeof at;
+        at.config = ev[i].config;
+        at.flags = 1 | 1 << 5 | 1 << 6;
+        long fd = syscall(298, &at, 0, -1, -1, 0);
+
+        if (fd >= 0) {
+            close((int)fd);
+            w += (size_t)snprintf(list + w, cap - w, "%s%s", w ? "," : "", ev[i].name);
+        }
+    }
+}
+
+static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
+    plan_t0 = time(0);
+    out("STRBENCH,%d,%s\n", PLAN_VERSION, kl_build_id);
+    phase("host");
+    int all[1024], nall = allowed_cpus(all, 1024); /* before any pin: validation runs on all of them */
+    int cpus[2];
+    unsigned types[2] = {0, 0};
+    int ncpu = forced_cpu >= 0 ? (cpus[0] = forced_cpu, 1) : choose_cpus(cpus, types);
+    CHECK(ncpu > 0 && !pin(cpus[0]));
+    host_facts(cpus[0], types[0], nall);
+    cpuid_dump();
+
+    if (ncpu > 1) {
+        CHECK(!pin(cpus[1]));
+        fact("cpu.second", "%d", cpus[1]);
+        fact("core_type.second", "0x%x", types[1]);
+        out("C,second,0,0,0,0,0\n"); /* the leaves on the other kind of core follow */
+        cpuid_dump();
+    }
+
+    if (nall) {
+        restore_affinity(all, nall);
+    }
+
+    phase("validation of %d kernels on %d jobs", NK, jobs);
+    validate_all(jobs);
+
+    for (int i = 0; i < NK; i++) {
+        Kernel *k = &K[i];
+        char why[160];
+        snprintf(why, sizeof why, "%s", k->status == 1 ? "" : k->why);
+
+        for (char *q = why; *q; q++) {
+            *q = *q == ',' ? ';' : (*q == '\n' || (unsigned char)*q < 32) ? ' ' : *q;
+        }
+
+        out("K,%d,%s,%s,%s,%#x,%d,%s\n", i, PN[k->prim], k->origin, k->name, k->needs, k->status, why);
+    }
+
+    phase("workload");
+    Workload w;
+    CHECK(!workload_generate(&w));
+    want_libs = 1;
+    want_hybrid = 1;
+    build_tables();
+    static char ev[128];
+    pmu_try(ev, sizeof ev);
+
+    if (ev[0]) {
+        pmu_open(ev); /* strtok_r writes the list: its own copy */
+    }
+
+    fact("pmu", "%s", pmu_n ? "cycles,instructions,branch-misses (those that opened)" : "none");
+    parse_sizes(quick ? "0,1,7,8,16,31,32,63,64,127,128,256,1024,4096,65536" : "quick");
+    parse_aligns("0:0,1:33,pe:pe", al2, &nal2, 1);
+    parse_aligns("0,17,pe", al1, &nal1, 0);
+    size_t maxn = 1 << 20;
+    bufcap = 2 * maxn + 6 * 4096;
+    CHECK(!posix_memalign((void **)&bufA, 4096, bufcap) && !posix_memalign((void **)&bufB, 4096, bufcap));
+    memset(bufA, 1, bufcap);
+    memset(bufB, 1, bufcap);
+
+    for (int c = 0; c < ncpu; c++) {
+        const char *where = c ? "second" : "main";
+        CHECK(!pin(cpus[c]));
+        msr_open(cpus[c]);
+        double ghz = clock_ghz();
+        fact(c ? "clock_ghz.second.start" : "clock_ghz.start", "%.3f", ghz);
+        out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu,%s\n", where);
+        phase("traces on cpu %d (%s)", cpus[c], where);
+        kfilter = kexclude = 0;
+        traces(&w, 0, passes);
+        phase("the tuned table on cpu %d", cpus[c]);
+        char spec[2048];
+        tune(spec, sizeof spec);
+        tuned_on_mixed(&w, spec, 2 * passes);
+
+        if (!c) {
+            phase("the matrix");
+            compact = 1;
+            kexclude = ".t+,kl/,alt/";
+            matrix("thr");
+            phase("long inputs through every kernel of ours");
+            kexclude = "alt/";
+            kfilter = "ours/";
+            parse_sizes(quick ? "4096,65536" : "512,2048,8192,32768,131072,524288,1048576");
+            parse_aligns("0:0", al2, &nal2, 1);
+            parse_aligns("0", al1, &nal1, 0);
+            matrix("thr");
+            kfilter = 0;
+            compact = 0;
+            phase("large copies and fills");
+            sweeps(quick ? 2 : 3, quick);
+        }
+
+        fact(c ? "clock_ghz.second.end" : "clock_ghz.end", "%.3f", clock_ghz());
+    }
+
+    phase("end");
+    uint64_t lines = out_lines, bytes = out_bytes;
+    uint32_t crc = ~out_crc;
+    out("E,%" PRIu64 ",%" PRIu64 ",%08x\n", lines, bytes, crc);
+    fflush(stdout);
+    fprintf(stderr, "strbench: done in %ld s, %" PRIu64 " lines, %" PRIu64 " bytes\n", (long)(time(0) - plan_t0), lines + 1, out_bytes);
+}
+
+#define STRBENCH_HELP \
+    "strbench: the string and memory functions of github.com/pg83/str, of glibc, musl, FreeBSD and LLVM libc,\n" \
+    "timed on this machine, so that str can be tuned for it. It runs for some 3 to 10 minutes, mostly on one\n" \
+    "core (the idlest; the validation at first on all of them), reads what the CPU and the kernel say about the\n" \
+    "machine (cpuid, /proc/cpuinfo, uname but the host's name, the memory's size), writes nothing but its\n" \
+    "results on stdout and its progress on stderr, sends nothing anywhere and needs no privilege. Its output\n" \
+    "is text: read it before you send it.\n" \
+    "\n" \
+    "    ./strbench > strbench.txt     the whole plan\n" \
+    "    ./strbench --quick > q.txt    a short one, to see that it runs\n" \
+    "    ./strbench --cpu N ...        on CPU N, not the idlest\n" \
+    "    ./strbench --licenses         what it is made of, and under which terms\n"
+
 static void usage(void) {
     fprintf(stderr, "kbench [--cpu N] [--samples S] [--target-us T] [--prims list] [--kernels substrings] [--exclude substrings]\n"
-                    "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE] [--passes P]\n"
+                    "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
+                    "       [--auto [--quick] [--tty]] [--facts] [--write-workload FILE]\n"
                     "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's, and the base revision's if linked]\n");
@@ -2539,8 +3539,9 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
-    int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7;
-    const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0;
+    kl_glibc_init(); /* strbench: before any call of glibc's functions */
+    int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && argc == 1, quick = 0, tty = 0, facts_only = 0;
+    const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
     const char *a2 = "0:0,1:1,0:1,1:0,3:3,7:7,8:8,15:15,16:16,17:17,31:31,32:32,33:33,48:48,63:63,0:32,32:0,1:63,63:1,0:63,pe:pe,pe:0";
     const char *a1 = "0,1,3,7,8,15,16,17,31,32,33,48,63,pe";
 
@@ -2596,6 +3597,28 @@ int main(int argc, char **argv) {
             validate_only = 1;
         } else if (!strcmp(a, "--no-matrix")) {
             no_matrix = 1;
+        } else if (OPT("--traces")) {
+            tfilter = v;
+        } else if (OPT("--write-workload")) {
+            write_workload = v;
+        } else if (!strcmp(a, "--auto")) {
+            plan = 1;
+        } else if (!strcmp(a, "--quick")) {
+            plan = quick = 1;
+        } else if (!strcmp(a, "--tty")) {
+            tty = 1;
+        } else if (!strcmp(a, "--facts")) {
+            facts_only = 1;
+        } else if (!strcmp(a, "--licenses")) {
+            fputs(kl_licenses[0] ? kl_licenses : "kbench: the lab's binary, not given away; strbench has the notices\n", stdout);
+            return 0;
+        } else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
+            if (kl_portable) {
+                fprintf(stderr, "%s", STRBENCH_HELP);
+                return 0;
+            }
+
+            usage();
         } else {
             usage();
         }
@@ -2608,6 +3631,19 @@ int main(int argc, char **argv) {
 
     if (samples > 63) {
         samples = 63;
+    }
+
+    if (write_workload) {
+        /* workload.py's file, made here: check_workload compares the two */
+        Workload w;
+        FILE *f = fopen(write_workload, "wb");
+        CHECK(f && !workload_generate(&w) && !workload_write(&w, f) && !fclose(f));
+        return 0;
+    }
+
+    if (plan && !tty && isatty(1)) {
+        fprintf(stderr, "%s\nThe results go to stdout: run it as  ./strbench > strbench.txt  (or with --tty to see them here).\n", STRBENCH_HELP);
+        return 2;
     }
 
     host = detect();
@@ -2655,6 +3691,19 @@ int main(int argc, char **argv) {
 
     fprintf(stderr, "host: %s features %#x; ours: %s; %d kernels\n", brand, host, base_config->name, NK);
 
+    if (facts_only) { /* --facts: the plan's first part, what the host is */
+        int all[1024], n = allowed_cpus(all, 1024);
+        host_facts(cpu >= 0 ? cpu : n ? all[0] : 0, 0, n);
+        cpuid_dump();
+        return 0;
+    }
+
+    if (plan) {
+        int all[1024], n = allowed_cpus(all, 1024);
+        auto_plan(quick ? 3 : 9, n < 1 ? 1 : n > 32 ? 32 : n, cpu, quick);
+        return 0;
+    }
+
     if (list) {
         for (int i = 0; i < NK; i++) {
             printf("%-8s %-60s needs %#x%s\n", PN[K[i].prim], K[i].name, K[i].needs, (K[i].needs & ~host) ? " (not here)" : "");
@@ -2693,18 +3742,27 @@ int main(int argc, char **argv) {
     CHECK(!posix_memalign((void **)&bufA, 4096, bufcap) && !posix_memalign((void **)&bufB, 4096, bufcap));
     memset(bufA, 1, bufcap);
     memset(bufB, 1, bufcap);
-    printf("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu\n");
+    out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu\n");
 
     if (!no_matrix) {
         matrix(regimes);
     }
 
     if (trace && !no_trace) {
+        Workload w;
+        int zero = 0;
+
+        if (!strcmp(trace, "builtin")) {
+            CHECK(!workload_generate(&w)); /* workload.py's, made here */
+        } else {
+            load_workload(trace, &w, &zero);
+        }
+
         if (want_mixed || want_libs) {
             build_tables();
         }
 
-        traces(trace, passes);
+        traces(&w, zero, passes);
     }
 
     ghz_end = clock_ghz();

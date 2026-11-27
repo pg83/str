@@ -169,7 +169,8 @@ lab_deps = command(
 )
 kbench = command(
     name="kbench",
-    inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/common.h", *build.glob("$(S)/dev/lab/kernels/*.c"),
+    inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/dev/lab/workload.c", "$(S)/dev/lab/workload.h", "$(S)/common.h",
+            *build.glob("$(S)/dev/lab/kernels/*.c"),
             *build.glob("$(S)/dev/lab/canary/*.c"),
             *build.glob("$(S)/dev/lab/freebsd/*.h"), *build.glob("$(S)/dev/lab/freebsd/machine/*.h"), *build.glob("$(S)/dev/lab/freebsd/ssp/*.h")],
     outputs=["$(B)/lab/kbench"],
@@ -212,6 +213,45 @@ kbench_canary = command(
     color="cyan",
 )
 group("lab_canary", kbench_canary)
+
+# libstr with every function's entry at one place in its line (strcc.py --phase), whole: strbench's
+# variants, from which a host's best place per function is read (dev/phases.json)
+PHASES = (0, 16, 32, 48)
+libstr_phases = [command(
+    name="libstr_phase%d" % p,
+    inputs=libstr.inputs,
+    outputs=["$(B)/phase%d/libstr.a" % p],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "--phase", str(p), "-o", "$(B)/phase%d/libstr.a" % p, "--out", "$(B)/phase%d/post" % p],
+    descr="CC",
+    color="cyan",
+) for p in PHASES]
+
+# strbench (dev/lab/README.md, "strbench"): kbench for hosts we only hear back from, one static
+# binary to give away: on musl (above), glibc's variants in it as an island of their own, no
+# asmlib, the workload made in it, its plan (kbench --auto) what it runs. ./build strbench
+strbench = command(
+    name="strbench_binary",
+    inputs=[*kbench.inputs, *build.glob("$(S)/dev/lab/freebsd-musl/sys/*.h")],
+    outputs=["$(B)/strbench/strbench"],
+    deps=[libstr, lab_deps, musl, *libstr_phases],
+    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
+         "$(B)/strbench/work", "--binary", "$(B)/strbench/strbench", "--musl", "$(B)/musl/root", *["--alt=p%d=$(B)/phase%d/libstr.a" % (p, p) for p in PHASES]],
+    descr="LB",
+    color="cyan",
+)
+# its workload against workload.py's: the same bytes
+check_workload = command(
+    name="check_workload",
+    inputs=["$(S)/dev/lab/workload.py"],
+    outputs=["$(B)/checks/workload.txt"],
+    deps=[strbench],
+    cmd=["sh", "-c", '"$0" --write-workload "$1/c.bin" && python3 "$2" "$1/py.bin" > /dev/null && cmp "$1/c.bin" "$1/py.bin" && '
+         'echo "workload: workload.c and workload.py made the same $(wc -c < "$1/c.bin") bytes" > "$3"',
+         "$(B)/strbench/strbench", "$(B)", "$(S)/dev/lab/workload.py", "$(B)/checks/workload.txt"],
+    descr="CK",
+    color="light-green",
+)
+group("strbench", strbench, check_workload)
 
 # The library linked on its own for the prover (dev/proof): every function at
 # its address, the calls between them resolved; ./build proof.

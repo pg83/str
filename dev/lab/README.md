@@ -251,3 +251,88 @@ evex512r with rep stosb for every size 0.77, below 128 bytes 0.53, with
 evex512's memset 0.32, so Zen 5 runs evex512 now; Skylake-SP evex 0.59;
 Broadwell avx2 1.04, behind glibc on djvu, im, magic, CPython's dicts,
 float and raytrace, and svg.
+
+## strbench: hosts we only hear back from
+
+The lab's hosts are ours to ssh into; most machines are not: a host someone
+runs a binary on and sends back what it printed, once. strbench is kbench
+for those, one static binary with its plan built in:
+
+```
+./build strbench                                   # .build/strbench/strbench (and check_workload)
+./strbench > strbench.txt                          # there: some 3 to 10 minutes, stdout the results
+./strbench --quick > q.txt                         # a short plan, to see that it runs
+dev/lab/strbench.py check strbench.txt             # back here: whole? (lines, bytes, CRC-32 of its E line)
+dev/lab/strbench.py report strbench.txt            # the host, the libraries on the workload, the tuned table, the large blocks
+dev/lab/strbench.py import strbench.txt --tag sb-1 --host epyc-9654   # .lab/sb-1/epyc-9654/, as run.py leaves a run
+dev/lab/report.py sb-1 --hosts epyc-9654; dev/lab/tune.py sb-1 --hosts epyc-9654; dev/lab/libs.py sb-1 --hosts epyc-9654
+```
+
+What it is made of, so that one binary runs anywhere and its numbers mean
+the same as the lab's:
+
+- **musl** 1.2.5 built from its tarball (dev/musl.py, the `musl` node; the
+  test binaries link against it too) as its C library, statically: nothing
+  of the host's is used, any x86-64 Linux runs it.
+- **glibc** 2.44, Debian's libc.a as in kbench, as an island (lab.py
+  `island()`): the objects that define its string functions, their IFUNC
+  selectors and what they call, libc-start.o for its `init_cpu_features` and
+  dl-tunables.o for the tunables' defaults, linked into one object with every
+  name prefixed `glibc_`; what they name outside those objects is code of
+  `__libc_start_main` and of the `_chk` failures, which never runs (a stub that
+  aborts), or storage `init_cpu_features` writes. At startup kbench calls that
+  init, then applies the IRELATIVE relocations musl's startup leaves alone, as
+  glibc's static startup does: every slot gets what glibc's own selector
+  picks on the host, the variants read the thresholds glibc computed there.
+  On the Zen 5 here the island picks the variants a static glibc binary
+  picks and computes the same thresholds (`strbench --facts` against kbench's).
+- **ours** (libstr.a as built), **FreeBSD**, **LLVM libc**, **musl**'s string
+  files and the lab's **kernels**, as in kbench; not asmlib (GPL: not for a
+  binary given away) and no base revision.
+- **The workload** made in the binary (workload.c): workload.py's generator
+  in C, CPython's Mersenne Twister and the random module's algorithms with
+  libm's functions as CPython calls them, so the same 65 MB, byte for byte
+  (`check_workload` compares them), and not 65 MB of the binary's 1 MB.
+- **ours four more times**, every function's entry at 0, 16, 32 or 48 bytes
+  into its line (strcc.py `--phase`, names prefixed p0_ to p48_): the host's
+  configuration of each on its primitives' traces, `alt/pN/CONFIG`, from which
+  dev/phases.json's places for that host's class are read.
+
+The plan (kbench `--auto`, what strbench runs without arguments; `--cpu N` to
+choose the core, `--tty` to print to a terminal):
+
+1. **the host**: cpuid's every leaf and subleaf, xgetbv, uname without the
+   host's name, /proc/cpuinfo's model, microcode, flags and bugs of the CPU
+   measured, the memory's size, cpufreq's driver, governor and boost, SMT,
+   THP, perf_event_paranoid; our dispatch's choice, glibc's choice per
+   function and the cache sizes and thresholds it computed;
+2. **validation** of every kernel the host can run, in parallel on every CPU
+   allowed, each in a child process as kbench validates;
+3. on the **idlest CPU** (CPU 0 last; on Intel's hybrids also on the idlest
+   small core): every trace of the workload with every kernel of its
+   primitive (ours, each configuration whole and through the table with each
+   slot replaced, glibc's every variant, the other libraries'), and every
+   trace with every whole table (ours, glibc as dispatched, FreeBSD, musl,
+   LLVM libc, ours with each function glibc's, the empty stand), 9 passes in a
+   shuffled order; with the cycles, instructions and branch misses of a pass
+   more where perf_event_open allows it (no clock is held: there is no root);
+4. **the tuned table**: tune.py's rule on those traces (a slot's
+   implementation whose time over the primitives through it, weighted by the
+   mix, gains 3%), then that table on the mixed trace beside the
+   configuration's own and glibc's, 18 passes;
+5. **the matrix**: every kernel but the one-slot mixes and the lab's kernels,
+   every scenario, the quick sizes, three alignments (0:0, 1:33, pe:pe; 0, 17,
+   pe), as a line a cell (MK, M); then every kernel of ours at 512 B to 1 MiB;
+6. **large copies and fills**, 4 KiB to 64 MiB (to half the pool): warm (the
+   same bytes again), cold (each call at the next place of a pool four times
+   the last level of cache) and, for copies, warm with the objects at
+   different offsets in their lines, every kernel of memcpy and memset but the
+   lab's non-rep ones: where rep movsb and stosb and the non-temporal stores
+   start to pay on that host (REP_THRESHOLD, COPY_LOOP_LIMIT, NT_THRESHOLD).
+
+Its output is text, a line each, the kind first (strbench.py's docstring
+lists them), about half a megabyte; the last line has the count of lines
+and bytes before it and their CRC-32, so a file cut short or edited shows.
+It writes nothing else, sends nothing, needs no privilege; what it reads of
+the machine is in the F and C lines, which identify a CPU model, not a
+machine or a person.
