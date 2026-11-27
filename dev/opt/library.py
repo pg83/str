@@ -149,6 +149,19 @@ def retarget_tables(dispatch, configs, initial, slot_names):
             r.symbol, r.symbol_is_section = '%s.%s' % (matching.name, initial[slot_names[r.offset // 8]]), False
 
 
+class AllAt(dict):
+    """dev/phases.json's map with one phase for every function: strbench's variants of the
+    library, each at one place in the line, from which a host's best place per function
+    is read."""
+
+    def __init__(self, phase):
+        super().__init__()
+        self.phase = phase
+
+    def get(self, name, default=None):
+        return self.phase
+
+
 def compile_library(source, archive, out=None, defines=None, phases=None, abi='sysv'):
     mir.use_abi(abi)
     try:
