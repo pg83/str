@@ -377,7 +377,7 @@ def main():
     gen += ['};', 'const unsigned kl_nderived = %d;' % len(derived)]
     # the configurations whose copies the post pass lays out with the JCC padding: their
     # <config>.<name> copies are the code of <name>_jcc, not of <name>
-    jcc = re.findall(r'^(\w+): \d+ functions, the JCC padding$', args.post_report.read_text(), re.M) if args.post_report else []
+    jcc = re.findall(r'^(\w+): [^\n]*, the JCC padding$', args.post_report.read_text(), re.M) if args.post_report else []  # library.py's report
     gen += ['const char *const kl_jcc_configs[] = {%s};' % ', '.join(['"%s"' % c for c in jcc] + ['0'])]
     gen += base_gen
     gen += alt_gen
