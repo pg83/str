@@ -145,12 +145,15 @@ checks = [
 ]
 group("checks", *checks)
 
-# Line and branch coverage of the C by the test: gcc, gcov, no post pass (see dev/coverage.py).
+# Line and branch coverage of the C by the test: gcc, gcov, no post pass, the test on the musl
+# node's musl as ./build test (see dev/coverage.py).
 coverage = command(
     name="coverage",
-    inputs=[*build.glob("$(S)/*.c"), *build.glob("$(S)/*.h"), "$(S)/tst/test.c", "$(S)/dev/coverage.py", "$(S)/dev/units.py", "$(S)/dev/libgcov.c"],
+    inputs=[*build.glob("$(S)/*.c"), *build.glob("$(S)/*.h"), "$(S)/tst/test.c", "$(S)/dev/coverage.py", "$(S)/dev/units.py", "$(S)/dev/libgcov.c",
+            "$(S)/dev/musl.py"],
     outputs=["$(B)/coverage/summary.txt", "$(B)/coverage/uncovered.txt"],
-    cmd=["python3", "$(S)/dev/coverage.py", "--out", "$(B)/coverage"],
+    deps=[musl],
+    cmd=["python3", "$(S)/dev/coverage.py", "--cc", "gcc", "--out", "$(B)/coverage", "--musl", "$(B)/musl/root"],
     descr="CV",
     color="cyan",
 )

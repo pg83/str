@@ -54,9 +54,10 @@ jobs:
 
       # 100% needs a host that runs every configuration (AVX-512); elsewhere the
       # EVEX code cannot run and the report is informational.
-      - name: Line and branch coverage of the C by the test (gcc, gcov)
+      - name: Line and branch coverage of the C by the test (gcc, gcov, on the musl node's musl)
         run: |
           if grep -q avx512bw /proc/cpuinfo; then min=100; else min=0; fi
+          ./build -j"$(nproc)" musl
           python3 dev/coverage.py --out .build/coverage --min "$min"
 
       - name: Report

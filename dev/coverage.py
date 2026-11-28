@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Line and branch coverage of the library's C by the test, with gcc and gcov.
 
-    coverage.py [--out DIR] [--cc gcc] [--min 100] [--cppflags ...] [--ldflags ...]
-    ix run lib/c bin/gcc/15 bin/binutils -- python3 dev/coverage.py --ix   # here: ix's gcc, no libgcc
+    ./build musl && python3 dev/coverage.py [--musl .build/musl/root] [--out DIR] [--cc gcc] [--min 100]
+    ix run bin/gcc/15 bin/binutils -- python3 dev/coverage.py --cc gcc   # here: ix's gcc (its CC is clang)
 
 The units are compiled with --coverage at -O1 (every source branch keeps
 its own counter; the post pass is not involved, it is checked by the normal
-build), the test is linked against them and run, and gcov's JSON gives the
+build), the test is linked against them and run on the musl node's musl as
+./build test runs (its headers and the compiler's own, its startup and
+libc.a: nothing of the host's C library, whose string functions may be str's
+own, ix's), with dev/libgcov.c, built on the same headers, the runtime
+--coverage links (a toolchain's libgcov is its C library's), and gcov's JSON gives the
 lines and branches each unit executed. Prints a summary per file and the
 uncovered lines and branches with their source, writes DIR/summary.txt and
 DIR/uncovered.txt, and fails when the total line or branch coverage is below
@@ -15,14 +19,12 @@ of the count (xgetbv behind the OSXSAVE check, the compiler's own branch in
 ctz for an argument that is never zero). The test exercises every configuration the host can run and
 the decisions for other hosts from cpuid snapshots, so one AVX-512 machine
 covers everything; a host without AVX-512 cannot run the EVEX code and
-reports less. --gcov-runtime: for a gcc built without libgcc (ix's) the
-runtime --coverage links, dev/libgcov.c built as libgcov.a; --ix: that, with
-the flags of ix run's environment made gcc's (clang's own dropped, gcc's
-headers in)."""
+reports less."""
 import argparse
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -32,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 from units import UNITS  # noqa: E402
+import musl  # noqa: E402  (dev/musl.py: the compiler's own headers and runtime, as ./build test takes them)
 
 SOURCES = ['sse2.c', 'sse42.c', 'avx2.c', 'evex.c', 'evex512.c', 'dispatch.c', 'derived.c', 'common.h', 'pcmpistri.h']
 CFLAGS = ['-O1', '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-fno-pie', '-ffunction-sections', '--coverage',
@@ -40,22 +43,6 @@ CFLAGS = ['-O1', '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-fno-pie',
 
 def run(cmd, **kw):
     subprocess.run(cmd, check=True, **kw)
-
-
-def ix_flags(cc):
-    """ix run's CPPFLAGS and LDFLAGS for gcc: clang's own flags and headers out, gcc's headers in."""
-    drop = {'-fcolor-diagnostics', '-nostdinc++', '-nostdlib++'}
-    cpp, out = shlex.split(os.environ.get('CPPFLAGS', '')), []
-    i = 0
-    while i < len(cpp):
-        if cpp[i] == '-isystem' and i + 1 < len(cpp) and 'clang' in cpp[i + 1]:
-            i += 2
-            continue
-        if cpp[i] not in drop:
-            out.append(cpp[i])
-        i += 1
-    out += ['-isystem', subprocess.check_output([*cc, '-print-file-name=include'], text=True).strip()]
-    return out, [f for f in shlex.split(os.environ.get('LDFLAGS', '')) if f not in drop]
 
 
 def gcov_runtime(cc, cppflags, obj, ar):
@@ -73,13 +60,10 @@ def gcov_runtime(cc, cppflags, obj, ar):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--out', default=str(ROOT / '.build/coverage'))
-    p.add_argument('--cc', help='the compiler (default $CC, gcc; with --ix gcc: ix run sets CC to its clang)')
+    p.add_argument('--cc', help='the compiler (default $CC, gcc)')
+    p.add_argument('--musl', type=Path, default=ROOT / '.build/musl/root', help="the musl node's root (./build musl)")
     p.add_argument('--gcov', default=os.environ.get('GCOV', 'gcov'))
     p.add_argument('--nm', default=os.environ.get('NM', 'nm'))
-    p.add_argument('--glibc-shims', action='store_true', default=bool(os.environ.get('COVERAGE_GLIBC_SHIMS')),
-                   help='the gcov runtime of a glibc toolchain linked against musl: define the glibc-only names it wants')
-    p.add_argument('--gcov-runtime', action='store_true', help='dev/libgcov.c as the libgcov.a the link takes (a gcc without libgcc)')
-    p.add_argument('--ix', action='store_true', help='under ix run: its flags made gcc\'s, and --gcov-runtime')
     p.add_argument('--ar', default=os.environ.get('AR', 'ar'))
     p.add_argument('--cppflags', default=os.environ.get('COVERAGE_CPPFLAGS', ''))
     p.add_argument('--ldflags', default=os.environ.get('COVERAGE_LDFLAGS', ''))
@@ -89,16 +73,15 @@ def main():
     out = Path(a.out).resolve()
     obj = out / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
-    cc = shlex.split(a.cc or ('gcc' if a.ix else os.environ.get('CC', 'gcc')))
-    cppflags = shlex.split(a.cppflags)
+    cc = shlex.split(a.cc or os.environ.get('CC', 'gcc'))
+    root = a.musl.resolve()
+    if not (root / 'lib/libc.a').exists():
+        sys.exit('coverage.py: no musl at %s: ./build musl first' % root)
+    cppflags = ['-nostdinc', '-isystem', str(root / 'include'), '-isystem', str(musl.builtin_headers(cc[0])), *shlex.split(a.cppflags)]
     ldflags = shlex.split(a.ldflags)
-    if a.ix:
-        cpp, ld = ix_flags(cc)
-        cppflags, ldflags, a.gcov_runtime = cpp + cppflags, ld + ldflags, True
     objects = []
     if not a.no_run:
-        if a.gcov_runtime:
-            ldflags = ldflags + gcov_runtime(cc, cppflags, obj, a.ar)
+        ldflags = ldflags + gcov_runtime(cc, cppflags, obj, a.ar)
         for unit, march in UNITS.items():
             o = obj / (unit + '.o')
             run([*cc, *cppflags, '-I', str(ROOT), *CFLAGS, *march, '-c', str(ROOT / (unit + '.c')), '-o', str(o)])
@@ -115,12 +98,13 @@ def main():
                  '-c', str(ROOT / (unit + '.c')), '-o', str(twin)])
             objects.append(twin)
         test = obj / 'test'
-        if a.glibc_shims:
-            (obj / 'shims.c').write_text('#include <stdlib.h>\nlong __isoc23_strtol(const char *s, char **e, int b) { return strtol(s, e, b); }\n')
-            run([*cc, *cppflags, '-O1', '-c', str(obj / 'shims.c'), '-o', str(obj / 'shims.o')])
-            objects.append(obj / 'shims.o')
         run([*cc, *cppflags, '-I', str(ROOT), '-O1', '-fno-pic', '-fno-pie', '-Wall', '-c', str(ROOT / 'tst/test.c'), '-o', str(obj / 'test.o')])
-        run([*cc, '-no-pie', '-o', str(test), str(obj / 'test.o'), *map(str, objects), '--coverage', *ldflags])
+        # as dev/musl.py links ./build test: static on musl's startup and libc.a, the runtime of the compiler
+        lib = root / 'lib'
+        nopie = [] if musl.is_clang(cc[0]) else ['-no-pie']
+        lld = ['-fuse-ld=lld'] if not shutil.which('ld') and shutil.which('ld.lld') else []
+        run([*cc, '-static', '-nostdlib', *nopie, *lld, '-Wl,-z,noexecstack', '-o', str(test), str(lib / 'crt1.o'), str(lib / 'crti.o'),
+             str(obj / 'test.o'), *map(str, objects), '--coverage', *ldflags, '-lgcov', str(lib / 'libc.a'), *musl.runtime(cc[0]), str(lib / 'crtn.o')])
         for f in obj.glob('*.gcda'):
             f.unlink()
         run([str(test)], stdout=open(out / 'test.txt', 'w'))
@@ -128,7 +112,7 @@ def main():
     lines = defaultdict(dict)      # file -> line -> count
     branches = defaultdict(dict)   # file -> (line, index) -> count
     for o in sorted(obj.glob('*.o')):
-        if not o.with_suffix('.gcda').exists():   # the test, the shims
+        if not o.with_suffix('.gcda').exists():   # the test, the runtime
             continue
         run([a.gcov, '--json-format', '--branch-probabilities', '--stdout', '-o', str(obj), str(o)], stdout=open(o.with_suffix('.json'), 'w'), stderr=subprocess.DEVNULL)
         data = json.load(open(o.with_suffix('.json')))
