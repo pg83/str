@@ -170,16 +170,42 @@ lab_deps = command(
     descr="FE",
     color="yellow",
 )
+# The lab's libraries but ours (dev/lab/parts.py), a node each: nothing of ours goes into
+# them, so they stay built across changes of ours and of the lab's own code, and their
+# compiles run at once (BUILD_JOBS).
+def lab_part(name, part, inputs=(), musl_headers=False):
+    out = "$(B)/lab/parts/" + name
+    return command(
+        name=name,
+        inputs=["$(S)/dev/lab/parts.py", *inputs],
+        outputs=[out],
+        deps=[lab_deps, *([musl] if musl_headers else [])],
+        cmd=["python3", "$(S)/dev/lab/parts.py", part, "--deps", "$(B)/lab/deps", "--out", out, *(["--musl", "$(B)/musl/root"] if musl_headers else [])],
+        descr="LP",
+        color="cyan",
+    )
+
+
+freebsd_headers = [*build.glob("$(S)/dev/lab/freebsd/*.h"), *build.glob("$(S)/dev/lab/freebsd/machine/*.h"), *build.glob("$(S)/dev/lab/freebsd/ssp/*.h")]
+kl_inputs = [*build.glob("$(S)/dev/lab/kernels/*.c"), "$(S)/common.h"]
+lab_freebsd = lab_part("lab_part_freebsd", "freebsd", freebsd_headers)
+lab_freebsd_musl = lab_part("lab_part_freebsd_musl", "freebsd", [*freebsd_headers, *build.glob("$(S)/dev/lab/freebsd-musl/sys/*.h")], musl_headers=True)
+lab_musl = lab_part("lab_part_musl", "musl")
+lab_llvm = lab_part("lab_part_llvm", "llvm")
+lab_island = lab_part("lab_part_island", "island")
+lab_kl = lab_part("lab_part_kl", "kl", kl_inputs)
+lab_kl_musl = lab_part("lab_part_kl_musl", "kl", kl_inputs, musl_headers=True)
+lab_canary = lab_part("lab_part_canary", "canary", [*build.glob("$(S)/dev/lab/canary/*.c"), "$(S)/common.h"])
+LAB_PARTS = ["--part=freebsd=$(B)/lab/parts/lab_part_freebsd", "--part=musl=$(B)/lab/parts/lab_part_musl", "--part=llvm=$(B)/lab/parts/lab_part_llvm",
+             "--part=kl=$(B)/lab/parts/lab_part_kl"]
 kbench = command(
     name="kbench",
-    inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/dev/lab/workload.c", "$(S)/dev/lab/workload.h", "$(S)/common.h",
-            *build.glob("$(S)/dev/lab/kernels/*.c"),
-            *build.glob("$(S)/dev/lab/canary/*.c"),
-            *build.glob("$(S)/dev/lab/freebsd/*.h"), *build.glob("$(S)/dev/lab/freebsd/machine/*.h"), *build.glob("$(S)/dev/lab/freebsd/ssp/*.h")],
+    inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/parts.py", "$(S)/dev/lab/deps.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/dev/lab/workload.c",
+            "$(S)/dev/lab/workload.h", "$(S)/common.h"],
     outputs=["$(B)/lab/kbench"],
-    deps=[libstr, lab_deps],
+    deps=[libstr, lab_deps, lab_freebsd, lab_musl, lab_llvm, lab_kl],
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
-         "$(B)/lab/work", "--binary", "$(B)/lab/kbench"],
+         "$(B)/lab/work", "--binary", "$(B)/lab/kbench", *LAB_PARTS],
     descr="LB",
     color="cyan",
 )
@@ -197,9 +223,9 @@ kbench_base = command(
     name="kbench_base",
     inputs=[*kbench.inputs, *build.glob("$(S)/.lab/base/libstr.a"), *build.glob("$(S)/.lab/base/rev")],
     outputs=["$(B)/lab/kbench-base"],
-    deps=[libstr, lab_deps],
+    deps=kbench.deps,
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
-         "$(B)/lab/work-base", "--binary", "$(B)/lab/kbench-base", "--base", "$(S)/.lab/base/libstr.a", "--base-rev-file", "$(S)/.lab/base/rev"],
+         "$(B)/lab/work-base", "--binary", "$(B)/lab/kbench-base", "--base", "$(S)/.lab/base/libstr.a", "--base-rev-file", "$(S)/.lab/base/rev", *LAB_PARTS],
     descr="LB",
     color="cyan",
 )
@@ -209,9 +235,9 @@ kbench_canary = command(
     name="kbench_canary",
     inputs=kbench.inputs,
     outputs=["$(B)/lab/kbench-canary"],
-    deps=[libstr, lab_deps],
+    deps=[*kbench.deps, lab_canary],
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
-         "$(B)/lab/work-canary", "--binary", "$(B)/lab/kbench-canary", "--canary"],
+         "$(B)/lab/work-canary", "--binary", "$(B)/lab/kbench-canary", "--canary", *LAB_PARTS, "--part=canary=$(B)/lab/parts/lab_part_canary"],
     descr="LB",
     color="cyan",
 )
@@ -234,11 +260,13 @@ libstr_phases = [command(
 # asmlib, the workload made in it, its plan (kbench --auto) what it runs. ./build strbench
 strbench = command(
     name="strbench_binary",
-    inputs=[*kbench.inputs, *build.glob("$(S)/dev/lab/freebsd-musl/sys/*.h")],
+    inputs=kbench.inputs,
     outputs=["$(B)/strbench/strbench"],
-    deps=[libstr, lab_deps, musl, *libstr_phases],
+    deps=[libstr, lab_deps, musl, *libstr_phases, lab_freebsd_musl, lab_musl, lab_llvm, lab_island, lab_kl_musl],
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
-         "$(B)/strbench/work", "--binary", "$(B)/strbench/strbench", "--musl", "$(B)/musl/root", *["--alt=p%d=$(B)/phase%d/libstr.a" % (p, p) for p in PHASES]],
+         "$(B)/strbench/work", "--binary", "$(B)/strbench/strbench", "--musl", "$(B)/musl/root", *["--alt=p%d=$(B)/phase%d/libstr.a" % (p, p) for p in PHASES],
+         "--part=freebsd=$(B)/lab/parts/lab_part_freebsd_musl", "--part=musl=$(B)/lab/parts/lab_part_musl", "--part=llvm=$(B)/lab/parts/lab_part_llvm",
+         "--part=island=$(B)/lab/parts/lab_part_island", "--part=kl=$(B)/lab/parts/lab_part_kl_musl"],
     descr="LB",
     color="cyan",
 )

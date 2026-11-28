@@ -25,6 +25,13 @@ dev/lab/run.py --tag s-1 --trace .lab/split.bin -- --prims memset --no-matrix   
 ix run lib/c bld/compiler -- ./build lab_canary     # kernels broken on purpose: every one must be rejected
 ```
 
+The libraries but ours and asmlib (FreeBSD, musl, LLVM libc, strbench's glibc
+island, the lab's kernels) are parts, dev/lab/parts.py, each a node of the
+build (`lab_part_*`) that keeps it: nothing of ours goes into them, so a
+change of ours or of kbench rebuilds kbench's own code and the link only, and
+their compiles run at once (`BUILD_JOBS`). lab.py takes them by `--part
+NAME=DIR` and makes any it is not given itself.
+
 ## The kernels
 
 - **glibc 2.44** (Debian's static `libc.a`, also kbench's C runtime): every IFUNC
@@ -144,7 +151,7 @@ caches all of it by content.
   `--workload`): ours as dispatched, glibc as dispatched, FreeBSD, LLVM libc
   at the host's level, musl, asmlib, each with its own function for every
   primitive and for every derived function (ours through the table, as
-  derived.c calls them; the others' by name, `lab.py DERIVED`, taken as they
+  derived.c calls them; the others' by name, `parts.py DERIVED`, taken as they
   are: the mixed trace's checksum against glibc is their check; strnlen is a
   primitive since 2026-11-11, validated and in the matrix like memchr), on the
   mixed trace and every function's trace; noop measures the stand's own
@@ -274,8 +281,8 @@ the same as the lab's:
 - **musl** 1.2.5 built from its tarball (dev/musl.py, the `musl` node; the
   test binaries link against it too) as its C library, statically: nothing
   of the host's is used, any x86-64 Linux runs it.
-- **glibc** 2.44, Debian's libc.a as in kbench, as an island (lab.py
-  `island()`): the objects that define its string functions, their IFUNC
+- **glibc** 2.44, Debian's libc.a as in kbench, as an island (parts.py
+  `build_island()`): the objects that define its string functions, their IFUNC
   selectors and what they call, libc-start.o for its `init_cpu_features` and
   dl-tunables.o for the tunables' defaults, linked into one object with every
   name prefixed `glibc_`; what they name outside those objects is code of
