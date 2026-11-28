@@ -68,21 +68,37 @@ libstr_wasm2o = command(
 # they run on are this musl on every host, never the host's own. CC by its path: the compiler is in
 # the nodes' uids, as program() pins it.
 CC = shutil.which(os.environ.get("CC", "cc")) or os.environ.get("CC", "cc")
-musl_src = command(
-    name="musl_src",
-    inputs=["$(S)/dev/lab/deps.py"],
-    outputs=["$(B)/musl/musl.tar.gz"],
-    cmd=["python3", "$(S)/dev/lab/deps.py", "--out", "$(B)/musl", "--only", "musl.tar.gz"],
-    descr="FE",
-    color="yellow",
-    local=True,
-)
+# The outside inputs (dev/lab/deps.py, each pinned by sha256), a node a file: each fetched, checked
+# and kept on its own, so that a build stopped or failing midway keeps what it has, a slow host holds
+# up what needs its file alone, and a node waits for the files it reads, no others.
+
+
+def fetched(name, file, inputs=()):
+    return command(
+        name=name,
+        inputs=["$(S)/dev/lab/deps.py", *inputs],
+        outputs=["$(B)/lab/deps/" + file],
+        cmd=["python3", "$(S)/dev/lab/deps.py", "--out", "$(B)/lab/deps", "--only", file],
+        descr="FE",
+        color="yellow",
+        local=True,
+    )
+
+
+dep_libc6 = fetched("dep_libc6", "libc6-dev.deb")        # Debian's glibc: headers, libc.a, startup objects
+dep_libgcc = fetched("dep_libgcc", "libgcc-dev.deb")     # gcc's libgcc and startup objects
+dep_musl = fetched("dep_musl", "musl.tar.gz")            # the test's C library, the lab's musl kernels
+dep_asmlib = fetched("dep_asmlib", "asmlib.zip")         # kbench's asmlib (not strbench's)
+dep_freebsd = fetched("dep_freebsd", "freebsd.tar", ["$(S)/dev/lab/freebsd.lock"])
+dep_llvm = fetched("dep_llvm", "llvm-libc.tar", ["$(S)/dev/lab/llvm-libc.lock"])
+group("lab_deps", dep_libc6, dep_libgcc, dep_musl, dep_asmlib, dep_freebsd, dep_llvm)
+SYSROOT = [dep_libc6, dep_libgcc]  # what parts.sysroot() unpacks
 musl = command(
     name="musl",
     inputs=["$(S)/dev/musl.py"],
     outputs=["$(B)/musl/root"],
-    deps=[musl_src],
-    cmd=["python3", "$(S)/dev/musl.py", "build", "--tarball", "$(B)/musl/musl.tar.gz", "--cc", CC, "--out", "$(B)/musl/root"],
+    deps=[dep_musl],
+    cmd=["python3", "$(S)/dev/musl.py", "build", "--tarball", "$(B)/lab/deps/musl.tar.gz", "--cc", CC, "--out", "$(B)/musl/root"],
     descr="MU",
     color="cyan",
 )
@@ -161,25 +177,17 @@ coverage = command(
 # The kernel lab (dev/lab/README.md): every implementation of every primitive
 # from glibc, FreeBSD, musl, LLVM libc, asmlib, ours and dev/lab/kernels,
 # validated and timed over sizes, alignments and traces. Built on request
-# only (./build lab); its outside inputs are pinned by hash in dev/lab/deps.py.
-lab_deps = command(
-    name="lab_deps",
-    inputs=["$(S)/dev/lab/deps.py", "$(S)/dev/lab/freebsd.lock", "$(S)/dev/lab/llvm-libc.lock"],
-    outputs=[f"$(B)/lab/deps/{name}" for name in ("libc6-dev.deb", "libgcc-dev.deb", "musl.tar.gz", "asmlib.zip", "freebsd.tar", "llvm-libc.tar")],
-    cmd=["python3", "$(S)/dev/lab/deps.py", "--out", "$(B)/lab/deps"],
-    descr="FE",
-    color="yellow",
-)
+# only (./build lab); its outside inputs are pinned by hash in dev/lab/deps.py, a node each above.
 # The lab's libraries but ours (dev/lab/parts.py), a node each: nothing of ours goes into
 # them, so they stay built across changes of ours and of the lab's own code, and their
 # compiles run at once (BUILD_JOBS).
-def lab_part(name, part, inputs=(), musl_headers=False):
+def lab_part(name, part, fetch, inputs=(), musl_headers=False):
     out = "$(B)/lab/parts/" + name
     return command(
         name=name,
         inputs=["$(S)/dev/lab/parts.py", *inputs],
         outputs=[out],
-        deps=[lab_deps, *([musl] if musl_headers else [])],
+        deps=[*fetch, *([musl] if musl_headers else [])],
         cmd=["python3", "$(S)/dev/lab/parts.py", part, "--deps", "$(B)/lab/deps", "--out", out, *(["--musl", "$(B)/musl/root"] if musl_headers else [])],
         descr="LP",
         color="cyan",
@@ -188,14 +196,15 @@ def lab_part(name, part, inputs=(), musl_headers=False):
 
 freebsd_headers = [*build.glob("$(S)/dev/lab/freebsd/*.h"), *build.glob("$(S)/dev/lab/freebsd/machine/*.h"), *build.glob("$(S)/dev/lab/freebsd/ssp/*.h")]
 kl_inputs = [*build.glob("$(S)/dev/lab/kernels/*.c"), "$(S)/common.h"]
-lab_freebsd = lab_part("lab_part_freebsd", "freebsd", freebsd_headers)
-lab_freebsd_musl = lab_part("lab_part_freebsd_musl", "freebsd", [*freebsd_headers, *build.glob("$(S)/dev/lab/freebsd-musl/sys/*.h")], musl_headers=True)
-lab_musl = lab_part("lab_part_musl", "musl")
-lab_llvm = lab_part("lab_part_llvm", "llvm")
-lab_island = lab_part("lab_part_island", "island")
-lab_kl = lab_part("lab_part_kl", "kl", kl_inputs)
-lab_kl_musl = lab_part("lab_part_kl_musl", "kl", kl_inputs, musl_headers=True)
-lab_canary = lab_part("lab_part_canary", "canary", [*build.glob("$(S)/dev/lab/canary/*.c"), "$(S)/common.h"])
+lab_freebsd = lab_part("lab_part_freebsd", "freebsd", [dep_freebsd, *SYSROOT], freebsd_headers)
+lab_freebsd_musl = lab_part("lab_part_freebsd_musl", "freebsd", [dep_freebsd], [*freebsd_headers, *build.glob("$(S)/dev/lab/freebsd-musl/sys/*.h")],
+                            musl_headers=True)
+lab_musl = lab_part("lab_part_musl", "musl", [dep_musl])
+lab_llvm = lab_part("lab_part_llvm", "llvm", [dep_llvm, dep_musl])  # on musl's headers
+lab_island = lab_part("lab_part_island", "island", SYSROOT)
+lab_kl = lab_part("lab_part_kl", "kl", SYSROOT, kl_inputs)
+lab_kl_musl = lab_part("lab_part_kl_musl", "kl", [], kl_inputs, musl_headers=True)
+lab_canary = lab_part("lab_part_canary", "canary", SYSROOT, [*build.glob("$(S)/dev/lab/canary/*.c"), "$(S)/common.h"])
 LAB_PARTS = ["--part=freebsd=$(B)/lab/parts/lab_part_freebsd", "--part=musl=$(B)/lab/parts/lab_part_musl", "--part=llvm=$(B)/lab/parts/lab_part_llvm",
              "--part=kl=$(B)/lab/parts/lab_part_kl"]
 kbench = command(
@@ -203,7 +212,7 @@ kbench = command(
     inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/parts.py", "$(S)/dev/lab/deps.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/dev/lab/workload.c",
             "$(S)/dev/lab/workload.h", "$(S)/common.h"],
     outputs=["$(B)/lab/kbench"],
-    deps=[libstr, lab_deps, lab_freebsd, lab_musl, lab_llvm, lab_kl],
+    deps=[libstr, *SYSROOT, dep_asmlib, lab_freebsd, lab_musl, lab_llvm, lab_kl],
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
          "$(B)/lab/work", "--binary", "$(B)/lab/kbench", *LAB_PARTS],
     descr="LB",
@@ -262,7 +271,7 @@ strbench = command(
     name="strbench_binary",
     inputs=kbench.inputs,
     outputs=["$(B)/strbench/strbench"],
-    deps=[libstr, lab_deps, musl, *libstr_phases, lab_freebsd_musl, lab_musl, lab_llvm, lab_island, lab_kl_musl],
+    deps=[libstr, *SYSROOT, dep_freebsd, dep_musl, musl, *libstr_phases, lab_freebsd_musl, lab_musl, lab_llvm, lab_island, lab_kl_musl],
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
          "$(B)/strbench/work", "--binary", "$(B)/strbench/strbench", "--musl", "$(B)/musl/root", *["--alt=p%d=$(B)/phase%d/libstr.a" % (p, p) for p in PHASES],
          "--part=freebsd=$(B)/lab/parts/lab_part_freebsd_musl", "--part=musl=$(B)/lab/parts/lab_part_musl", "--part=llvm=$(B)/lab/parts/lab_part_llvm",
