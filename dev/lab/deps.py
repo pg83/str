@@ -28,15 +28,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEBIAN = 'https://deb.debian.org/debian/pool/main/g/'
+DEBIAN = 'https://deb.debian.org/debian/pool/main/'
 SNAPSHOT = 'https://snapshot.debian.org/file/'   # by sha1: stays when the pool moves on
 FILES = {
     'libc6-dev.deb': ('93fed5274dc89e10a9c77dc008e53052ac80517cbe543a03d8760114dbe7509f',
-                      [DEBIAN + 'glibc/libc6-dev_2.44-3_amd64.deb', SNAPSHOT + 'db0f43ca3d0237f0fcfe64d3b736b3d8a282ae68']),
+                      [DEBIAN + 'g/glibc/libc6-dev_2.44-3_amd64.deb', SNAPSHOT + 'db0f43ca3d0237f0fcfe64d3b736b3d8a282ae68']),
     'libgcc-dev.deb': ('a63203467281ca8f62643f6ea5ceb13afd26c11941741f618886b64121829a81',
-                       [DEBIAN + 'gcc-16/libgcc-16-dev_16.2.0-4_amd64.deb', SNAPSHOT + '3e3148fe2667caad23f358220c4e1c1fddc91349']),
+                       [DEBIAN + 'g/gcc-16/libgcc-16-dev_16.2.0-4_amd64.deb', SNAPSHOT + '3e3148fe2667caad23f358220c4e1c1fddc91349']),
+    # Debian's orig tarball is the release's, byte for byte (musl.libc.org timed out from a host that reached Debian)
     'musl.tar.gz': ('a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4',
-                    ['https://musl.libc.org/releases/musl-1.2.5.tar.gz', 'https://git.musl-libc.org/cgit/musl/snapshot/musl-1.2.5.tar.gz']),
+                    ['https://musl.libc.org/releases/musl-1.2.5.tar.gz', DEBIAN + 'm/musl/musl_1.2.5.orig.tar.gz',
+                     SNAPSHOT + '36210d3423172a40ddcf83c762207c5f760b60a6', 'https://git.musl-libc.org/cgit/musl/snapshot/musl-1.2.5.tar.gz']),
     'asmlib.zip': ('481d6245051a2b82c06e393b782ba1dd1fe9724209ed9ba5ad5692728ef8da7a',
                    ['https://www.agner.org/optimize/asmlib.zip', 'https://web.archive.org/web/2025id_/https://www.agner.org/optimize/asmlib.zip']),
 }
@@ -52,19 +54,24 @@ UNVERIFIED = ssl._create_unverified_context()
 
 
 def download(urls, sha256):
-    errors = []
-    for url in urls:
-        for attempt in range(3):
+    """The file from the first URL that serves it: every URL once, then the ones that failed again,
+    three rounds; a read that stalls 30 s fails (a host that timed out cost six minutes before the
+    next URL was tried, at 120 s and three tries each). A URL that serves other bytes is dropped."""
+    errors, left = [], list(urls)
+    for attempt in range(3):
+        for url in list(left):
             try:
-                with urllib.request.urlopen(url, timeout=120, context=UNVERIFIED) as r:
+                with urllib.request.urlopen(url, timeout=30, context=UNVERIFIED) as r:
                     data = r.read()
                 if hashlib.sha256(data).hexdigest() == sha256:
                     return data
                 errors.append('%s: sha256 %s' % (url, hashlib.sha256(data).hexdigest()))
-                break
-            except OSError as e:  # network errors: retry, then the next URL
+                left.remove(url)
+            except OSError as e:  # network errors: the next URL, this one again next round
                 errors.append('%s: %s' % (url, e))
-                time.sleep(2 * (attempt + 1))
+        if not left:
+            break
+        time.sleep(2 * (attempt + 1))
     raise SystemExit('cannot fetch %s:\n  %s' % (sha256, '\n  '.join(errors)))
 
 
