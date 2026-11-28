@@ -418,7 +418,10 @@ def build_object(modules, functions, api, abi='sysv'):
             relocs.append(Reloc(at, rtype, symbol, addend))  # an address taken, the data, or outside
         else:
             raise ValueError('%s: %s refers to %s, which is not emitted' % (unit, mf.name, symbol))
-    obj.sections = {'.text': Section('.text', 'SHT_PROGBITS', 6, 64, bytes(text), relocs=relocs), **obj.sections}
+    # at a page of its own: the pages the groups are laid out in count from its start, and a link puts
+    # it where its alignment says (at 64, kbench's builds had it 0x600 into a page, the entries of a
+    # configuration on other pages than these, and the A/Bs of two builds moved by it)
+    obj.sections = {'.text': Section('.text', 'SHT_PROGBITS', 6, 4096, bytes(text), relocs=relocs), **obj.sections}
     # the data's references to a static function by its old section (the constructor in .init_array)
     for section in obj.sections.values():
         for r in section.relocs:
