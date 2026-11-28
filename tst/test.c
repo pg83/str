@@ -1101,7 +1101,7 @@ static void hosts(void) {
                                                   params.copy_nt == SIZE_MAX
                      : !strcmp(name, "zen 4, its l3 known") ? params.copy_rep == 1u << 20 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 12582912
                      : !strcmp(name, "zen 5") ? chosen.table.copy_huge == evex512->table.copy_huge && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
-                     : !strcmp(name, "skylake-sp") ? params.copy_rep == 16384 && params.copy_nt == SIZE_MAX
+                     : !strcmp(name, "skylake-sp") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "broadwell-ep") ? params.copy_rep_skew == 262144 && params.copy_nt == (size_t)56320 << 8
                      : !strcmp(name, "broadwell-ep, its l3 unknown") ? params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "avx-512 without erms") ? chosen.table.copy_huge == config_named("sse42")->table.copy_huge

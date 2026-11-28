@@ -315,11 +315,15 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
            but the memset trace, its fills past 4 KiB into L3, ran 1.009 and 1.017 of it here (an A/B
            in both link orders, 2026-11-28): the sweeps have no lines in L3 */
     } else if (is_intel(c) && family == 6 && model == 0x55 && (out->needs & STR_AVX512)) {
-        /* Skylake-SP (Xeon Gold 6148; the evex configuration, its 64-byte loop): 4 and 8 KiB 105 and
-           125 GB/s, rep movsb 72 and 97, rep ahead at 16 (112 against 88) and at 1 MiB (21 against
-           12); skewed the loop 87..80 at 4..16 KiB, rep 43..62, even at 32. The stores around the
-           caches 7 GB/s at every size: none. */
-        params->copy_rep = 16384;
+        /* Skylake-SP (Xeon Gold 6148; the evex configuration, its 64-byte loop): no rep movsb. The
+           loop 105 and 125 GB/s at 4 and 8 KiB against rep movsb's 72 and 97, skewed 87..80 at 4..16
+           against 43..62. In L1 and L2 rep was ahead from 16 KiB (112 GB/s against 88, 21 against 12
+           at 1 MiB), but in L3 the loops copy 16 KiB..1 MiB at 8.6..9.8 GB/s against its 7.5..8.3
+           (kbench --sweeps' l3), and the traces, their copies past 4 KiB into L3, ran without it at
+           0.976..0.983 (memmove), 0.990..0.995 (memcpy) and 0.995 (the mix) of rep from 16 KiB (an
+           A/B in both link orders, 2026-11-28). The stores around the caches 7 GB/s at every size:
+           none. */
+        params->copy_rep = params->copy_rep_skew = SIZE_MAX;
     } else if (is_amd(c) && family == 0x19 && (out->needs & STR_ZMM)) {
         /* Zen 4 (EPYC 9654 under KVM): no rep movsb skewed, 24..36 GB/s at 32 KiB..4 MiB, the loop
            56..45 (glibc's own threshold there is 12 MiB). At one offset rep movsb from 1 MiB, where
