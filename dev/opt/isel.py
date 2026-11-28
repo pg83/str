@@ -144,8 +144,14 @@ class ISel:
         elif op.kind == 'undef':
             r = self.new('vec' if v.ty.is_vec else 'gpr')
         elif op.kind == 'sym':
-            r = self.new('gpr')
-            self.emit('lea', Reg(r, 64), Mem(8, sym=op.attrs['name']), acc='w r')
+            # an address wanted as a value: a lea where it is wanted, once per block (a function's
+            # one register for it was set in the first block selected, whose code another path to a
+            # later use may not run: str_choose's return of &chosen past the call and not)
+            r = self.addr_here.get((v, self.block))
+            if r is None:
+                r = self.addr_here[(v, self.block)] = self.new('gpr')
+                self.emit('lea', Reg(r, 64), Mem(8, sym=op.attrs['name']), acc='w r')
+            return r
         elif v in self.kview:
             r = self.new('gpr')
             k = self.kview[v]
@@ -380,23 +386,29 @@ class ISel:
 
     def logic_tree(self, v, b):
         """v is an and/or of conditions (each used by it alone, in b) the branch
-        can take one at a time: mark the tree as folded. True when so."""
+        can take one at a time: mark the tree as folded, all of it or nothing (a
+        comparison folded under an and that is not would have no register for
+        it: str_select's c1 && c2 && c3 with c2 used again elsewhere). True when so."""
+        if not self.logic_nodes(v, b, None):
+            return False
+        self.logic_nodes(v, b, self.skip)
+        return True
+
+    def logic_nodes(self, v, b, mark):
+        """Whether v's tree folds; its nodes added to mark when one is given."""
         op = v.op
-        if op.kind in ('and', 'or') and v.ty is I1 and len(v.uses) == 1 and self.uses_at.get(op, (None,))[0] is b:
-            inner = [self.logic_tree(a, b) for a in op.args]
-            if all(inner):
-                self.skip.add(op)
-                return True
-            return False
-        if op.kind == 'xor' and v.ty is I1 and op.args[1].const == 1 and len(v.uses) == 1 and self.uses_at.get(op, (None,))[0] is b:
-            if self.logic_tree(op.args[0], b):
-                self.skip.add(op)
-                return True
-            return False
-        if op.kind == 'icmp' and len(v.uses) == 1 and self.uses_at.get(op, (None,))[0] is b:
-            self.skip.add(op)
-            return True
-        return op.kind != 'icmp'      # any other i1 value: a register to test
+        alone = len(v.uses) == 1 and self.uses_at.get(op, (None,))[0] is b
+        if op.kind in ('and', 'or') and v.ty is I1 and alone:
+            inner = all([self.logic_nodes(a, b, mark) for a in op.args])
+        elif op.kind == 'xor' and v.ty is I1 and op.args[1].const == 1 and alone:
+            inner = self.logic_nodes(op.args[0], b, mark)
+        elif op.kind == 'icmp' and alone:
+            inner = True
+        else:
+            return op.kind != 'icmp'      # any other i1 value: a register to test
+        if inner and mark is not None:
+            mark.add(op)
+        return inner
 
     def can_fold_load(self, load, user):
         """Whether the load's value may be the user's memory operand."""
