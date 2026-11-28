@@ -3374,8 +3374,9 @@ static void sweeps(int passes, int quick) {
     fact("sweeps.llc", "%zu", llc_bytes());
     static const struct { int prim; const char *mode; int cold, skew; } modes[] = {
         {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "warm_skew", 0, 33}, {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}};
-    /* the kernels: whole tables and every slot of ours, every library's, the lab's rep and non-temporal ones */
-    static const char *keep[] = {"ours/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
+    /* the kernels: whole tables and every slot of ours (and of the base revision, when linked), every
+       library's, the lab's rep and non-temporal ones */
+    static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
                                  "kl/kl_memset_sse2_rep"};
     Kernel **ks = malloc(NK * sizeof *ks);
 
@@ -3595,8 +3596,21 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     "\n" \
     "    ./strbench > strbench.txt     the whole plan\n" \
     "    ./strbench --quick > q.txt    a short one, to see that it runs\n" \
-    "    ./strbench --cpu N ...        on CPU N, not the idlest\n" \
+    "    ./strbench --cpu N > s.txt    the whole plan on CPU N, not the idlest\n" \
     "    ./strbench --licenses         what it is made of, and under which terms\n"
+
+/* strbench: the plan, without arguments or with no more than --cpu N, --jobs J and --tty */
+static int plan_args(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--cpu") || !strcmp(argv[i], "--jobs")) {
+            i++;
+        } else if (strcmp(argv[i], "--tty")) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
 
 static void usage(void) {
     fprintf(stderr, "kbench [--cpu N] [--samples S] [--target-us T] [--prims list] [--kernels substrings] [--exclude substrings]\n"
@@ -3610,7 +3624,7 @@ static void usage(void) {
 
 int main(int argc, char **argv) {
     kl_glibc_init(); /* strbench: before any call of glibc's functions */
-    int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && argc == 1, quick = 0, tty = 0, facts_only = 0;
+    int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && plan_args(argc, argv), quick = 0, tty = 0, facts_only = 0;
     int sweeps_only = 0; /* --sweeps: the plan's large copies and fills alone (SK/SW rows), --passes of them */
     const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
     const char *a2 = "0:0,1:1,0:1,1:0,3:3,7:7,8:8,15:15,16:16,17:17,31:31,32:32,33:33,48:48,63:63,0:32,32:0,1:63,63:1,0:63,pe:pe,pe:0";
@@ -3818,11 +3832,11 @@ int main(int argc, char **argv) {
     memset(bufB, 1, bufcap);
     out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu\n");
 
-    if (sweeps_only) { /* after the clock and the pin, as the plan's, with its tables */
+    if (sweeps_only) { /* after the clock and the pin, as the plan's, with its tables; then the end of any run */
         want_libs = 1;
         build_tables();
         sweeps(passes, quick);
-        return 0;
+        no_matrix = no_trace = 1;
     }
 
     if (!no_matrix) {
