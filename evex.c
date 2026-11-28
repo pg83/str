@@ -121,7 +121,7 @@ void *memchr_evex(const void *p, int c, size_t n) {
        (its first 32 bytes, scanned), so it starts at a; the answers stay
        pointers, n counts from there */
     const u8 *from = a - 32;
-    return str_memchr_large(from, (u8)c, n - (size_t)(from - s));
+    return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
 }
 
 /* strnlen: memchr's blocks for the NUL (memchr_evex), the answer the offset. */
@@ -196,7 +196,7 @@ size_t strnlen_evex(const char *str, size_t n) {
     /* the kernel goes on where these stopped: from the last block checked
        (its first 32 bytes, scanned), so it starts at a */
     const u8 *from = a - 32;
-    return str_strnlen_large(s, from, n);
+    return str_table.strnlen_large(s, from, n);
 }
 
 /* --------------------------------------------------------------- compare */
@@ -256,7 +256,7 @@ int strcmp_evex(const char *left, const char *right) {
                 b += 32;
             }
 
-            return str_strcmp_tail(a, b);
+            return str_table.strcmp_tail(a, b);
         }
 
         /* one of the two may be within 32 bytes of its page end (both_in_page is
@@ -389,7 +389,7 @@ static NOINLINE void *strcpy_long(u8 *d, const u8 *s) {
         RETURN_OPAQUE(d);
     }
 
-    return str_strcpy_long(d, s, a + 16);
+    return str_table.strcpy_long(d, s, a + 16);
 }
 
 char *strcpy_evex(char *dst, const char *src) {
@@ -428,7 +428,7 @@ char *strcpy_evex(char *dst, const char *src) {
             }
         }
 
-        return str_strcpy_long(d, s, a); /* [s, a) has no NUL */
+        return str_table.strcpy_long(d, s, a); /* [s, a) has no NUL */
     } else if (left >= 16) {
         __m128i v = load16(s);
         unsigned m = _mm_cmpeq_epi8_mask(v, _mm_setzero_si128());

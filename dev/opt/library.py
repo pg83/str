@@ -1,14 +1,26 @@
 """The library: every unit compiled, and every configuration of dispatch.c
-given its own copy of the code it reaches.
+given its own copies of the entries it fills its public slots with.
 
 The sources call each other through the table (str_memcpy and the like, in
-dispatch.c, jump through str_table); a configuration is a complete table, so
-its copy of a function calls the configuration's implementations directly,
-and the table a host gets points at these copies: <configuration>.<function>,
-laid out as the configuration asks (the Skylake-SP one with the JCC
-padding). The plain functions stay as well, calling through the table.
+dispatch.c, jump through str_table). What a host runs is in two tiers. The
+entries, the first blocks of the twelve public functions, decide the small
+sizes where every byte of the path counts: each configuration has its own
+copy of each, <configuration>.<function>, at the place in its line
+dev/phases.json measured, with the Skylake JCC padding where the
+configuration asks for it, and the copies of one configuration lie together
+in the order of their calls' frequency (HOT), as few pages as they fit in;
+an entry's calls of another entry (strcat's of strlen and strcpy) are calls
+of that configuration's copy. The kernels, past the sizes an entry settles
+itself, are reached through the table (the jump is nothing against their
+work) and are the plain functions, one of each for every configuration
+(a JCC configuration's their padded twins, jcc.<function>): any
+configuration may take any kernel. The table a host gets points at its
+configuration's entries and at its kernels; the plain entries stay too,
+calling through the table.
 
-The archive is one object with one .text: every function at its 64-byte
+The archive is one object with one .text: the entry points (str_memcpy and
+the rest, the jumps through the table every call takes) first, then the
+configurations' entries, the kernels, the rest; every function at its 64-byte
 line, its entry at its phase, calls and jumps between them resolved here.
 Its API is global (the public slots' entry points, the host's choice,
 the table and the configurations, derived.c); every other name local.
@@ -38,6 +50,8 @@ from .pipeline import optimize
 UNITS = [('sse2', 'sse2'), ('sse42', 'sse42'), ('avx2', 'avx2'), ('evex', 'evex'), ('evex512', 'evex512'), ('dispatch', 'sse2'), ('derived', 'sse2')]
 JCC = '_jcc'
 PUBLIC = ('memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strnlen')  # the rest are kernels
+# a configuration's entries in the order of their calls' frequency (dev/lab/workload.py MIX): its copies' order
+HOT = ('memcpy', 'strlen', 'strcmp', 'memset', 'memcmp', 'strcpy', 'strcspn', 'memmove', 'memchr', 'strspn', 'strcat', 'strnlen')
 
 
 class Config:
@@ -133,8 +147,16 @@ def read_configs(dispatch):
     return out, initial, slot_names
 
 
+def slot_target(config, slot):
+    """What a configuration's slot holds: its own copy of an entry, a kernel itself (a JCC
+    configuration's: its padded twin)."""
+    if slot in PUBLIC:
+        return '%s.%s' % (config.name, config.slots[slot])
+    return ('jcc.' if config.jcc else '') + config.slots[slot]
+
+
 def retarget_tables(dispatch, configs, initial, slot_names):
-    """str_configs and the initial str_table point at the configurations' copies."""
+    """str_configs and the initial str_table point at what the configurations' slots hold."""
     record = dispatch.ast.records['str_config']
     size, table_offset = record.size, record.member('table')[2]
     section = dispatch.data.sections['.rodata.str_configs']
@@ -142,11 +164,26 @@ def retarget_tables(dispatch, configs, initial, slot_names):
     for ci, config in enumerate(configs):
         for j, slot in enumerate(slot_names):
             r = relocs[ci * size + table_offset + 8 * j]
-            r.symbol, r.symbol_is_section = '%s.%s' % (config.name, config.slots[slot]), False
+            r.symbol, r.symbol_is_section = slot_target(config, slot), False
     matching = next((c for c in configs if c.slots == initial), None)
     if matching is not None:
         for r in dispatch.data.sections['.data.str_table'].relocs:
-            r.symbol, r.symbol_is_section = '%s.%s' % (matching.name, initial[slot_names[r.offset // 8]]), False
+            r.symbol, r.symbol_is_section = slot_target(matching, slot_names[r.offset // 8]), False
+
+
+def statics_of(modules, unit, fn):
+    """The functions of fn's unit that fn's code refers to (static ones, for all a copy knows)."""
+    return [t for t in referenced(fn) if t in modules[unit].functions and not t.startswith('str_')]
+
+
+def phase_of(phases, name, configs, jcc):
+    """A kernel's place in its line: phases.json's for it by its own name, or the one the
+    configurations that take it (with the same padding) agree on as <configuration>.<name>."""
+    key = ('jcc.' if jcc else '') + name
+    if key in phases:
+        return phases[key]
+    seen = {phases['%s.%s' % (c.name, name)] for c in configs if c.jcc == jcc and '%s.%s' % (c.name, name) in phases}
+    return seen.pop() if len(seen) == 1 else 0
 
 
 class AllAt(dict):
@@ -191,41 +228,81 @@ def build_library(source, archive, out, defines, phases, abi):
         for name in m.functions:
             owner.setdefault(name, unit)
     configs, initial, slot_names = read_configs(modules['dispatch'])
-    entries = {'str_' + s: s for s in slot_names}
+    entries = {'str_' + s: s for s in PUBLIC}
     retarget_tables(modules['dispatch'], configs, initial, slot_names)
     report = []
-    # the copies: every function each configuration reaches from its slots
-    clones = {unit: [] for unit, _ in units}
+    isa_of = dict(units)
+    kernels = [s for s in slot_names if s not in PUBLIC]
+    # the entries: each configuration's copies of what it fills its public slots with, its region in HOT's
+    # order; their calls of an entry the configuration's copy, of a kernel the table's
+    hot, cold = [], []
     for config in configs:
-        rename = {'str_' + s: '%s.%s' % (config.name, f) for s, f in config.slots.items()}
-        todo = [(owner[name], name) for name in dict.fromkeys(config.slots.values())]
-        done = set()
+        rename = {'str_' + s: '%s.%s' % (config.name, config.slots[s]) for s in PUBLIC}
+        group = 'entries of ' + config.name
+        names = list(dict.fromkeys(config.slots[s] for s in HOT))
+        copied = set(names)
+        todo = [(owner[name], name, True) for name in names]
         while todo:
-            unit, name = todo.pop(0)
-            if (unit, name) in done:
-                continue
-            done.add((unit, name))
+            unit, name, entry = todo.pop(0)
             fn = modules[unit].functions[name]
             local = {}
-            for (ty, *key), v in fn.consts.items():
-                if key and key[0] == 'sym' and v.uses:
-                    target = v.op.attrs['name']
-                    if target in entries:
-                        continue
-                    if target in modules[unit].functions:
-                        # a function of the same unit (a static one, for all the clone knows): its own copy
-                        local[target] = '%s.%s' % (config.name, target)
-                        todo.append((unit, target))
-            clones[unit].append((config, copy_function(fn, '%s.%s' % (config.name, name), {**rename, **local})))
-        report.append('%s: %d functions, %s' % (config.name, len(done), 'the JCC padding' if config.jcc else 'no padding'))
-    functions = []
-    for unit, isa in units:
-        m = modules[unit]
-        mine = [(unit, isa, fn, phases.get(fn.name, 0), False) for fn in m.emitted()]
-        mine += [(unit, isa, fn, phases.get(fn.name, 0), config.jcc) for config, fn in clones[unit]]
-        functions += mine
-        report.append('%s: %d functions' % (unit, len(mine)))
-    data, exported = build_object(modules, functions, api_names(modules, slot_names), abi)
+            for target in statics_of(modules, unit, fn):
+                # a static of the entry's unit (a slow path it keeps apart, the shuffle scan of a long set):
+                # its own copy, with the configuration's padding, out of the region, by the far code of the
+                # kernels (it runs long once it runs: the region is for the first blocks)
+                local[target] = '%s.%s' % (config.name, target)
+                if target not in copied:
+                    copied.add(target)
+                    todo.append((unit, target, False))
+            copy = copy_function(fn, '%s.%s' % (config.name, name), {**rename, **local})
+            item = (unit, isa_of[unit], copy, phases.get(copy.name, 0), config.jcc, group if entry else None)
+            (hot if entry else cold).append(item)
+        report.append('%s: %d entries, %d functions of theirs, %s' % (config.name, len(names), len(copied) - len(names),
+                                                                        'the JCC padding' if config.jcc else 'no padding'))
+    # the kernels: the plain functions, and the padded twins of those a JCC configuration takes (their statics' too)
+    taken = {config.slots[s] for config in configs for s in kernels}
+    twins, todo = [], sorted({config.slots[s] for config in configs if config.jcc for s in kernels})
+    done = set()
+    while todo:
+        name = todo.pop(0)
+        if name in done:
+            continue
+        done.add(name)
+        unit = owner[name]
+        fn = modules[unit].functions[name]
+        local = {t: 'jcc.' + t for t in statics_of(modules, unit, fn)}
+        todo += list(local)
+        twins.append((unit, isa_of[unit], copy_function(fn, 'jcc.' + name, local), phase_of(phases, name, configs, True), True, None))
+    report.append('kernels: %d taken by the configurations, %d padded twins for the JCC ones' % (len(taken), len(twins)))
+    # the order: the entry points every call takes, the configurations' entries, the kernels, the rest
+    plain = [(unit, isa, fn) for unit, isa in units for fn in modules[unit].emitted()]
+    trampolines = [x for x in plain if x[0] == 'dispatch' and x[2].name in entries]
+    calls_first = sorted(trampolines, key=lambda x: slot_names.index(entries[x[2].name]))
+    first = [(unit, isa, fn, 0, False, 'entry points') for unit, isa, fn in calls_first]
+    # each kernel followed by the functions of its unit it calls (its loops apart, copy_huge_avx2's): in the
+    # tail of the text they had cost Broadwell's copies of 4 KiB into lines not in the caches 17% (a line of
+    # code more to fetch)
+    used, near = [], set()
+    by_name = {(unit, fn.name): (unit, isa, fn) for unit, isa, fn in plain}
+    for unit, isa, fn in plain:
+        if fn.name not in taken:
+            continue
+        used.append((unit, isa, fn, phase_of(phases, fn.name, configs, False), False, None))
+        todo = list(statics_of(modules, unit, fn))
+        while todo:
+            x = by_name.get((unit, todo.pop(0)))
+            if x is not None and x[2].name not in taken and x not in near:
+                near.add(x)
+                used.append((*x, phases.get(x[2].name, 0), False, None))
+                todo += statics_of(modules, unit, x[2])
+    rest = [(unit, isa, fn, phases.get(fn.name, 0), False, None) for unit, isa, fn in plain
+            if fn.name not in taken and (unit, isa, fn) not in trampolines and (unit, isa, fn) not in near]
+    functions = first + hot + used + twins + cold + rest
+    for unit, _ in units:
+        report.append('%s: %d functions' % (unit, sum(1 for f in functions if f[0] == unit)))
+    data, exported, groups = build_object(modules, functions, api_names(modules), abi)
+    for g, (start, size, pages) in groups.items():
+        report.append('%s: %d bytes at %#x, %d pages' % (g, size, start, pages))
     name = 'libstr.o'
     (out / name).write_bytes(data)
     write_archive(archive, [(name, data, exported)])
@@ -239,28 +316,30 @@ def referenced(fn):
     return [v.op.attrs['name'] for (_, *k), v in fn.consts.items() if k and k[0] == 'sym' and v.uses]
 
 
-def api_names(modules, slot_names):
+def api_names(modules):
     """What the object exports: the public slots' entry points and dispatch.c's other functions (the
     host's choice and its parts), the table and the configurations, derived.c's functions."""
-    kernels = {'str_' + x for x in slot_names if x not in PUBLIC}
     out = set()
     for unit in ('dispatch', 'derived'):
         m = modules.get(unit)
         if m is None:
             continue
-        out |= {f.name for f in m.functions.values() if not f.attrs.get('static') and f.name not in kernels}
+        out |= {f.name for f in m.functions.values() if not f.attrs.get('static')}
         out |= {x.name for x in m.data.symbols if x.type == 'STT_OBJECT' and x.bind == 'STB_GLOBAL'}
     return out
 
 
 def build_object(modules, functions, api, abi='sysv'):
-    """functions [(unit, isa, fn, phase, jcc)] in one .text, each at a 64-byte line with the pad
-    its code starts with (the entry at its phase) and int3 between them: a function's symbol is
-    its entry, the pad never runs. A call or jump of one to another is resolved here (the
-    unit's own function first: statics of two units may share a name, the later gets its
-    unit's in front, <unit>.c.<name>); the constants pooled by size, the strings, the data
-    (dispatch's and derived's, their sections as they are) and what is outside relocations. The
-    API global, every other name local."""
+    """functions [(unit, isa, fn, phase, jcc, group)] in one .text, each at a 64-byte line with the
+    pad its code starts with (the entry at its phase) and int3 between them: a function's symbol
+    is its entry, the pad never runs. The functions of a group lie together, and a group starts
+    at the next page where it would cross more pages from where it is (a configuration's
+    entries: as few pages as they fit in). A call or jump of one to another
+    is resolved here (the unit's own function first: statics of two units may share a name, the
+    later gets its unit's in front, <unit>.c.<name>); the constants pooled by size, the strings,
+    the data (dispatch's and derived's, their sections as they are) and what is outside
+    relocations. The API global, every other name local. Returns the object, the names
+    exported, and each group's start, size and pages."""
     obj = Object()
     for unit, m in modules.items():
         for name, section in m.data.sections.items():
@@ -277,10 +356,25 @@ def build_object(modules, functions, api, abi='sysv'):
     pools, pool_offsets, pool_symbols = {}, {}, []
     strings = {}       # (unit, label) -> the local symbol of the string
     regions = []       # (entry, size, stack changes from the entry): the unwind tables
-    for unit, isa, fn, phase, jcc in functions:
-        mf, code, relocs = compile_function(fn, isa, phase=phase, jcc_align=jcc)
+    compiled = [(unit, isa, fn, group, *compile_function(fn, isa, phase=phase, jcc_align=jcc)) for unit, isa, fn, phase, jcc, group in functions]
+    sizes = {}
+    for _, _, _, group, _, code, _ in compiled:
+        if group is not None:
+            sizes[group] = sizes.get(group, 0) + (len(code) + 63) // 64 * 64
+    groups, current = {}, None
+    for unit, isa, fn, group, mf, code, relocs in compiled:
         start = -len(text) % 64 + len(text)
+        if group is not None and group != current:
+            pages = lambda at: (at + sizes[group] - 1) // 4096 - at // 4096 + 1  # noqa: E731
+            if pages(-start % 4096 + start) < pages(start):
+                start = -start % 4096 + start
+            groups[group] = [start, 0, 0]
+        current = group
         text += b'\xcc' * (start - len(text)) + code
+        if group is not None:
+            g = groups[group]
+            g[1] = len(text) - g[0]
+            g[2] = (len(text) - 1) // 4096 - g[0] // 4096 + 1
         entry = start + mf.entry_offset
         if (unit, fn.name) in placed:
             raise ValueError('%s: %s twice' % (unit, fn.name))
@@ -346,7 +440,7 @@ def build_object(modules, functions, api, abi='sysv'):
                    + [x for x in func_symbols if x.bind == 'STB_LOCAL'] + data_globals + [x for x in func_symbols if x.bind != 'STB_LOCAL'])
     if abi == 'wasm2o':
         for_wasm2o(obj, regions)
-    return write_object(obj)
+    return (*write_object(obj), {g: tuple(v) for g, v in groups.items()})
 
 
 def for_wasm2o(obj, regions):

@@ -18,7 +18,7 @@ os.environ['OPT_VERIFY'] = '1'
 import x86  # noqa: E402
 from elf import read as read_elf  # noqa: E402
 from opt.codegen import compile_function  # noqa: E402
-from opt.library import UNITS, read_configs  # noqa: E402
+from opt.library import UNITS, read_configs, slot_target  # noqa: E402
 from opt.module import Module  # noqa: E402
 from opt.pipeline import optimize  # noqa: E402
 
@@ -96,13 +96,14 @@ def main():
     for sym, users in sorted(needed.items()):
         if sym not in defined and sym not in EXTERNAL:
             fail('%s: undefined, wanted by %s' % (sym, ', '.join(sorted(users))))
-    # the configurations' tables: every slot a copy that exists
+    # the configurations' tables: every slot what library.py fills it with (an entry the
+    # configuration's own copy, a kernel itself or its padded twin), and it exists
     configs, initial, slots = read_configs(modules['dispatch'])
     for config in configs:
-        for slot, fn in config.slots.items():
-            copy = '%s.%s' % (config.name, fn)
-            if copy not in functions:
-                fail('%s: slot %s wants %s' % (config.name, slot, copy))
+        for slot in config.slots:
+            want = slot_target(config, slot)
+            if want not in functions:
+                fail('%s: slot %s wants %s' % (config.name, slot, want))
     print('%d objects, %d configurations, %d functions, %d names exported' % (len(where), len(configs), len(functions), len(defined)))
     print('compiler: %s' % ('ok' if not failures else '%d failures' % failures))
     sys.exit(1 if failures else 0)

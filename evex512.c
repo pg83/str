@@ -114,7 +114,7 @@ size_t strlen_evex512(const char *str) {
         return ctz64(m);
     }
 
-    return str_strlen_tail(align_down(s, 64) + 64, s);
+    return str_table.strlen_tail(align_down(s, 64) + 64, s);
 }
 
 /* ---------------------------------------------------------------- memchr */
@@ -199,7 +199,7 @@ void *memchr_evex512(const void *p, int c, size_t n) {
        (its first 32 bytes, scanned), so it starts at a; the answers stay
        pointers, n counts from there */
     const u8 *from = a - 32;
-    return str_memchr_large(from, (u8)c, n - (size_t)(from - s));
+    return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
 }
 
 /* strnlen: memchr's blocks for the NUL (memchr_evex512), the answer the offset. */
@@ -274,7 +274,7 @@ size_t strnlen_evex512(const char *str, size_t n) {
     /* the kernel goes on where these stopped: from the last block checked
        (its first 32 bytes, scanned), so it starts at a */
     const u8 *from = a - 32;
-    return str_strnlen_large(s, from, n);
+    return str_table.strnlen_large(s, from, n);
 }
 
 /* ------------------------------------------------------------------ copy */
@@ -303,7 +303,7 @@ static inline void *copy(u8 *d, const u8 *s, size_t n) {
         return d;
     }
 
-    return str_copy_large(d, s, n);
+    return str_table.copy_large(d, s, n);
 }
 
 void *memcpy_evex512(void *dst, const void *src, size_t n) {
@@ -312,6 +312,81 @@ void *memcpy_evex512(void *dst, const void *src, size_t n) {
 
 void *memmove_evex512(void *dst, const void *src, size_t n) {
     return copy((u8 *)dst, (const u8 *)src, n);
+}
+
+/* avx2.c's copy_forward_loop in 64-byte vectors: the stores aligned from the
+   destination's first line boundary, the next group of four loaded before
+   this one is stored (a load right after a store to its offset in another
+   page waits for it), the last 256 bytes loaded first (a forward overlap's
+   stores reach them) and stored after the loop. n >= REP_THRESHOLD. */
+static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
+    size_t skew = 64 - ((uintptr_t)d & 63);
+    u8 *dp = d + skew;
+    const u8 *sp = s + skew;
+    size_t left = n - skew;
+    __m512i t0 = load512(s + n - 256), t1 = load512(s + n - 192), t2 = load512(s + n - 128), t3 = load512(s + n - 64);
+    __m512i x0 = load512(sp), x1 = load512(sp + 64), x2 = load512(sp + 128), x3 = load512(sp + 192);
+
+    for (;;) {
+        if (left < 512) {
+            break;
+        }
+
+        __m512i y0 = load512(sp + 256), y1 = load512(sp + 320), y2 = load512(sp + 384), y3 = load512(sp + 448);
+        store512a(dp, x0);
+        store512a(dp + 64, x1);
+        store512a(dp + 128, x2);
+        store512a(dp + 192, x3);
+        dp += 256;
+        sp += 256;
+        left -= 256;
+
+        if (left < 512) {
+            x0 = y0;
+            x1 = y1;
+            x2 = y2;
+            x3 = y3;
+            break;
+        }
+
+        x0 = load512(sp + 256);
+        x1 = load512(sp + 320);
+        x2 = load512(sp + 384);
+        x3 = load512(sp + 448);
+        store512a(dp, y0);
+        store512a(dp + 64, y1);
+        store512a(dp + 128, y2);
+        store512a(dp + 192, y3);
+        dp += 256;
+        sp += 256;
+        left -= 256;
+    }
+
+    store512a(dp, x0);
+    store512a(dp + 64, x1);
+    store512a(dp + 128, x2);
+    store512a(dp + 192, x3);
+    store512(d + n - 64, t3); /* less than 256 bytes after dp + 256: within these */
+    store512(d + n - 128, t2);
+    store512(d + n - 192, t1);
+    store512(d + n - 256, t0);
+}
+
+/* n >= REP_THRESHOLD, no backward overlap: copy_huge_avx2's (avx2.c) with the
+   loop in 64-byte vectors, rep movsb from the host's thresholds
+   (str_params.copy_rep with source and destination at one offset in their
+   lines, copy_rep_skew at different ones), no stores around the caches: no
+   host it serves gained by them (dispatch.c, str_select). */
+void *copy_huge_evex512(u8 *d, const u8 *s, size_t n) {
+    if (n >= ((((uintptr_t)d ^ (uintptr_t)s) & 63) ? str_params.copy_rep_skew : str_params.copy_rep)) {
+        rep_movsb(d, s, n);
+        RETURN_OPAQUE(d);
+    }
+
+    __m512i head = load512(s);
+    copy_forward_loop(d, s, n);
+    store512(d, head);
+    RETURN_OPAQUE(d);
 }
 
 /* ------------------------------------------------------------------ fill */
@@ -358,7 +433,7 @@ void *fill_large_evex512(u8 *d, int c, size_t n) {
     }
 
     if (n >= REP_THRESHOLD) {
-        return str_fill_huge(d, c, n);
+        return str_table.fill_huge(d, c, n);
     }
 
     return fill_loop(d, c, n);
@@ -387,7 +462,7 @@ void *memset_evex512(void *dst, int c, size_t n) {
         return dst;
     }
 
-    return str_fill_large(d, c, n);
+    return str_table.fill_large(d, c, n);
 }
 
 /* --------------------------------------------------------------- compare */
@@ -417,7 +492,7 @@ int memcmp_evex512(const void *pa, const void *pb, size_t n) {
         return byte_diff(a, b, ctz64(m));
     }
 
-    return str_memcmp_large(a, b, n);
+    return str_table.memcmp_large(a, b, n);
 }
 
 /* Bit i set when x[i] != y[i] or x[i] == 0: where a comparison stops. */

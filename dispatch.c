@@ -11,9 +11,16 @@
  * and more go to the copy_huge and fill_huge slots, rep movsb/stosb on the
  * hosts with ERMS.
  *
+ * What a host runs is chosen in two tiers (dev/opt/library.py lays them out):
+ * a configuration's entries, the first blocks of the public functions, are its
+ * own copies, together in a few pages; the kernels behind them are reached
+ * through the table, so str_select may give a host any kernel and the
+ * parameters the kernels read (str_params) whatever its configuration.
+ *
  * The entry points str_memcpy and so on jump through the table; they are the
  * public functions (a libc build renames them with -Dstr_memcpy=memcpy ... on
- * the command line) and the way implementations call each other.
+ * the command line) and the way implementations call the public functions;
+ * the kernels they call through their slots themselves.
  */
 #include "common.h"
 
@@ -62,7 +69,7 @@ const struct str_config str_configs[] = {
     }},
     /* Skylake-SP and its Cascade/Cooper Lake siblings: AVX-512 mostly at 256
        bits (glibc keeps to 256 bits there for the clock licenses), and the
-       copies the post pass laid out with branches kept off 32-byte boundaries
+       entries and kernels laid out with branches kept off 32-byte boundaries
 
        for the JCC erratum (*_jcc). memmove, memset, memcmp and strlen take
        their 64-byte entries: on a Xeon Gold 6148 with turbo, the workload's
@@ -80,7 +87,7 @@ const struct str_config str_configs[] = {
         .strspn = strspn_avx2_jcc, .strcspn = strcspn_avx2_jcc,
         .copy_large = copy_large_avx2_jcc, .fill_large = fill_large_avx2_jcc, .memcmp_large = memcmp_large_avx2_jcc,
         .strlen_tail = strlen_tail_avx2_jcc, .strcmp_tail = strcmp_tail_evex_jcc, .strcpy_long = strcpy_long_avx2_jcc,
-        .copy_huge = copy_huge_rep_jcc, .fill_huge = fill_huge_rep_jcc,
+        .copy_huge = copy_huge_evex512_jcc, .fill_huge = fill_huge_rep_jcc,
         .memchr = memchr_evex_jcc, .memchr_large = memchr_large_avx2_jcc,
         .strnlen = strnlen_evex_jcc, .strnlen_large = strnlen_large_avx2_jcc,
     }},
@@ -88,11 +95,14 @@ const struct str_config str_configs[] = {
        and strlen take one 64-byte block first; strcpy, strcat and strcmp keep
        the 16-byte first blocks (measured best), their strcpy_long and
        strcmp_tail kernels are 64-byte; the copy and memcmp kernels stay
-       32-byte. Zen 5's memset was rep stosb, whose short start won the
-       workload's memset trace (0.80x, the evex512r configuration, 2026-11-04);
-       on the 20 programs' own calls it lost on 18 and tied on 2
-       (dev/lab/pizdos.py trace, 2026-11-10: 0.77 of glibc's time over them
-       against this configuration's 0.32). */
+       32-byte. copy_huge_evex512's 64-byte loop ran Zen 5's copies of 4..16
+       KiB 1.4x as fast into lines in the caches and 0.88..0.93x into lines
+       not, and pizdos's programs' svg and pdf 0.95x and 0.94x (2026-11-27); on
+       Zen 4 the 32-byte loop is ahead at 4 KiB (115 GB/s against 97). Zen 5's
+       memset was rep stosb, whose short start won the workload's memset trace
+       (0.80x, the evex512r configuration, 2026-11-04); on the 20 programs' own
+       calls it lost on 18 and tied on 2 (dev/lab/pizdos.py trace, 2026-11-10:
+       0.77 of glibc's time over them against this configuration's 0.32). */
     {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, {
         .memcpy = memcpy_evex512, .memmove = memmove_evex512, .memset = memset_evex512, .memcmp = memcmp_evex512,
         .strlen = strlen_evex512, .strcpy = strcpy_evex, .strcat = strcat_evex, .strcmp = strcmp_evex,
@@ -107,6 +117,9 @@ const struct str_config str_configs[] = {
 
 const unsigned str_nconfigs = sizeof str_configs / sizeof str_configs[0];
 /* clang-format on */
+
+/* What the kernels read before the constructor runs too: str_select's for a host it knows nothing of. */
+struct str_params str_params = {32768, 32768, SIZE_MAX, 8u << 20};
 
 static inline void cpuid(unsigned leaf, unsigned sub, unsigned r[4]) {
     __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
@@ -135,6 +148,29 @@ void str_cpuid_read(struct str_cpuid *c) {
     cpuid(0x80000001u, 0, r);
     c->ecx81 = r[2];
     c->xcr0 = 0;
+    c->l3_kib = 0;
+
+    if (c->vendor_ebx == 0x68747541) { /* AMD: 0x80000006's edx, the L3 in 512 KiB units */
+        cpuid(0x80000000u, 0, r);
+
+        if (r[0] >= 0x80000006u) {
+            cpuid(0x80000006u, 0, r);
+            c->l3_kib = (r[3] >> 18) * 512;
+        }
+    } else if (c->max_leaf >= 4) { /* the deterministic cache parameters, a subleaf a cache */
+
+        for (unsigned sub = 0; sub < 16; sub++) {
+            cpuid(4, sub, r);
+
+            if (!(r[0] & 31)) {
+                break;
+            }
+
+            if ((r[0] >> 5 & 7) == 3) {
+                c->l3_kib = (unsigned)(((r[1] >> 22) + 1ull) * ((r[1] >> 12 & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1) >> 10);
+            }
+        }
+    }
 
     if (bit(c->ecx1, 27)) { /* uncoverable: xgetbv faults without OSXSAVE, a CPU this test does not run on */
         unsigned lo, hi;
@@ -143,13 +179,33 @@ void str_cpuid_read(struct str_cpuid *c) {
     }
 }
 
+/* A snapshot's vendor, its family and model with their extended fields (Intel's 6 and AMD's
+   0x19 and 0x1a are base 6 and base 15 plus the extension), for a microarchitecture's choices. */
+static int is_intel(const struct str_cpuid *c) {
+    return c->vendor_ebx == 0x756e6547 && c->vendor_edx == 0x49656e69 && c->vendor_ecx == 0x6c65746e;
+}
+
+static int is_amd(const struct str_cpuid *c) {
+    return c->vendor_ebx == 0x68747541 && c->vendor_edx == 0x69746e65 && c->vendor_ecx == 0x444d4163;
+}
+
+static unsigned family_of(const struct str_cpuid *c) {
+    unsigned f = (c->eax1 >> 8) & 0xf;
+    return f == 0xf ? f + ((c->eax1 >> 20) & 0xff) : f;
+}
+
+static unsigned model_of(const struct str_cpuid *c) {
+    unsigned f = (c->eax1 >> 8) & 0xf, m = (c->eax1 >> 4) & 0xf;
+    return f == 6 || f == 0xf ? m | ((c->eax1 >> 12) & 0xf0) : m;
+}
+
 unsigned str_host_of(const struct str_cpuid *c) {
     if (c->max_leaf < 7) {
         return 0;
     }
 
-    int intel = c->vendor_ebx == 0x756e6547 && c->vendor_edx == 0x49656e69 && c->vendor_ecx == 0x6c65746e;
-    unsigned family = (c->eax1 >> 8) & 0xf, model = ((c->eax1 >> 4) & 0xf) | ((c->eax1 >> 12) & 0xf0);
+    int intel = is_intel(c);
+    unsigned family = family_of(c), model = model_of(c);
     unsigned ecx1 = c->ecx1, ebx7 = c->ebx7, ecx81 = c->ecx81;
     unsigned have = bit(ebx7, 9) ? STR_ERMS : 0;   /* fast rep movsb/stosb */
 
@@ -207,12 +263,59 @@ const struct str_config *str_choose_for(unsigned host) {
     return best;
 }
 
+/* The configuration by the host's features; then what its microarchitecture wants of the
+   kernels and the parameters, each a measured choice. The copies' figures are strbench's
+   sweeps (dev/lab/strbench.py, 2026-11-27: a core with the clock held at its nominal
+   frequency, GB/s of copies again and again into lines that stay in the caches as far as
+   they fit, "warm", or not, "cold"; "skewed": the destination 33 bytes off the source's
+   offset in its line), the EPYC 9654's taken once on a host we only hear back from. */
+void str_select(const struct str_cpuid *c, struct str_config *out, struct str_params *params) {
+    *out = *str_choose_for(str_host_of(c));
+    unsigned family = family_of(c), model = model_of(c);
+    /* rep movsb skewed: 5x slower than the loop at 4..8 KiB on Broadwell, no faster at 16; 1.5x
+       slower up to 16 KiB on Zen 5, ahead from 32 */
+    params->copy_rep = params->copy_rep_skew = 32768;
+    params->copy_nt = SIZE_MAX;
+    /* the stores around the caches from 8 MiB: of 1 to 32 MiB the best over pizdos's programs'
+       fills on Broadwell (avx2.c) */
+    params->fill_nt = 8u << 20;
+
+    if (is_intel(c) && family == 6 && model == 0x4f) {
+        /* Broadwell-EP (E5-2696 v4 with 55 MB of L3, E5-2690 v4 with 35): skewed at 32..128 KiB the
+           loop 20.4 GB/s, rep movsb 15.2 (16.8 against 15.1 at 128), rep ahead from 256 (13.3
+           against 12.2); and once source and destination fill half the L3, rep movsb 4.3..6.0 GB/s,
+           the stores around the caches 8.4..11.8 (the 55 MB one warm at 32 MiB 11.8 against 4.9,
+           even at 16; the 35 MB one 13.2 against 9.4 at 16), as glibc's from L3/8 */
+        params->copy_rep_skew = 262144;
+        params->copy_nt = c->l3_kib ? (size_t)c->l3_kib << 8 : SIZE_MAX;
+    } else if (is_intel(c) && family == 6 && model == 0x55 && (out->needs & STR_AVX512)) {
+        /* Skylake-SP (Xeon Gold 6148; the evex configuration, its 64-byte loop): 4 and 8 KiB 105 and
+           125 GB/s, rep movsb 72 and 97, rep ahead at 16 (112 against 88) and at 1 MiB (21 against
+           12); skewed the loop 87..80 at 4..16 KiB, rep 43..62, even at 32. The stores around the
+           caches 7 GB/s at every size: none. */
+        params->copy_rep = 16384;
+    } else if (is_amd(c) && family == 0x19 && (out->needs & STR_ZMM)) {
+        /* Zen 4 (EPYC 9654): no rep movsb skewed, 24..36 GB/s at 32 KiB..4 MiB, the loop 56..45
+           (glibc's own threshold there is 12 MiB); at one offset the two even */
+        params->copy_rep_skew = SIZE_MAX;
+    }
+}
+
+static struct str_config chosen; /* str_dispatch's: the host's */
+
 const struct str_config *str_choose(void) {
-    return str_choose_for(str_host());
+    if (!chosen.name) {
+        str_dispatch();
+    }
+
+    return &chosen;
 }
 
 void str_dispatch(void) {
-    str_table = str_choose()->table;
+    struct str_cpuid c;
+    str_cpuid_read(&c);
+    str_select(&c, &chosen, &str_params);
+    str_table = chosen.table;
 }
 
 __attribute__((constructor)) static void select_table(void) {
@@ -263,46 +366,6 @@ void *str_memchr(const void *s, int c, size_t n) {
     return str_table.memchr(s, c, n);
 }
 
-void *str_copy_large(u8 *d, const u8 *s, size_t n) {
-    return str_table.copy_large(d, s, n);
-}
-
-void *str_fill_large(u8 *d, int c, size_t n) {
-    return str_table.fill_large(d, c, n);
-}
-
-int str_memcmp_large(const u8 *a, const u8 *b, size_t n) {
-    return str_table.memcmp_large(a, b, n);
-}
-
-size_t str_strlen_tail(const u8 *a, const u8 *s) {
-    return str_table.strlen_tail(a, s);
-}
-
-int str_strcmp_tail(const u8 *a, const u8 *b) {
-    return str_table.strcmp_tail(a, b);
-}
-
-void *str_strcpy_long(u8 *d, const u8 *s, const u8 *a) {
-    return str_table.strcpy_long(d, s, a);
-}
-
-void *str_copy_huge(u8 *d, const u8 *s, size_t n) {
-    return str_table.copy_huge(d, s, n);
-}
-
-void *str_fill_huge(u8 *d, int c, size_t n) {
-    return str_table.fill_huge(d, c, n);
-}
-
-void *str_memchr_large(const u8 *s, u8 c, size_t n) {
-    return str_table.memchr_large(s, c, n);
-}
-
 size_t str_strnlen(const char *s, size_t n) {
     return str_table.strnlen(s, n);
-}
-
-size_t str_strnlen_large(const u8 *s, const u8 *from, size_t n) {
-    return str_table.strnlen_large(s, from, n);
 }

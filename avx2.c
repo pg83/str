@@ -312,7 +312,7 @@ size_t strlen_avx2(const char *str) {
         }
     }
 
-    return str_strlen_tail(a, s);
+    return str_table.strlen_tail(a, s);
 }
 
 /* ---------------------------------------------------------------- memchr */
@@ -463,7 +463,7 @@ size_t strnlen_avx2(const char *str, size_t n) {
         }
     }
 
-    return str_strnlen_large(s, a - 32, n); /* the kernel from the last block checked (its first 32 bytes, scanned) */
+    return str_table.strnlen_large(s, a - 32, n); /* the kernel from the last block checked (its first 32 bytes, scanned) */
 }
 
 /* The kernel: strnlen from A = align_down(from, 16) + 32 on (no NUL before
@@ -615,7 +615,7 @@ void *memchr_avx2(const void *p, int c, size_t n) {
        (its first 32 bytes, scanned), so it starts at a; the answers stay
        pointers, n counts from there */
     const u8 *from = a - 32;
-    return str_memchr_large(from, (u8)c, n - (size_t)(from - s));
+    return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
 }
 
 /* ------------------------------------------------------------------ copy */
@@ -716,7 +716,7 @@ static NOINLINE void *copy_loop_avx2(u8 *d, const u8 *s, size_t n) {
     }
 
     if (n >= REP_THRESHOLD) {
-        return str_copy_huge(d, s, n);
+        return str_table.copy_huge(d, s, n);
     }
 
     __m256i head = load256(s);
@@ -764,7 +764,7 @@ static inline void *copy(void *dst, const void *src, size_t n) {
         store256(d, x);
         store256(d + n - 32, y);
     } else {
-        return str_copy_large(d, s, n);
+        return str_table.copy_large(d, s, n);
     }
 
     return dst;
@@ -778,27 +778,68 @@ void *memmove_avx2(void *dst, const void *src, size_t n) {
     return copy(dst, src, n);
 }
 
-/* n >= REP_THRESHOLD, no backward overlap: the loop up to COPY_LOOP_LIMIT,
-   rep movsb beyond. rep movsb with the source and the destination at
-   different offsets in their lines runs 5x slower than the loop at 4..8 KiB
-   on Broadwell and no faster at 16; on Zen 5 it is 1.5x slower up to 16 KiB
-   and ahead from 32. Skylake-SP is even at 4 KiB and ahead from 8: it keeps
-   copy_huge_rep. */
-#define COPY_LOOP_LIMIT 32768
+/* The copy around the caches: 128 bytes a step by non-temporal stores from the
+   destination's first line boundary (the lines written without being read
+   first and not kept), the first 64 and the last 128 bytes by ordinary ones
+   after an sfence. Source and destination do not overlap. Its own function,
+   as the loop below. */
+static NOINLINE void *copy_nt(u8 *d, const u8 *s, size_t n) {
+    __m256i h0 = load256(s), h1 = load256(s + 32);
+    __m256i t0 = load256(s + n - 128), t1 = load256(s + n - 96), t2 = load256(s + n - 64), t3 = load256(s + n - 32);
+    size_t skew = 64 - ((uintptr_t)d & 63);
+    u8 *dp = d + skew, *end = d + n - 128;
+    const u8 *sp = s + skew;
 
-void *copy_huge_avx2(u8 *d, const u8 *s, size_t n) {
-    if (n >= COPY_LOOP_LIMIT) {
-        rep_movsb(d, s, n);
-        RETURN_OPAQUE(d);
+    NO_UNROLL
+    while (dp < end) {
+        __m256i x0 = load256(sp), x1 = load256(sp + 32), x2 = load256(sp + 64), x3 = load256(sp + 96);
+        _mm256_stream_si256((__m256i *)dp, x0);
+        _mm256_stream_si256((__m256i *)(dp + 32), x1);
+        _mm256_stream_si256((__m256i *)(dp + 64), x2);
+        _mm256_stream_si256((__m256i *)(dp + 96), x3);
+        dp += 128;
+        sp += 128;
     }
 
+    __asm__ volatile("sfence" : : : "memory");
+    store256(end, t0);
+    store256(end + 32, t1);
+    store256(end + 64, t2);
+    store256(end + 96, t3);
+    store256(d, h0);
+    store256(d + 32, h1);
+    RETURN_OPAQUE(d);
+}
+
+/* copy_huge_avx2's loop: its own function, at the start of its line whatever
+   comes before it. Inline, the tests in front had moved it: Broadwell's copies
+   of 4..16 KiB 5..17% slower, the same loop. */
+static NOINLINE void *copy_huge_loop(u8 *d, const u8 *s, size_t n) {
     __m256i head = load256(s);
     copy_forward_loop(d, s, n);
     store256(d, head);
     RETURN_OPAQUE(d);
 }
 
-/* n >= REP_THRESHOLD: rep stosb, and from NT_THRESHOLD on 128 bytes a step
+/* n >= REP_THRESHOLD, no backward overlap: the loop below the host's rep
+   movsb threshold, str_params.copy_rep with source and destination at one
+   offset in their lines, copy_rep_skew at different ones; rep movsb up to
+   copy_nt, and from there, where nothing overlaps, the stores around the
+   caches (dispatch.c, str_select, has each host's and what they came of). */
+void *copy_huge_avx2(u8 *d, const u8 *s, size_t n) {
+    if (n >= str_params.copy_nt && ((uintptr_t)d > (uintptr_t)s || (uintptr_t)s - (uintptr_t)d >= n)) {
+        return copy_nt(d, s, n);
+    }
+
+    if (n >= ((((uintptr_t)d ^ (uintptr_t)s) & 63) ? str_params.copy_rep_skew : str_params.copy_rep)) {
+        rep_movsb(d, s, n);
+        RETURN_OPAQUE(d);
+    }
+
+    return copy_huge_loop(d, s, n);
+}
+
+/* n >= REP_THRESHOLD: rep stosb, and from str_params.fill_nt on 128 bytes a step
    by non-temporal stores between ordinary ones at the ends, then an sfence:
    the lines are written without being read first and leave the caches.
    Measured on Broadwell (E5-2690 v4, 35 MB of L3; dev/lab/bigfill.py): into
@@ -811,11 +852,9 @@ void *copy_huge_avx2(u8 *d, const u8 *s, size_t n) {
    0.998 at 4, 0.996 at 8, 1.002 at 16; pdf's 1.5 MB fills, written again
    right away, 1.24 at 1 MiB and 1.07 at 2 and 4, svg's 15 MB canvases 0.87
    up to 8 MiB and 1.00 from 16. glibc's threshold there lies between 4 and
-   8 MiB. */
-#define NT_THRESHOLD (8 << 20)
-
+   8 MiB. The host's is in str_params (dispatch.c). */
 void *fill_huge_avx2(u8 *d, int c, size_t n) {
-    if (n < NT_THRESHOLD) {
+    if (n < str_params.fill_nt) {
         rep_stosb(d, c, n);
         RETURN_OPAQUE(d);
     }
@@ -886,7 +925,7 @@ void *fill_large_avx2(u8 *d, int c, size_t n) {
     __m256i v = _mm256_set1_epi8((char)c);
 
     if (__builtin_expect(n >= REP_THRESHOLD, 0)) {
-        return str_fill_huge(d, c, n);
+        return str_table.fill_huge(d, c, n);
     }
 
     return fill_loop(d, v, n);
@@ -923,7 +962,7 @@ void *memset_avx2(void *dst, int c, size_t n) {
         store256(d + n - 96, v);
         store256(d + n - 128, v);
     } else {
-        return str_fill_large(d, c, n);
+        return str_table.fill_large(d, c, n);
     }
 
     return dst;
@@ -1037,7 +1076,7 @@ int memcmp_avx2(const void *pa, const void *pb, size_t n) {
             return byte_diff(a, b, (size_t)__builtin_ctzll(lo));
         }
 
-        return str_memcmp_large(a, b, n);
+        return str_table.memcmp_large(a, b, n);
     }
 
     return 0; /* n == 0 */
@@ -1178,7 +1217,7 @@ int strcmp_avx2(const char *left, const char *right) {
         }
     }
 
-    return str_strcmp_tail(a, b);
+    return str_table.strcmp_tail(a, b);
 }
 
 /* ---------------------------------------------------------- strcpy/strcat */
@@ -1332,7 +1371,7 @@ last:;
 }
 
 static NOINLINE void *strcpy_long(u8 *d, const u8 *s, const u8 *a) {
-    return str_strcpy_long(d, s, a);
+    return str_table.strcpy_long(d, s, a);
 }
 
 /* strcpy up to 128 bytes past the 32-byte boundary after s: 0 when done,
@@ -1414,7 +1453,7 @@ static NOINLINE char *strcat_long(char *dst, const char *src) {
 
 /* src from e on past the 128 bytes strcpy_short copies; strcat's answer: dst */
 static NOINLINE char *strcat_copy(char *dst, u8 *e, const char *src, const u8 *a) {
-    str_strcpy_long(e, (const u8 *)src, a);
+    str_table.strcpy_long(e, (const u8 *)src, a);
     RETURN_OPAQUE(dst);
 }
 

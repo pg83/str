@@ -9,7 +9,7 @@
  * where ours leads glibc by 2x on Zen 5 and Skylake-SP; Broadwell has AVX2.
  *   cmp     the mask by a compare of the dword index with n / 4
  *   table   the mask loaded from a sliding window of all-ones and zeros
- * Beyond 32 bytes: ours (two blocks to 64, str_copy_large / the fill path).
+ * Beyond 32 bytes: ours (two blocks to 64, the copy_large kernel / the fill path).
  * Result (workload traces, clock held, three runs, -O3 builds, 2026-11-04):
  * Broadwell memcpy 29.5 ns a call against ours 24.1 and glibc 23.6, memset
  * 26.1 against 23.8 and 23.7: vpmaskmovd costs more there than the branches
@@ -64,7 +64,7 @@ static inline void *copy_mid(u8 *d, const u8 *s, size_t n) {
         return d;
     }
 
-    return str_copy_large(d, s, n);
+    return str_table.copy_large(d, s, n);
 }
 
 void *kl_memcpy_avx2_mask_cmp(void *dst, const void *src, size_t n) {
@@ -121,7 +121,7 @@ static inline void *fill_mid(u8 *d, int c, size_t n) {
         return d;
     }
 
-    return str_fill_large(d, c, n);
+    return str_table.fill_large(d, c, n);
 }
 
 void *kl_memset_avx2_mask_cmp(void *dst, int c, size_t n) {

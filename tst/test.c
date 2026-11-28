@@ -31,6 +31,7 @@ static const struct str_table *Table;
 
 static size_t checks;
 static const char *phase = "start";
+static char phase_buf[128];
 static char mix[160] = "";   /* which one-slot mix runs, for the message */
 #define CHECK(x) do { ++checks; if (!(x)) { fprintf(stderr, "FAIL %s%s line %d check %zu: %s\n", phase, mix, __LINE__, checks, #x); exit(2); } } while (0)
 static int sign(int v) {
@@ -336,74 +337,88 @@ static void suite(int full) {
         goto guards;
     }
 
-    phase = "overlap";
-    const size_t sizes[] = {0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130, 200,
-                            255, 256, 257, 300, 511, 512, 513, 1000, 2047, 2048, 2049, 4095, 4096, 4097, 8192,
-                            65535, 65536, 65537, 1000003, 1048576, 1048577};
+    /* the copy kernels' every path at these sizes: the host's thresholds, then rep movsb and the
+       stores around the caches from 4 and 12 KiB (source and destination at one offset in their
+       lines and not), then the loops alone */
+    const struct str_params host = str_params;
+    const struct str_params settings[] = {host, {4096, 4096, 12288, host.fill_nt}, {4096, SIZE_MAX, 65536, host.fill_nt},
+                                          {SIZE_MAX, SIZE_MAX, SIZE_MAX, host.fill_nt}};
 
-    for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
-        size_t n = sizes[k];
-        const long deltas[] = {-4097, -4096, -300, -257, -256, -129, -128, -65, -64, -33, -32, -17, -16, -15, -8, -3, -1, 0,
-                               1, 3, 8, 15, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 300, 4096, 4097};
+    for (size_t set = 0; set < sizeof settings / sizeof *settings; set++) {
+        str_params = settings[set];
+        phase = set ? (snprintf(phase_buf, sizeof phase_buf, "overlap, copy thresholds %zu %zu %zu", str_params.copy_rep, str_params.copy_rep_skew,
+                                         str_params.copy_nt), phase_buf) : "overlap";
+        const size_t sizes[] = {0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130, 200,
+                                255, 256, 257, 300, 511, 512, 513, 1000, 2047, 2048, 2049, 4095, 4096, 4097, 8192,
+                                65535, 65536, 65537, 1000003, 1048576, 1048577};
 
-        for (size_t j = 0; j < sizeof deltas / sizeof *deltas; j++) {
-            for (size_t align = 0; align < 3; align++) {
-                unsigned char *s = a + 8192 + align * 5;
-                unsigned char *d = s + deltas[j];
-                size_t span = n + (size_t)(deltas[j] < 0 ? -deltas[j] : deltas[j]);
-                pattern(a, span + 16384, (unsigned)(n + j));
-                check_copy(d, s, n, ref, span);
-                pattern(a, span + 16384, (unsigned)(n + j + 1));
+        for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+            size_t n = sizes[k];
+            const long deltas[] = {-4097, -4096, -300, -257, -256, -129, -128, -65, -64, -33, -32, -17, -16, -15, -8, -3, -1, 0,
+                                   1, 3, 8, 15, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 300, 4096, 4097};
 
-                if (d + n <= s || s + n <= d) {
-                    memcpy(ref, s, n);
-                    CHECK(T->memcpy(d, s, n) == d);
-                    CHECK(!memcmp(d, ref, n));
-                }
-            }
-        }
-    }
+            for (size_t j = 0; j < sizeof deltas / sizeof *deltas; j++) {
+                for (size_t align = 0; align < 3; align++) {
+                    unsigned char *s = a + 8192 + align * 5;
+                    unsigned char *d = s + deltas[j];
+                    size_t span = n + (size_t)(deltas[j] < 0 ? -deltas[j] : deltas[j]);
+                    pattern(a, span + 16384, (unsigned)(n + j));
+                    check_copy(d, s, n, ref, span);
+                    pattern(a, span + 16384, (unsigned)(n + j + 1));
 
-    phase = "large sizes";
-
-    for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
-        for (size_t ao = 0; ao < 64; ao += 13) {
-            for (size_t bo = 0; bo < 64; bo += 17) {
-                size_t n = sizes[k];
-                unsigned char *s = a + ao, *d = b + bo;
-                pattern(s, n + 1, (unsigned)k);
-                memset(d, 0x55, n + 1);
-                CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n) && d[n] == 0x55);
-                CHECK(T->memcmp(d, s, n) == 0);
-
-                if (n) {
-                    for (int t = 0; t < 8; t++) {
-                        size_t at = t < 2 ? (t ? n - 1 : 0) : rnd() % n;
-                        unsigned char old = d[at];
-                        d[at] = (unsigned char)(old ^ (1 + rnd() % 255));
-                        CHECK(sign(T->memcmp(d, s, n)) == sign(memcmp(d, s, n)));
-                        CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
-                        d[at] = old;
+                    if (d + n <= s || s + n <= d) {
+                        memcpy(ref, s, n);
+                        CHECK(T->memcpy(d, s, n) == d);
+                        CHECK(!memcmp(d, ref, n));
                     }
                 }
+            }
+        }
 
-                CHECK(T->memset(d, 0xa7, n) == d);
-                memset(ref, 0xa7, n);
-                CHECK(!memcmp(d, ref, n) && d[n] == 0x55);
-                s[n] = 0;
-                CHECK(T->strlen((char *)s) == n);
-                CHECK(T->strnlen((char *)s, n + 1) == n && T->strnlen((char *)s, n + 4096) == n && T->strnlen((char *)s, n - n / 3) == n - n / 3);
-                CHECK(T->strcpy((char *)d, (char *)s) == (char *)d && !memcmp(d, s, n + 1));
-                CHECK(T->strcmp((char *)s, (char *)d) == 0);
+        phase = set ? (snprintf(phase_buf, sizeof phase_buf, "large sizes, copy thresholds %zu %zu %zu", str_params.copy_rep, str_params.copy_rep_skew,
+                                         str_params.copy_nt), phase_buf) : "large sizes";
 
-                if (n) {
-                    size_t at = rnd() % n;
-                    d[at] ^= 0x40;
-                    CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
+        for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+            for (size_t ao = 0; ao < 64; ao += 13) {
+                for (size_t bo = 0; bo < 64; bo += 17) {
+                    size_t n = sizes[k];
+                    unsigned char *s = a + ao, *d = b + bo;
+                    pattern(s, n + 1, (unsigned)k);
+                    memset(d, 0x55, n + 1);
+                    CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n) && d[n] == 0x55);
+                    CHECK(T->memcmp(d, s, n) == 0);
+
+                    if (n) {
+                        for (int t = 0; t < 8; t++) {
+                            size_t at = t < 2 ? (t ? n - 1 : 0) : rnd() % n;
+                            unsigned char old = d[at];
+                            d[at] = (unsigned char)(old ^ (1 + rnd() % 255));
+                            CHECK(sign(T->memcmp(d, s, n)) == sign(memcmp(d, s, n)));
+                            CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
+                            d[at] = old;
+                        }
+                    }
+
+                    CHECK(T->memset(d, 0xa7, n) == d);
+                    memset(ref, 0xa7, n);
+                    CHECK(!memcmp(d, ref, n) && d[n] == 0x55);
+                    s[n] = 0;
+                    CHECK(T->strlen((char *)s) == n);
+                    CHECK(T->strnlen((char *)s, n + 1) == n && T->strnlen((char *)s, n + 4096) == n && T->strnlen((char *)s, n - n / 3) == n - n / 3);
+                    CHECK(T->strcpy((char *)d, (char *)s) == (char *)d && !memcmp(d, s, n + 1));
+                    CHECK(T->strcmp((char *)s, (char *)d) == 0);
+
+                    if (n) {
+                        size_t at = rnd() % n;
+                        d[at] ^= 0x40;
+                        CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
+                    }
                 }
             }
         }
     }
+
+    str_params = host;
 
     phase = "huge fills";
     /* past 8 MiB avx2's fill_huge stores around the caches: the ends by
@@ -811,6 +826,10 @@ static void table_of(struct str_table *t, void *const *slots) {
     memcpy(t, slots, sizeof *t);
 }
 
+/* The bits of a configuration's needs that say what it executes; the others
+   (ERMS, ZMM) say where it is fast, and the test runs it anyway. */
+#define EXECUTES (STR_SSE42 | STR_AVX2 | STR_AVX512)
+
 /* Other hosts, as cpuid snapshots: the decisions are pure, so they can be made
    here for machines this one is not. */
 #define B(i) (1u << (i))
@@ -989,6 +1008,17 @@ static void derived(void) {
     printf("derived: PASS %zu checks: memmem and strstr on small alphabets and periodic needles, guard pages, edges\n", checks);
 }
 
+static const struct str_config *config_named(const char *name) {
+    for (unsigned k = 0; k < str_nconfigs; k++) {
+        if (!strcmp(str_configs[k].name, name)) {
+            return &str_configs[k];
+        }
+    }
+
+    fprintf(stderr, "FAIL hosts: no configuration %s\n", name);
+    exit(2);
+}
+
 static void hosts(void) {
     const struct {
         const char *name;
@@ -1000,6 +1030,7 @@ static void hosts(void) {
         {"core 2", {7, INTEL, 0x6f6, B(0) | B(9) | B(13), 0, 0, 0}, 0, "sse2"},
         {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42, "sse42"},
         {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
+        {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"haswell, os without ymm", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x1}, STR_SSE42 | STR_ERMS, "sse42"},
         {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2, "sse42"},
         {"skylake-sp", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS, "evex"},
@@ -1019,6 +1050,46 @@ static void hosts(void) {
 
         if (bits != machines[i].bits || strcmp(str_choose_for(bits)->name, machines[i].config)) {
             fprintf(stderr, "FAIL hosts: %s: bits %#x, configuration %s\n", machines[i].name, bits, str_choose_for(bits)->name);
+            exit(2);
+        }
+
+        /* the whole choice from the snapshot: the configuration, its table as the host's
+           microarchitecture wants it (every slot one of the configurations' implementations of
+           the slot that the host runs), the parameters within what the kernels take */
+        struct str_config chosen;
+        struct str_params params;
+        str_select(&machines[i].c, &chosen, &params);
+        int known = 1;
+
+        for (size_t j = 0; j < NSLOTS; j++) {
+            void *slots[NSLOTS], *fn;
+            slots_of(&chosen.table, slots);
+            fn = slots[j];
+            int found = 0;
+
+            for (unsigned k = 0; k < str_nconfigs && !found; k++) {
+                void *other[NSLOTS];
+                slots_of(&str_configs[k].table, other);
+                found = other[j] == fn && !(str_configs[k].needs & EXECUTES & ~bits);
+            }
+
+            known &= found;
+        }
+
+        /* and what the microarchitectures measured want beyond their configurations (dispatch.c) */
+        const char *name = machines[i].name;
+        const struct str_config *avx2 = config_named("avx2"), *evex512 = config_named("evex512");
+        int wanted = !strcmp(name, "zen 4") ? chosen.table.copy_huge == avx2->table.copy_huge && params.copy_rep_skew == SIZE_MAX
+                     : !strcmp(name, "zen 5") ? chosen.table.copy_huge == evex512->table.copy_huge && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
+                     : !strcmp(name, "skylake-sp") ? params.copy_rep == 16384 && params.copy_nt == SIZE_MAX
+                     : !strcmp(name, "broadwell-ep") ? params.copy_rep_skew == 262144 && params.copy_nt == (size_t)56320 << 8
+                     : !strcmp(name, "avx-512 without erms") ? chosen.table.copy_huge == config_named("sse42")->table.copy_huge
+                     : 1;
+
+        if (strcmp(chosen.name, machines[i].config) || !known || !wanted || params.copy_rep < 4096 || params.copy_rep_skew < 4096 || params.copy_nt < 4096 ||
+            params.fill_nt < 4096) {
+            fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d, copy_rep %zu, skewed %zu, copy_nt %zu, fill_nt %zu\n",
+                    name, chosen.name, known, wanted, params.copy_rep, params.copy_rep_skew, params.copy_nt, params.fill_nt);
             exit(2);
         }
 
@@ -1054,10 +1125,6 @@ static void hosts(void) {
 
     printf("hosts: PASS %zu machines\n", checks);
 }
-
-/* The bits of a configuration's needs that say what it executes; the others
-   (ERMS, ZMM) say where it is fast, and the test runs it anyway. */
-#define EXECUTES (STR_SSE42 | STR_AVX2 | STR_AVX512)
 
 int main(void) {
     /* every configuration the host can execute, then the host's own choice */

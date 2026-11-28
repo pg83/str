@@ -49,7 +49,7 @@ void *kl_memcpy_avx2_asc(void *dst, const void *src, size_t n) {
     }
 
     if (n > 256) {
-        return str_copy_large(d, s, n);
+        return str_table.copy_large(d, s, n);
     }
 
     __m256i x0 = LD(s), x1 = LD(s + 32), x2 = LD(s + 64), x3 = LD(s + 96);
@@ -74,7 +74,7 @@ void *kl_memcpy_avx2_desc(void *dst, const void *src, size_t n) {
     }
 
     if (n > 256) {
-        return str_copy_large(d, s, n);
+        return str_table.copy_large(d, s, n);
     }
 
     __m256i x0 = LD(s), x1 = LD(s + 32), x2 = LD(s + 64), x3 = LD(s + 96);
@@ -99,7 +99,7 @@ void *kl_memcpy_avx2_alt(void *dst, const void *src, size_t n) {
     }
 
     if (n > 256) {
-        return str_copy_large(d, s, n);
+        return str_table.copy_large(d, s, n);
     }
 
     __m256i x0 = LD(s), x1 = LD(s + 32), x2 = LD(s + 64), x3 = LD(s + 96);

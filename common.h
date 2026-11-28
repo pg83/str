@@ -78,6 +78,19 @@ struct str_table {
 
 extern struct str_table str_table;
 
+/* The sizes kernels decide by that are the host's, not the code's: str_select sets them with
+   the table, the kernels read them on their large paths alone. */
+struct str_params {
+    size_t copy_rep;      /* copy_huge_avx2 and _evex512: rep movsb from this size with the source and the
+                             destination at one offset in their lines, their loops below */
+    size_t copy_rep_skew; /* the same at different offsets */
+    size_t copy_nt;       /* copy_huge_avx2: non-temporal stores from this size where nothing overlaps
+                             (SIZE_MAX: never; no host copy_huge_evex512 serves gains from them) */
+    size_t fill_nt;       /* fill_huge_avx2: non-temporal stores from this size, rep stosb below */
+};
+
+extern struct str_params str_params;
+
 /* What the host runs well, as bits of str_host(); dispatch.c picks a
    configuration from them. STR_ZMM: 512-bit registers cost nothing extra. */
 enum { STR_SSE42 = 1, STR_AVX2 = 2, STR_AVX512 = 4, STR_ZMM = 8, STR_ERMS = 16 };
@@ -91,6 +104,7 @@ struct str_cpuid {
     unsigned ebx7;                                 /* cpuid(7, 0) */
     unsigned ecx81;                                /* cpuid(0x80000001) */
     unsigned xcr0;                                 /* xgetbv(0), 0 without OSXSAVE */
+    unsigned l3_kib;                               /* the L3 the core shares, KiB (cpuid 4; AMD's 0x80000006): 0 unknown */
 };
 
 void str_cpuid_read(struct str_cpuid *c);
@@ -106,11 +120,19 @@ struct str_config {
 
 extern const struct str_config str_configs[];
 extern const unsigned str_nconfigs;
-const struct str_config *str_choose(void);   /* the configuration for this host */
-void str_dispatch(void);                     /* str_table = str_choose()->table */
+/* The host's choice, a pure function of its snapshot: the configuration its features and its
+   microarchitecture take (the entries laid out for it), the kernels of that table as the host
+   wants them, the parameters. */
+void str_select(const struct str_cpuid *c, struct str_config *out, struct str_params *params);
+const struct str_config *str_choose(void);   /* this host's choice, str_select's */
+void str_dispatch(void);                     /* str_table and str_params the host's */
 
-/* The entry points: each jumps through its slot of the table. Implementations
-   call each other only through these. */
+/* The entry points of the public functions: each jumps through its slot of the
+   table. Implementations call the public functions through these (a
+   configuration's copy of an entry calls its own configuration's copies
+   directly, dev/opt/library.py) and a kernel through its slot,
+   str_table.strlen_tail(...): the kernels have no entry points (one more jump
+   in front of the slot's cost Broadwell's strcmp and Skylake-SP's strlen 1%). */
 void *str_memcpy(void *, const void *, size_t);
 void *str_memmove(void *, const void *, size_t);
 void *str_memset(void *, int, size_t);
@@ -122,16 +144,6 @@ int str_strcmp(const char *, const char *);
 size_t str_strspn(const char *, const char *);
 size_t str_strcspn(const char *, const char *);
 void *str_memchr(const void *, int, size_t);
-void *str_copy_large(u8 *d, const u8 *s, size_t n);
-void *str_fill_large(u8 *d, int c, size_t n);
-int str_memcmp_large(const u8 *a, const u8 *b, size_t n);
-size_t str_strlen_tail(const u8 *a, const u8 *s);
-int str_strcmp_tail(const u8 *a, const u8 *b);
-void *str_strcpy_long(u8 *d, const u8 *s, const u8 *a);
-void *str_copy_huge(u8 *d, const u8 *s, size_t n);
-void *str_fill_huge(u8 *d, int c, size_t n);
-void *str_memchr_large(const u8 *s, u8 c, size_t n);
-size_t str_strnlen_large(const u8 *s, const u8 *from, size_t n);
 
 /* derived.c: the functions made of the entry points above */
 int str_bcmp(const void *, const void *, size_t);
@@ -205,8 +217,8 @@ int memcmp_large_avx2(const u8 *a, const u8 *b, size_t n);
 size_t strlen_tail_avx2(const u8 *a, const u8 *s);
 int strcmp_tail_avx2(const u8 *a, const u8 *b);
 void *strcpy_long_avx2(u8 *d, const u8 *s, const u8 *a);
-void *copy_huge_avx2(u8 *d, const u8 *s, size_t n);           /* the loop below 32 KiB, rep movsb beyond */
-void *fill_huge_avx2(u8 *d, int c, size_t n);                  /* rep stosb below 8 MiB, non-temporal stores beyond */
+void *copy_huge_avx2(u8 *d, const u8 *s, size_t n);           /* the loop, rep movsb, non-temporal stores (str_params) */
+void *fill_huge_avx2(u8 *d, int c, size_t n);                  /* rep stosb, non-temporal stores from str_params.fill_nt */
 /* evex.c: AVX-512 with 256-bit registers */
 char *strcpy_evex(char *, const char *);
 char *strcat_evex(char *, const char *);
@@ -226,6 +238,7 @@ void *fill_large_evex512(u8 *d, int c, size_t n);
 size_t strlen_tail_evex512(const u8 *a, const u8 *s);
 int strcmp_tail_evex512(const u8 *a, const u8 *b);
 void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *a);
+void *copy_huge_evex512(u8 *d, const u8 *s, size_t n);   /* the 64-byte loop below the rep movsb thresholds */
 
 /* The same functions laid out by the post pass with the JCC-erratum padding
    (jcc-*.o, see dev/post.py), for Skylake-SP. */
@@ -254,6 +267,7 @@ int strcmp_tail_avx2_jcc(const u8 *a, const u8 *b);
 void *strcpy_long_avx2_jcc(u8 *d, const u8 *s, const u8 *a);
 void *copy_huge_rep_jcc(u8 *d, const u8 *s, size_t n);
 void *copy_huge_avx2_jcc(u8 *d, const u8 *s, size_t n);
+void *copy_huge_evex512_jcc(u8 *d, const u8 *s, size_t n);
 void *fill_huge_rep_jcc(u8 *d, int c, size_t n);
 
 /* -------------------------------------------------------------- basics */

@@ -349,6 +349,8 @@ for pfx, m in (('', 'vorps'), ('66', 'vorpd')):
 v(1, 0x6f, '66', '*', 'vmovdqa', ['Vx', 'Wx'], 'acc=W,R', evex='no')
 v(1, 0x7f, '66', '*', 'vmovdqa', ['Wx', 'Vx'], 'acc=W,R', evex='no')
 v(1, 0xe7, '66', '*', 'vmovntdq', ['Wx', 'Vx'], 'acc=W,R', evex='no')   # memory only: a non-temporal store
+v(1, 0x2b, '', '*', 'vmovntps', ['Wx', 'Vx'], 'acc=W,R', evex='no')     # the same in the float domain (clang's for a stream of loaded data)
+v(1, 0x2b, '66', '*', 'vmovntpd', ['Wx', 'Vx'], 'acc=W,R', evex='no')
 v(1, 0x6f, 'f3', '*', 'vmovdqu', ['Vx', 'Wx'], 'acc=W,R', evex='no')
 v(1, 0x7f, 'f3', '*', 'vmovdqu', ['Wx', 'Vx'], 'acc=W,R', evex='no')
 for pfx, w, m in (('66', 0, 'vmovdqa32'), ('66', 1, 'vmovdqa64'), ('f3', 0, 'vmovdqu32'), ('f3', 1, 'vmovdqu64'), ('f2', 0, 'vmovdqu8'), ('f2', 1, 'vmovdqu16')):

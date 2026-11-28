@@ -146,15 +146,18 @@ def classify_derived(sym, source):
 
 
 def slot_of(sym):
-    """(slot, needs, spec) for one of our implementations: plain names call each other
-    through str_table, <unit>.<name> are the post pass's copies for one configuration."""
+    """(slot, needs, spec, name) for one of our implementations: plain names call the kernels
+    through str_table, <configuration>.<name> are a configuration's copies of its entries
+    (dev/opt/library.py), jcc.<name> the padded twins of the kernels the JCC configurations
+    take, as plain as the others, named <name>_jcc here (kbench's through_table looks for
+    a JCC configuration's slots by that name)."""
     unit, _, plain = sym.rpartition('.')
-    if unit not in ('', 'sse2', 'sse42', 'avx2', 'evex', 'evex512'):
-        return None
     for s in sorted(SLOTS, key=len, reverse=True):
         m = re.match(r'^%s_(sse2|sse42|avx2|evex|evex512|rep)(_zen)?(_jcc)?$' % s, plain)
         if m:
-            return s, ISA_NEEDS[m.group(1)], 1 if unit else 0
+            if unit == 'jcc':
+                return s, ISA_NEEDS[m.group(1)], 0, plain + '_jcc'
+            return s, ISA_NEEDS[m.group(1)], 1 if unit else 0, sym
     return None
 
 
@@ -512,7 +515,7 @@ def main():
     for sym in sorted(set(nm(ours, '--defined-only', '-g'))):
         s = slot_of(sym)
         if s:
-            slots.append((s[0], sym, s[1], s[2]))
+            slots.append((s[0], sym, s[1], s[2], s[3]))
     for obj, isa in kl:
         for sym in nm(obj, '--defined-only', '-g'):
             m = re.match(r'^kl_(%s)_(%s)_\w+$' % ('|'.join(PRIMS), '|'.join(ISA_FLAGS)), sym)
@@ -533,8 +536,8 @@ def main():
     gen.append('const KlDef kl_defs[] = {')
     gen += ['    {"%s", "%s", P_%s, kl_d%d, %s},' % (d[0], shown(d), d[2].upper(), i, '|'.join(d[3]) or '0') for i, d in enumerate(defs)]
     gen += ['};', 'const unsigned kl_ndefs = %d;' % len(defs), 'const KlSlot kl_slots[] = {']
-    gen += ['    {(int)(offsetof(struct str_table, %s) / sizeof(void *)), "%s", kl_s%d, %s, %d},' % (sl, s, i, '|'.join(n) or '0', spec)
-            for i, (sl, s, n, spec) in enumerate(slots)]
+    gen += ['    {(int)(offsetof(struct str_table, %s) / sizeof(void *)), "%s", kl_s%d, %s, %d},' % (sl, shown_name, i, '|'.join(n) or '0', spec)
+            for i, (sl, s, n, spec, shown_name) in enumerate(slots)]
     gen += ['};', 'const unsigned kl_nslots = %d;' % len(slots)]
     for i, d in enumerate(derived):
         gen.append('extern char kl_e%d[] __asm__("%s");' % (i, d[1]))

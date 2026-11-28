@@ -27,7 +27,7 @@ size_t strlen_tail_sse2(const u8 *a, const u8 *s) {
 size_t strlen_sse2(const char *str) {
     const u8 *s = (const u8 *)str, *next = 0;
     size_t n = strlen_prefix64(s, &next);
-    return n != SIZE_MAX ? n : str_strlen_tail(next, s);
+    return n != SIZE_MAX ? n : str_table.strlen_tail(next, s);
 }
 
 /* First index i with s[i] == c or s[i] == 0, aligned 16-byte blocks. */
@@ -153,7 +153,7 @@ void *copy_large_sse2(u8 *d, const u8 *s, size_t n) {
     }
 
     if (n >= REP_THRESHOLD) {
-        return str_copy_huge(d, s, n);
+        return str_table.copy_huge(d, s, n);
     }
 
     return copy_forward(d, s, n);
@@ -189,7 +189,7 @@ static inline void *copy(void *dst, const void *src, size_t n) {
     } else if (n <= 64) {
         copy_33_64(d, s, n);
     } else {
-        return str_copy_large(d, s, n);
+        return str_table.copy_large(d, s, n);
     }
 
     return dst;
@@ -236,7 +236,7 @@ void *fill_large_sse2(u8 *d, int c, size_t n) {
     __m128i v = splat16(c);
 
     if (n >= REP_THRESHOLD) {
-        return str_fill_huge(d, c, n);
+        return str_table.fill_huge(d, c, n);
     }
 
     return fill_loop(d, v, n);
@@ -264,7 +264,7 @@ void *memset_sse2(void *dst, int c, size_t n) {
         store16(d + n - 32, v);
         store16(d + n - 16, v);
     } else {
-        return str_fill_large(d, c, n);
+        return str_table.fill_large(d, c, n);
     }
 
     return dst;
@@ -333,7 +333,7 @@ int memcmp_sse2(const void *pa, const void *pb, size_t n) {
         return byte_diff(a, b, (size_t)__builtin_ctzll(lo));
     }
 
-    return str_memcmp_large(a, b, n);
+    return str_table.memcmp_large(a, b, n);
 }
 
 /* 16-byte blocks while both pointers have room in their pages, otherwise
@@ -365,7 +365,7 @@ int strcmp_sse2(const char *left, const char *right) {
         return result;
     }
 
-    return str_strcmp_tail(a, b);
+    return str_table.strcmp_tail(a, b);
 }
 
 /* ---------------------------------------------------------- strcpy/strcat */
@@ -387,7 +387,7 @@ char *strcpy_sse2(char *dst, const char *src) {
         return dst;
     }
 
-    return str_strcpy_long(d, s, a + 16);
+    return str_table.strcpy_long(d, s, a + 16);
 }
 
 char *strcat_sse2(char *dst, const char *src) {
@@ -532,7 +532,7 @@ void *memchr_sse2(const void *p, int c, size_t n) {
         return 0;
     }
 
-    return str_memchr_large(s, (u8)c, n); /* scanned up to a + 16, the kernel's align_down(s + 32, 16) */
+    return str_table.memchr_large(s, (u8)c, n); /* scanned up to a + 16, the kernel's align_down(s + 32, 16) */
 }
 
 /* strnlen: memchr's blocks for the NUL, the offset for the answer (n without
@@ -585,7 +585,7 @@ size_t strnlen_sse2(const char *str, size_t n) {
         return n;
     }
 
-    return str_strnlen_large(s, s, n); /* scanned up to a + 16, the kernel's align_down(s + 32, 16) */
+    return str_table.strnlen_large(s, s, n); /* scanned up to a + 16, the kernel's align_down(s + 32, 16) */
 }
 
 /* The kernel: strnlen from A = align_down(from, 16) + 32 on (no NUL before
