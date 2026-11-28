@@ -316,9 +316,15 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
            caches 7 GB/s at every size: none. */
         params->copy_rep = 16384;
     } else if (is_amd(c) && family == 0x19 && (out->needs & STR_ZMM)) {
-        /* Zen 4 (EPYC 9654): no rep movsb skewed, 24..36 GB/s at 32 KiB..4 MiB, the loop 56..45
-           (glibc's own threshold there is 12 MiB); at one offset the two even */
+        /* Zen 4 (EPYC 9654 under KVM): no rep movsb skewed, 24..36 GB/s at 32 KiB..4 MiB, the loop
+           56..45 (glibc's own threshold there is 12 MiB). At one offset rep movsb from 1 MiB, where
+           it keeps up (warm 45.4..45.8 GB/s at 1..4 MiB, the loop skewed 44.5..44.9), not below
+           (22.3 GB/s warm at 512 KiB, the loops 41.5..46.2). The stores around the caches from 3/8
+           of the L3, glibc's 12 MiB there: cold 21.7..22.9 GB/s at 8..32 MiB against 17.2..18.7,
+           warm 26.7 against 22.1 at 16 MiB, but 27.4 against 35.9 at 8 (strbench, 2026-11-28). */
+        params->copy_rep = 1u << 20;
         params->copy_rep_skew = SIZE_MAX;
+        params->copy_nt = c->l3_kib ? (size_t)c->l3_kib * 384 : SIZE_MAX;
     }
 }
 

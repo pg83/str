@@ -1051,6 +1051,7 @@ static void hosts(void) {
         {"skylake-sp, os without zmm", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"ice lake", {7, INTEL, 0x606a6, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"zen 4", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
+        {"zen 4, its l3 known", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7, 32768}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"zen 5", {7, AMD, 0xb20f40, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"sapphire rapids", {7, INTEL, 0x806f8, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM, "sse42"},
@@ -1095,7 +1096,9 @@ static void hosts(void) {
         /* and what the microarchitectures measured want beyond their configurations (dispatch.c) */
         const char *name = machines[i].name;
         const struct str_config *avx2 = config_named("avx2"), *evex512 = config_named("evex512");
-        int wanted = !strcmp(name, "zen 4") ? chosen.table.copy_huge == avx2->table.copy_huge && params.copy_rep_skew == SIZE_MAX
+        int wanted = !strcmp(name, "zen 4") ? chosen.table.copy_huge == avx2->table.copy_huge && params.copy_rep == 1u << 20 && params.copy_rep_skew == SIZE_MAX &&
+                                                  params.copy_nt == SIZE_MAX
+                     : !strcmp(name, "zen 4, its l3 known") ? params.copy_rep == 1u << 20 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 12582912
                      : !strcmp(name, "zen 5") ? chosen.table.copy_huge == evex512->table.copy_huge && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "skylake-sp") ? params.copy_rep == 16384 && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "broadwell-ep") ? params.copy_rep_skew == 262144 && params.copy_nt == (size_t)56320 << 8
