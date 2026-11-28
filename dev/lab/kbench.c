@@ -3089,6 +3089,11 @@ static void host_facts(int cpu, unsigned type, int allowed) {
 
     fact("ours.host", "%#x", str_host());
     fact("ours.config", "%s", str_choose()->name);
+    struct str_cpuid id;
+    str_cpuid_read(&id);
+    fact("ours.l3_kib", "%u", id.l3_kib); /* the L3 cpuid tells, which str_select's thresholds come of */
+    fact("ours.params", "copy_rep=%zu;copy_rep_skew=%zu;copy_nt=%zu;fill_nt=%zu", str_params.copy_rep, str_params.copy_rep_skew, str_params.copy_nt,
+         str_params.fill_nt); /* the host's, as str_dispatch set them */
 
     for (int p = 0; p < P_N; p++) {
         char key[64];
