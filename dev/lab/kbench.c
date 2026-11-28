@@ -3329,7 +3329,7 @@ static size_t llc_bytes(void) {
     return best ? best : 32u << 20;
 }
 
-static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t pool, int cold, size_t calls) {
+static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls) {
     install(k);
     size_t step = (n + 4095) & ~(size_t)4095, off = 0;
     uint64_t t0 = now();
@@ -3342,7 +3342,7 @@ static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t pool,
         }
 
         if (cold) {
-            off = off + step + n > pool ? 0 : off + step;
+            off = off + step + n > span ? 0 : off + step;
         }
     }
 
@@ -3360,40 +3360,53 @@ static int nsweep_variants;
 
 static void sweep_variant(int p, const char *impl, size_t rep, size_t nt) {
     int slot = p == P_MEMSET ? (int)(offsetof(struct str_table, fill_huge) / sizeof(void *)) : (int)(offsetof(struct str_table, copy_huge) / sizeof(void *));
+    int jcc = 0; /* a JCC configuration takes the padded twins: the variant too (Skylake-SP's 64-byte loop 136..143 GB/s at 4..8 KiB, unpadded 102..111) */
+    const KlSlot *ks = 0;
+    char want[96];
 
-    for (unsigned i = 0; i < kl_nslots; i++) {
-        if (kl_slots[i].slot != slot || kl_slots[i].spec || strcmp(kl_slots[i].name, impl) || (kl_slots[i].needs & ~host)) {
-            continue;
+    for (int i = 0; kl_jcc_configs[i]; i++) {
+        jcc |= !strcmp(kl_jcc_configs[i], base_config->name);
+    }
+
+    for (int pass = jcc ? 0 : 1; pass < 2 && !ks; pass++) { /* the twin, where the configurations made one, else the plain kernel */
+        snprintf(want, sizeof want, "%s%s", impl, pass ? "" : "_jcc");
+
+        for (unsigned i = 0; i < kl_nslots && !ks; i++) {
+            if (kl_slots[i].slot == slot && !kl_slots[i].spec && !strcmp(kl_slots[i].name, want) && !(kl_slots[i].needs & ~host)) {
+                ks = &kl_slots[i];
+            }
         }
+    }
 
-        CHECK(nsweep_variants < (int)(sizeof sweep_variants / sizeof *sweep_variants));
-        Kernel *k = &sweep_variants[nsweep_variants++];
-        k->table = base_config->table;
-        through_table(&k->table, base_config->name);
-        ((void **)&k->table)[slot] = kl_slots[i].fn;
-        k->origin = "ours";
-        k->prim = p;
-        k->ours = 1;
-        k->status = 1; /* its code validated as the slot's, its other paths by the test (tst/test.c's thresholds) */
-        k->fn = ((void **)&k->table)[p];
-        k->needs = table_needs(&k->table, p);
-        k->params = 1;
-        k->pv = host_params;
-        const char *nts = nt == SIZE_MAX ? "never" : "1m";
-
-        if (p == P_MEMSET) {
-            k->pv.fill_rep = rep;
-            k->pv.fill_nt = nt;
-            snprintf(k->name, sizeof k->name, "ours/%s.t+fill_huge=%s+rep=%s%s%s", base_config->name, impl, rep == SIZE_MAX ? "never" : "4k",
-                     rep == SIZE_MAX ? "" : "+nt=", rep == SIZE_MAX ? "" : nts);
-        } else {
-            k->pv.copy_rep = k->pv.copy_rep_skew = rep;
-            k->pv.copy_nt = nt;
-            snprintf(k->name, sizeof k->name, "ours/%s.t+copy_huge=%s+rep=%s%s%s", base_config->name, impl, rep == SIZE_MAX ? "never" : "4k",
-                     strcmp(impl, "copy_huge_avx2") ? "" : "+nt=", strcmp(impl, "copy_huge_avx2") ? "" : nts);
-        }
-
+    if (!ks) {
         return;
+    }
+
+    CHECK(nsweep_variants < (int)(sizeof sweep_variants / sizeof *sweep_variants));
+    Kernel *k = &sweep_variants[nsweep_variants++];
+    k->table = base_config->table;
+    through_table(&k->table, base_config->name);
+    ((void **)&k->table)[slot] = ks->fn;
+    k->origin = "ours";
+    k->prim = p;
+    k->ours = 1;
+    k->status = 1; /* its code validated as the slot's, its other paths by the test (tst/test.c's thresholds) */
+    k->fn = ((void **)&k->table)[p];
+    k->needs = table_needs(&k->table, p);
+    k->params = 1;
+    k->pv = host_params;
+    const char *nts = nt == SIZE_MAX ? "never" : "1m";
+
+    if (p == P_MEMSET) {
+        k->pv.fill_rep = rep;
+        k->pv.fill_nt = nt;
+        snprintf(k->name, sizeof k->name, "ours/%s.t+fill_huge=%s+rep=%s%s%s", base_config->name, want, rep == SIZE_MAX ? "never" : "4k",
+                 rep == SIZE_MAX ? "" : "+nt=", rep == SIZE_MAX ? "" : nts);
+    } else {
+        k->pv.copy_rep = k->pv.copy_rep_skew = rep;
+        k->pv.copy_nt = nt;
+        snprintf(k->name, sizeof k->name, "ours/%s.t+copy_huge=%s+rep=%s%s%s", base_config->name, want, rep == SIZE_MAX ? "never" : "4k",
+                 strcmp(impl, "copy_huge_avx2") ? "" : "+nt=", strcmp(impl, "copy_huge_avx2") ? "" : nts);
     }
 }
 
@@ -3429,8 +3442,14 @@ static void sweeps(int passes, int quick) {
     memset(d, 2, pool + 4096);
     fact("sweeps.pool", "%zu", pool);
     fact("sweeps.llc", "%zu", llc_bytes());
+    /* warm: the same lines again and again, in L1 or L2 as far as they fit; cold: from place to place
+       over the pool, four times the LLC, lines in none of the caches; l3: from place to place over half
+       the LLC, lines in L3 but not in L2 (the memset trace's fills past 4 KiB, into a 16 MB region,
+       went rep stosb's way where the sweeps without it went the loop's, 2026-11-28), sizes up to a
+       quarter of it; warm_skew: warm with the destination 33 bytes off the source's offset in its line */
     static const struct { int prim; const char *mode; int cold, skew; } modes[] = {
-        {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "warm_skew", 0, 33}, {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}};
+        {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "l3", 2, 0}, {P_MEMCPY, "warm_skew", 0, 33},
+        {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "l3", 2, 0}};
     /* the kernels: whole tables and every slot of ours (and of the base revision, when linked), every
        library's, the lab's rep and non-temporal ones */
     static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
@@ -3478,14 +3497,16 @@ static void sweeps(int passes, int quick) {
 
         out("%s\n", line);
 
-        for (size_t z = 0; z < nsz; z++) {
+        size_t span = modes[m].cold == 2 ? llc_bytes() / 2 : pool;
+
+        for (size_t z = 0; z < nsz && (modes[m].cold != 2 || sizes_[z] <= span / 4); z++) {
             size_t n = sizes_[z];
             u8x *dd = d + modes[m].skew;
             double best[1024];
             size_t calls[1024];
 
             for (int i = 0; i < nk; i++) {
-                double one = sweep_once(ks[i], dd, s, n, pool, modes[m].cold, 1); /* the first call faults nothing in: the pools are touched */
+                double one = sweep_once(ks[i], dd, s, n, span, modes[m].cold, 1); /* the first call faults nothing in: the pools are touched */
                 calls[i] = (size_t)(5e6 / (one > 1 ? one : 1)) + 1; /* some 5 ms a measurement */
                 calls[i] = calls[i] > 100000 ? 100000 : calls[i];
                 best[i] = 1e300;
@@ -3506,7 +3527,7 @@ static void sweeps(int passes, int quick) {
 
                 for (int i = 0; i < nk; i++) {
                     int x = order[i];
-                    double t = sweep_once(ks[x], dd, s, n, pool, modes[m].cold, calls[x]);
+                    double t = sweep_once(ks[x], dd, s, n, span, modes[m].cold, calls[x]);
                     best[x] = t < best[x] ? t : best[x];
                 }
             }
