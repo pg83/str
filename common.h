@@ -124,6 +124,8 @@ extern const unsigned str_nconfigs;
    microarchitecture take (the entries laid out for it), the kernels of that table as the host
    wants them, the parameters. */
 void str_select(const struct str_cpuid *c, struct str_config *out, struct str_params *params);
+/* The L3's size in KiB from what cpuid says of the caches (str_cpuid_read's l3_kib; dispatch.c) */
+unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4);
 const struct str_config *str_choose(void);   /* this host's choice, str_select's */
 void str_dispatch(void);                     /* str_table and str_params the host's */
 
@@ -185,7 +187,6 @@ int strcmp_tail_sse2(const u8 *a, const u8 *b);
 void *strcpy_long_sse2(u8 *d, const u8 *s, const u8 *a);
 void *copy_huge_sse2(u8 *d, const u8 *s, size_t n);
 void *fill_huge_sse2(u8 *d, int c, size_t n);
-void *copy_huge_rep(u8 *d, const u8 *s, size_t n);   /* rep movsb: the ERMS hosts */
 void *fill_huge_rep(u8 *d, int c, size_t n);         /* rep stosb */
 size_t strspn_table_sse2(const u8 *s, const u8 *set);
 size_t strcspn_table_sse2(const u8 *s, const u8 *set);
@@ -265,7 +266,6 @@ int memcmp_large_avx2_jcc(const u8 *a, const u8 *b, size_t n);
 size_t strlen_tail_avx2_jcc(const u8 *a, const u8 *s);
 int strcmp_tail_avx2_jcc(const u8 *a, const u8 *b);
 void *strcpy_long_avx2_jcc(u8 *d, const u8 *s, const u8 *a);
-void *copy_huge_rep_jcc(u8 *d, const u8 *s, size_t n);
 void *copy_huge_avx2_jcc(u8 *d, const u8 *s, size_t n);
 void *copy_huge_evex512_jcc(u8 *d, const u8 *s, size_t n);
 void *fill_huge_rep_jcc(u8 *d, int c, size_t n);

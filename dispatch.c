@@ -148,29 +148,20 @@ void str_cpuid_read(struct str_cpuid *c) {
     cpuid(0x80000001u, 0, r);
     c->ecx81 = r[2];
     c->xcr0 = 0;
-    c->l3_kib = 0;
+    /* what cpuid says of the caches, all of it read (past a CPU's leaves it answers with
+       another's): str_l3_kib believes what it may */
+    unsigned ext[4], amd[4], leaf4[24];
+    cpuid(0x80000000u, 0, ext);
+    cpuid(0x80000006u, 0, amd);
 
-    if (c->vendor_ebx == 0x68747541) { /* AMD: 0x80000006's edx, the L3 in 512 KiB units */
-        cpuid(0x80000000u, 0, r);
-
-        if (r[0] >= 0x80000006u) {
-            cpuid(0x80000006u, 0, r);
-            c->l3_kib = (r[3] >> 18) * 512;
-        }
-    } else if (c->max_leaf >= 4) { /* the deterministic cache parameters, a subleaf a cache */
-
-        for (unsigned sub = 0; sub < 16; sub++) {
-            cpuid(4, sub, r);
-
-            if (!(r[0] & 31)) {
-                break;
-            }
-
-            if ((r[0] >> 5 & 7) == 3) {
-                c->l3_kib = (unsigned)(((r[1] >> 22) + 1ull) * ((r[1] >> 12 & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1) >> 10);
-            }
-        }
+    for (unsigned sub = 0; sub < 8; sub++) {
+        cpuid(4, sub, r);
+        leaf4[3 * sub] = r[0];
+        leaf4[3 * sub + 1] = r[1];
+        leaf4[3 * sub + 2] = r[2];
     }
+
+    c->l3_kib = str_l3_kib(c, ext[0], amd[3], leaf4);
 
     if (bit(c->ecx1, 27)) { /* uncoverable: xgetbv faults without OSXSAVE, a CPU this test does not run on */
         unsigned lo, hi;
@@ -187,6 +178,36 @@ static int is_intel(const struct str_cpuid *c) {
 
 static int is_amd(const struct str_cpuid *c) {
     return c->vendor_ebx == 0x68747541 && c->vendor_edx == 0x69746e65 && c->vendor_ecx == 0x444d4163;
+}
+
+/* The L3 the core shares, KiB, 0 unknown: an AMD's 0x80000006 edx, its size in 512 KiB units in
+   bits 31..18, where the highest extended leaf (ext_max) reaches it; anyone else's leaf 4, the
+   deterministic cache parameters, a subleaf a cache up to the first null one (leaf4: eax, ebx
+   and ecx of subleaves 0..7), where the highest leaf reaches 4. */
+unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4) {
+    if (is_amd(c)) {
+        return ext_max >= 0x80000006u ? (edx86 >> 18) * 512 : 0;
+    }
+
+    if (c->max_leaf < 4) {
+        return 0;
+    }
+
+    unsigned kib = 0;
+
+    for (unsigned sub = 0; sub < 8; sub++) {
+        const unsigned *r = leaf4 + 3 * sub;
+
+        if (!(r[0] & 31)) {
+            break;
+        }
+
+        if ((r[0] >> 5 & 7) == 3) {
+            kib = (unsigned)(((r[1] >> 22) + 1ull) * ((r[1] >> 12 & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1) >> 10);
+        }
+    }
+
+    return kib;
 }
 
 static unsigned family_of(const struct str_cpuid *c) {

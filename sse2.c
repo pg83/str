@@ -168,11 +168,6 @@ void *copy_huge_sse2(u8 *d, const u8 *s, size_t n) {
     return copy_forward(d, s, n);
 }
 
-void *copy_huge_rep(u8 *d, const u8 *s, size_t n) {
-    rep_movsb(d, s, n);
-    RETURN_OPAQUE(d);
-}
-
 void *fill_huge_rep(u8 *d, int c, size_t n) {
     rep_stosb(d, c, n);
     RETURN_OPAQUE(d);

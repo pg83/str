@@ -386,6 +386,11 @@ static void suite(int full) {
                     pattern(s, n + 1, (unsigned)k);
                     memset(d, 0x55, n + 1);
                     CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n) && d[n] == 0x55);
+                    /* and back from the other buffer: of the two copies one has its destination
+                       below its source and one above */
+                    unsigned char past = s[n];
+                    pattern(d, n, (unsigned)k + 7);
+                    CHECK(T->memcpy(s, d, n) == s && !memcmp(s, d, n) && s[n] == past);
                     CHECK(T->memcmp(d, s, n) == 0);
 
                     if (n) {
@@ -1019,6 +1024,14 @@ static const struct str_config *config_named(const char *name) {
     exit(2);
 }
 
+/* str_choose asked before the library's constructor has run, by one of the program's own ahead
+   of it: it makes the host's choice there and then */
+static const char *chosen_first;
+
+__attribute__((constructor(101))) static void choose_first(void) {
+    chosen_first = str_choose()->name;
+}
+
 static void hosts(void) {
     const struct {
         const char *name;
@@ -1031,6 +1044,7 @@ static void hosts(void) {
         {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42, "sse42"},
         {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
+        {"broadwell-ep, its l3 unknown", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 0}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"haswell, os without ymm", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x1}, STR_SSE42 | STR_ERMS, "sse42"},
         {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2, "sse42"},
         {"skylake-sp", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS, "evex"},
@@ -1042,6 +1056,8 @@ static void hosts(void) {
         {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM, "sse42"},
         {"vendor like intel in ebx only", {7, 0x756e6547, 0, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"vendor like intel in ebx and edx", {7, 0x756e6547, 0x49656e69, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
+        {"vendor like amd in ebx only", {7, 0x68747541, 0, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
+        {"vendor like amd in ebx and edx", {7, 0x68747541, 0x69746e65, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
     };
     phase = "hosts";
 
@@ -1083,6 +1099,7 @@ static void hosts(void) {
                      : !strcmp(name, "zen 5") ? chosen.table.copy_huge == evex512->table.copy_huge && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "skylake-sp") ? params.copy_rep == 16384 && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "broadwell-ep") ? params.copy_rep_skew == 262144 && params.copy_nt == (size_t)56320 << 8
+                     : !strcmp(name, "broadwell-ep, its l3 unknown") ? params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "avx-512 without erms") ? chosen.table.copy_huge == config_named("sse42")->table.copy_huge
                      : 1;
 
@@ -1123,6 +1140,26 @@ static void hosts(void) {
         checks++;
     }
 
+    /* the L3's size from what cpuid says of the caches (str_cpuid_read reads it all, str_l3_kib
+       believes what it may): an AMD's 0x80000006, anyone else's leaf 4 (a Broadwell-EP's L1d, L1i,
+       L2 and 55 MB of L3), and what does not tell */
+    const struct str_cpuid amd = {0x10, AMD}, intel = {0x14, INTEL}, intel_old = {2, INTEL};
+    const unsigned broadwell[24] = {0x21, 0x1c0003f, 63, 0x22, 0x1c0003f, 63, 0x43, 0x1c0003f, 511, 0x63, 0x4c0003f, 45055};
+    unsigned no_l3[24];
+
+    for (int k = 0; k < 8; k++) { /* eight caches, none of the third level */
+        no_l3[3 * k] = 0x43;
+        no_l3[3 * k + 1] = 0x1c0003f;
+        no_l3[3 * k + 2] = 511;
+    }
+
+    CHECK(str_l3_kib(&amd, 0x80000008u, 64u << 18, broadwell) == 32768);
+    CHECK(str_l3_kib(&amd, 0x80000004u, 64u << 18, broadwell) == 0);
+    CHECK(str_l3_kib(&intel, 0x80000008u, 0, broadwell) == 56320);
+    CHECK(str_l3_kib(&intel, 0x80000008u, 0, no_l3) == 0);
+    CHECK(str_l3_kib(&intel_old, 0x80000008u, 0, broadwell) == 0);
+    /* str_choose asked before the library's constructor ran (choose_first): the host's choice */
+    CHECK(chosen_first && !strcmp(chosen_first, str_choose()->name));
     printf("hosts: PASS %zu machines\n", checks);
 }
 

@@ -1,5 +1,4 @@
 {
-"avx2.copy_huge_rep": 16,
 "avx2.copy_large_avx2": 16,
 "avx2.fill_huge_rep": 16,
 "avx2.fill_large_avx2": 16,
@@ -8,7 +7,6 @@
 "avx2.memset_avx2": 16,
 "avx2.strcat_avx2": 16,
 "avx2.strcat_long": 16,
-"evex.copy_huge_rep": 16,
 "evex.copy_large_avx2": 16,
 "evex.fill_huge_rep": 16,
 "evex.fill_large_avx2": 16,
