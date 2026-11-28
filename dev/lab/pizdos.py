@@ -27,7 +27,7 @@ goes into .lab/pizdos/bundle/ with count (count.c: the counters, opened as
 perf stat opens them; the lab hosts have no perf) and this script.
 
 run: the bundle shipped to each host once per content, the clock held as
-run.py holds it, one core (local: 2; a lab host: the idlest but 0). Each run
+run.py holds it, on the host's one core as run.py runs (run.HOSTS: CPU 2). Each run
 calls every program with every wasm2o in turns, GOMAXPROCS=1 and GOGC=off,
 and records the whole process's cycles and instructions in user mode (the
 startup too, the same for every wasm2o), its times and the digest of its
@@ -380,7 +380,7 @@ def remote(args):
 # ------------------------------------------------------------------- run
 
 def run_host(name, tag, args, info, failed):
-    from run import HOSTS, IDLEST, STATE, ssh  # the lab's hosts as run.py has them
+    from run import HOSTS, STATE, ssh  # the lab's hosts as run.py has them
 
     h = HOSTS[name]
     out = ROOT / '.lab' / tag / name
@@ -416,7 +416,7 @@ def run_host(name, tag, args, info, failed):
             sh(ssh(host) + ['mkdir -p %s && rm -f %s/pizdos.jsonl' % (rdir, rdir)])
             with open(HERE / 'freq.py', 'rb') as f:
                 sh(ssh(host) + ['cat > /root/lab/freq.py'], stdin=f)
-            cpu = subprocess.run(ssh(host) + [IDLEST], capture_output=True, text=True, check=True).stdout.strip()
+            cpu = h['cpu']
             back = 'python3 /root/lab/freq.py restore --state %s >> %s/freq.log 2>&1' % (STATE, rdir)
             inner = ('trap "%s; exit 129" HUP INT TERM; ' % back +
                      'python3 /root/lab/freq.py %s --state %s > %s/freq.log 2>&1; ' % ('fix' if hold else 'restore', STATE, rdir) +

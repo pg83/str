@@ -5,11 +5,16 @@
 
 Takes .build/lab/kbench and .build/lab/workload.bin as ./build lab made them
 (one binary for every host), ships both to the lab hosts over ssh (they have
-no sftp: files go through cat), starts kbench there on the
-idlest core but CPU 0 in an ssh session held open for the run (the lab hosts
-end a session's processes with it), and fetches out.csv.gz, err.log and
-meta.json; run.json records the commit, the binary's sha256, the options and
-the times. The clock is held at the nominal frequency for the run (freq.py:
+no sftp: files go through cat), starts kbench there in an ssh session held
+open for the run (the lab hosts end a session's processes with it), and
+fetches out.csv.gz, err.log and meta.json; run.json records the commit, the
+binary's sha256, the options and the times. Every host runs kbench on its one
+core, the same every run (HOSTS: CPU 2, on socket 0 and not CPU 0, the
+interrupts' core): an idlest core chosen each time moved runs between sockets
+and L3s. What else ran beside it while it measured, its SMT sibling and the
+other cores of its L3 busy for what share of the time (kbench's err.log),
+goes into run.json (neighbours) and the host's last line here: a busy
+neighbour is a run to take again. The clock is held at the nominal frequency for the run (freq.py:
 boost off, every core at its base) and given back after, here through sudo,
 on the lab hosts as root; --clock free leaves it alone. One saved state per
 host (.lab/freq.state here, /root/lab/freq.state there): a run that dies
@@ -22,7 +27,9 @@ import datetime
 import hashlib
 import os
 import json
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -31,23 +38,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 HOSTS = {
+    # here CPU 2 is a Zen 5 core: 0-3 and their siblings 12-15 share 16 MB of L3, the Zen 5c cores 4-11 and
+    # 16-23 another 8 MB (anything else run here during a measurement goes there: taskset -c 4-11,16-23)
     'local': dict(ssh=None, cpu=2, note='AMD Ryzen AI 9 HX 370 (Zen 5), AVX-512 on 256-bit units'),
-    'lab1': dict(ssh='root@lab1.mesh', note='Intel Xeon E5-2696 v4 (Broadwell-EP), AVX2; usually loaded'),
-    'lab2': dict(ssh='root@lab2.mesh', note='Intel Xeon Gold 6148 (Skylake-SP), AVX-512'),
-    'lab3': dict(ssh='root@lab3.mesh', note='Intel Xeon E5-2690 v4 (Broadwell-EP), AVX2'),
+    # sockets: 0-21 and 44-65, 22-43 and 66-87; a VM's 32 vCPUs float over both
+    'lab1': dict(ssh='root@lab1.mesh', cpu=2, note='Intel Xeon E5-2696 v4 (Broadwell-EP), AVX2; usually loaded'),
+    # sockets: the even CPUs, the odd ones
+    'lab2': dict(ssh='root@lab2.mesh', cpu=2, note='Intel Xeon Gold 6148 (Skylake-SP), AVX-512'),
+    'lab3': dict(ssh='root@lab3.mesh', cpu=2, note='Intel Xeon E5-2690 v4 (Broadwell-EP), AVX2'),
 }
 STATE = '/root/lab/freq.state'  # the lab hosts' clock settings from before a run that holds it
-IDLEST = r'''python3 -c "
-import time
-def t():
-    r={}
-    for l in open('/proc/stat'):
-        f=l.split()
-        if l.startswith('cpu') and l[3:4].isdigit(): r[int(f[0][3:])]=(int(f[4])+int(f[5]),sum(map(int,f[1:])))
-    return r
-a=t();time.sleep(1);b=t()
-print(max((c for c in a if c and c in b),key=lambda c:(b[c][0]-a[c][0])/max(1,b[c][1]-a[c][1])))
-"'''
+
+
+def neighbours(err):
+    """kbench's word on what else ran beside its core while it measured: the busy share of its SMT
+    siblings' time and of the rest of its L3's, in percent (-1: none there); None from a kbench
+    without it."""
+    m = re.search(r"^neighbours: (-?[\d.]+)% busy of the SMT siblings' time, (-?[\d.]+)%", err, re.M)
+    return dict(sibling=float(m.group(1)), l3=float(m.group(2))) if m else None
 
 
 def ssh(host):
@@ -65,20 +73,26 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
     started = datetime.datetime.now(datetime.timezone.utc).isoformat()
     try:
         if not h['ssh']:
-            # root by sudo here: the clock (freq.py) and the MSRs kbench reads for the core's clock
+            # root by sudo here: the clock (freq.py) and the MSRs kbench reads for the core's clock; a host
+            # without sudo runs it as it is, the clock free (freq.log says so)
             cpu = h['cpu']
             state = ROOT / '.lab/freq.state'
             freq = [sys.executable, str(ROOT / 'dev/lab/freq.py')]
-            log = subprocess.run(['sudo', *freq, 'fix' if hold else 'restore', '--state', str(state)], capture_output=True, text=True)
-            (out / 'freq.log').write_text(log.stdout + log.stderr)
-            cmd = ['sudo', str(binary), '--cpu', str(cpu), '--jobs', '8', '--meta', str(out / 'meta.json'), '--trace', str(trace), *kargs]
+            sudo = ['sudo'] if shutil.which('sudo') else []
+            if sudo:
+                log = subprocess.run([*sudo, *freq, 'fix' if hold else 'restore', '--state', str(state)], capture_output=True, text=True)
+                (out / 'freq.log').write_text(log.stdout + log.stderr)
+            else:
+                (out / 'freq.log').write_text('no sudo here: the clock free, no MSRs\n')
+            cmd = [*sudo, str(binary), '--cpu', str(cpu), '--jobs', '8', '--meta', str(out / 'meta.json'), '--trace', str(trace), *kargs]
             try:
                 with open(out / 'out.csv', 'w') as o, open(out / 'err.log', 'w') as e:
                     sh(cmd, stdout=o, stderr=e)
             finally:
-                if hold:
-                    subprocess.run(['sudo', *freq, 'restore', '--state', str(state)], stdout=open(out / 'freq.log', 'a'), stderr=subprocess.STDOUT)
-                subprocess.run(['sudo', 'chown', '-R', '%d:%d' % (os.getuid(), os.getgid()), str(out)])
+                if hold and sudo:
+                    subprocess.run([*sudo, *freq, 'restore', '--state', str(state)], stdout=open(out / 'freq.log', 'a'), stderr=subprocess.STDOUT)
+                if sudo:
+                    subprocess.run([*sudo, 'chown', '-R', '%d:%d' % (os.getuid(), os.getgid()), str(out)])
             sh(['gzip', '-f', str(out / 'out.csv')])
         else:
             host, remote = h['ssh'], '/root/lab/' + tag
@@ -86,7 +100,7 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
             for local, rname in ((binary, remote + '/kbench'), (trace, remote + '/workload.bin'), (ROOT / 'dev/lab/freq.py', '/root/lab/freq.py')):
                 with open(local, 'rb') as f:
                     sh(ssh(host) + ['cat > %s' % rname], stdin=f)
-            cpu = subprocess.run(ssh(host) + [IDLEST], capture_output=True, text=True, check=True).stdout.strip()
+            cpu = h['cpu']
             # one saved state per host, outside the run's directory: a run that loses
             # its session leaves it, and the next run restores what it says
             back = 'python3 /root/lab/freq.py restore --state %s >> freq.log 2>&1' % STATE
@@ -110,9 +124,11 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
                     sh(ssh(host) + ['cat %s/%s' % (remote, rname)], stdout=f)
             if rc:
                 raise RuntimeError('kbench exited with %s, see %s' % (rc, out / 'err.log'))
-        (out / 'run.json').write_text(json.dumps(dict(info, host=name, note=h['note'], cpu=cpu, started=started,
+        near = neighbours((out / 'err.log').read_text(errors='replace'))
+        (out / 'run.json').write_text(json.dumps(dict(info, host=name, note=h['note'], cpu=cpu, neighbours=near, started=started,
                                                       ended=datetime.datetime.now(datetime.timezone.utc).isoformat()), indent=2) + '\n')
-        print('%s: done -> %s' % (name, out), flush=True)
+        print('%s: done -> %s (cpu %s; %s)' % (name, out, cpu, 'busy while it measured: its SMT sibling %s%%, the rest of its L3 %s%%' % (
+            near['sibling'], near['l3']) if near else 'kbench says nothing of its neighbours'), flush=True)
     except Exception as e:  # noqa: BLE001
         failed[name] = repr(e)
         print('%s: FAILED %r' % (name, e), flush=True)

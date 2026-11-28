@@ -4,6 +4,8 @@
     dev/lab/strbench.py check FILE...                      whole? the E line: its lines, bytes and CRC-32
     dev/lab/strbench.py import FILE --tag T [--host NAME]  .lab/T/NAME/{out.csv.gz,meta.json}, as run.py leaves a run
     dev/lab/strbench.py report FILE...                     the host, the libraries on the workload, the tuned table, the large blocks
+    dev/lab/strbench.py run --tag T [--hosts local,lab1,lab2,lab3]   the plan on the lab's hosts (run.py's), the clock held
+                                                           there; each output in .lab/T/HOST/strbench.txt, imported beside
 
 An output (kbench.c, "--auto") is lines of kinds, the kind first: STRBENCH (the
 plan's version and the binary's sources' digests), P (a phase and its second),
@@ -257,6 +259,71 @@ def cmd_report(args):
     return 0
 
 
+def cmd_run(args):
+    """The plan on each host at once, as run.py runs kbench: on the host's one core (run.HOSTS, the
+    same every run; the plan's own choice is the idlest core, for the hosts we only hear back from),
+    the clock held by freq.py (here through sudo, there in an ssh session kept open for the run: they
+    end a session's processes with it); then each output imported as a run of its own."""
+    import shlex
+    import shutil
+    import subprocess
+    import threading
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import run as lab
+    binary = Path(args.binary).resolve()
+    failed = {}
+
+    def one(name):
+        h = lab.HOSTS[name]
+        out = ROOT / '.lab' / args.tag / name
+        out.mkdir(parents=True, exist_ok=True)
+        try:
+            plan = ['--auto', '--cpu', str(h['cpu'])]
+            if not h['ssh']:
+                state, freq = ROOT / '.lab/freq.state', [sys.executable, str(ROOT / 'dev/lab/freq.py')]
+                sudo = ['sudo'] if shutil.which('sudo') else []
+                if sudo:
+                    log = subprocess.run([*sudo, *freq, 'fix', '--state', str(state)], capture_output=True, text=True)
+                    (out / 'freq.log').write_text(log.stdout + log.stderr)
+                else:
+                    (out / 'freq.log').write_text('no sudo here: the clock free\n')
+                try:
+                    with open(out / 'strbench.txt', 'w') as o, open(out / 'err.log', 'w') as e:
+                        lab.sh([str(binary), *plan], stdout=o, stderr=e)
+                finally:
+                    if sudo:
+                        subprocess.run([*sudo, *freq, 'restore', '--state', str(state)], stdout=open(out / 'freq.log', 'a'), stderr=subprocess.STDOUT)
+            else:
+                host, remote = h['ssh'], '/root/lab/' + args.tag
+                lab.sh(lab.ssh(host) + ['mkdir -p %s' % remote])
+                for local, rname in ((binary, remote + '/strbench'), (ROOT / 'dev/lab/freq.py', '/root/lab/freq.py')):
+                    with open(local, 'rb') as f:
+                        lab.sh(lab.ssh(host) + ['cat > %s' % rname], stdin=f)
+                back = 'python3 /root/lab/freq.py restore --state %s >> freq.log 2>&1' % lab.STATE
+                inner = ('trap "%s; exit 129" HUP INT TERM; ' % back + 'python3 /root/lab/freq.py fix --state %s > freq.log 2>&1; ' % lab.STATE +
+                         'nice -n -5 ./strbench %s > strbench.txt 2> err.log; rc=$?; %s; exit $rc' % (' '.join(plan), back))
+                print('%s: running' % name, flush=True)
+                rc = subprocess.run(lab.ssh(host) + ['cd %s && chmod +x strbench && sh -c %s' % (remote, shlex.quote(inner))]).returncode
+                for rname in ('strbench.txt', 'err.log', 'freq.log'):
+                    with open(out / rname, 'wb') as f:
+                        lab.sh(lab.ssh(host) + ['cat %s/%s' % (remote, rname)], stdout=f)
+                if rc:
+                    raise RuntimeError('strbench exited with %s, see %s' % (rc, out / 'err.log'))
+            cmd_import(argparse.Namespace(file=str(out / 'strbench.txt'), tag=args.tag, host=name))
+            print('%s: done -> %s' % (name, out), flush=True)
+        except Exception as e:  # noqa: BLE001
+            failed[name] = repr(e)
+            print('%s: FAILED %r' % (name, e), flush=True)
+
+    threads = [threading.Thread(target=one, args=(n,)) for n in args.hosts.split(',')]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    print('failed: %s' % (failed or 'none'))
+    return 1 if failed else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='what', required=True)
@@ -268,8 +335,12 @@ def main():
     i.add_argument('--host')
     rp = sub.add_parser('report')
     rp.add_argument('files', nargs='+')
+    rn = sub.add_parser('run')
+    rn.add_argument('--tag', required=True)
+    rn.add_argument('--hosts', default='local,lab1,lab2,lab3')
+    rn.add_argument('--binary', default=str(ROOT / '.build/strbench/strbench'))
     args = ap.parse_args()
-    return {'check': cmd_check, 'import': cmd_import, 'report': cmd_report}[args.what](args)
+    return {'check': cmd_check, 'import': cmd_import, 'report': cmd_report, 'run': cmd_run}[args.what](args)
 
 
 if __name__ == '__main__':

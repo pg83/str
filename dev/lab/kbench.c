@@ -2870,6 +2870,72 @@ static int cpu_times(unsigned long long *idle, unsigned long long *total, int ca
     return n;
 }
 
+/* The CPUs a sysfs list names ("0-3,12-15"), marked in in[]: how many; 0 where it cannot be read */
+static int sysfs_cpus(const char *path, unsigned char *in, int cap) {
+    FILE *f = fopen(path, "r");
+    char text[4096];
+    int n = 0;
+
+    if (!f) {
+        return 0;
+    }
+
+    if (fgets(text, sizeof text, f)) {
+        for (char *p = text; *p >= '0' && *p <= '9';) {
+            long lo = strtol(p, &p, 10), hi = *p == '-' ? strtol(p + 1, &p, 10) : lo;
+
+            for (long c = lo; c <= hi && c < cap; c++) {
+                n += !in[c];
+                in[c] = 1;
+            }
+
+            p += *p == ',';
+        }
+    }
+
+    fclose(f);
+    return n;
+}
+
+/* What else ran beside the measuring core while it measured: the busy share of its SMT
+   siblings' time and of the other CPUs of its L3, from neighbours_start to neighbours_busy
+   (a validation's jobs before it do not count); -1 where there are none or /proc/stat is shut. */
+static unsigned long long nb_idle[1024], nb_total[1024];
+static int nb_cpu = -1;
+
+static void neighbours_start(int cpu) {
+    nb_cpu = cpu_times(nb_idle, nb_total, 1024) > cpu ? cpu : -1;
+}
+
+static void neighbours_busy(double busy[2]) {
+    static unsigned long long idle[1024], total[1024];
+    unsigned char sib[1024] = {0}, l3[1024] = {0};
+    char path[128];
+    busy[0] = busy[1] = -1;
+
+    if (nb_cpu < 0 || !cpu_times(idle, total, 1024)) {
+        return;
+    }
+
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", nb_cpu);
+    sysfs_cpus(path, sib, 1024);
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", nb_cpu);
+    sysfs_cpus(path, l3, 1024);
+
+    for (int g = 0; g < 2; g++) {
+        unsigned long long i = 0, t = 0;
+
+        for (int c = 0; c < 1024; c++) {
+            if (c != nb_cpu && (g ? l3[c] && !sib[c] : sib[c]) && total[c] > nb_total[c]) {
+                i += idle[c] - nb_idle[c];
+                t += total[c] - nb_total[c];
+            }
+        }
+
+        busy[g] = t ? 100.0 * (1.0 - (double)i / (double)t) : -1;
+    }
+}
+
 /* The core type of a CPU on a hybrid (cpuid 0x1a: 0x40 the big cores, 0x20 the
    small), 0 elsewhere; the process runs there after. */
 static unsigned core_type(int cpu) {
@@ -3474,6 +3540,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     for (int c = 0; c < ncpu; c++) {
         const char *where = c ? "second" : "main";
         CHECK(!pin(cpus[c]));
+        neighbours_start(cpus[c]);
         msr_open(cpus[c]);
         double ghz = clock_ghz();
         fact(c ? "clock_ghz.second.start" : "clock_ghz.start", "%.3f", ghz);
@@ -3505,6 +3572,9 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         }
 
         fact(c ? "clock_ghz.second.end" : "clock_ghz.end", "%.3f", clock_ghz());
+        double busy[2];
+        neighbours_busy(busy);
+        fact(c ? "neighbours.second" : "neighbours", "%.1f,%.1f", busy[0], busy[1]); /* % busy: the SMT siblings, the rest of the L3 */
     }
 
     phase("end");
@@ -3532,7 +3602,7 @@ static void usage(void) {
     fprintf(stderr, "kbench [--cpu N] [--samples S] [--target-us T] [--prims list] [--kernels substrings] [--exclude substrings]\n"
                     "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
                     "       [--auto [--quick] [--tty]] [--facts] [--write-workload FILE]\n"
-                    "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
+                    "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--sweeps] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's, and the base revision's if linked]\n");
     exit(2);
@@ -3541,6 +3611,7 @@ static void usage(void) {
 int main(int argc, char **argv) {
     kl_glibc_init(); /* strbench: before any call of glibc's functions */
     int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && argc == 1, quick = 0, tty = 0, facts_only = 0;
+    int sweeps_only = 0; /* --sweeps: the plan's large copies and fills alone (SK/SW rows), --passes of them */
     const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
     const char *a2 = "0:0,1:1,0:1,1:0,3:3,7:7,8:8,15:15,16:16,17:17,31:31,32:32,33:33,48:48,63:63,0:32,32:0,1:63,63:1,0:63,pe:pe,pe:0";
     const char *a1 = "0,1,3,7,8,15,16,17,31,32,33,48,63,pe";
@@ -3595,6 +3666,8 @@ int main(int argc, char **argv) {
             list = 1;
         } else if (!strcmp(a, "--validate-only")) {
             validate_only = 1;
+        } else if (!strcmp(a, "--sweeps")) {
+            sweeps_only = 1;
         } else if (!strcmp(a, "--no-matrix")) {
             no_matrix = 1;
         } else if (OPT("--traces")) {
@@ -3727,6 +3800,7 @@ int main(int argc, char **argv) {
     }
 
     msr_open(cpu >= 0 ? cpu : 0);
+    neighbours_start(cpu);
     ghz_start = clock_ghz();
     fprintf(stderr, "clock: %.3f GHz%s\n", ghz_start, msr_fd >= 0 ? "; APERF/MPERF readable: traces report the clock of each pass" : "");
     parse_sizes(sizespec);
@@ -3743,6 +3817,13 @@ int main(int argc, char **argv) {
     memset(bufA, 1, bufcap);
     memset(bufB, 1, bufcap);
     out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu\n");
+
+    if (sweeps_only) { /* after the clock and the pin, as the plan's, with its tables */
+        want_libs = 1;
+        build_tables();
+        sweeps(passes, quick);
+        return 0;
+    }
 
     if (!no_matrix) {
         matrix(regimes);
@@ -3767,6 +3848,9 @@ int main(int argc, char **argv) {
 
     ghz_end = clock_ghz();
     fprintf(stderr, "clock: %.3f GHz at the end\n", ghz_end);
+    double busy[2];
+    neighbours_busy(busy);
+    fprintf(stderr, "neighbours: %.1f%% busy of the SMT siblings' time, %.1f%% of the rest of the L3's, while measuring\n", busy[0], busy[1]);
 
     if (metafile) {
         meta(metafile);
