@@ -12,8 +12,10 @@ files alone, musl.tar.gz for dev/musl.py):
   musl.tar.gz                    musl 1.2.5 (its string files are compiled);
   asmlib.zip                     Agner Fog's asmlib (its ELF64 archive is linked);
   freebsd.tar, llvm-libc.tar     the files of freebsd.lock and llvm-libc.lock,
-                                 fetched one by one at the pinned commits and
+                                 fetched file by file at the pinned commits and
                                  packed (sorted, no times) for the build.
+Every file is fetched at once, 16 at a time: the trees' 217 files one after
+another took two minutes of a fresh build.
 """
 import argparse
 import hashlib
@@ -22,6 +24,7 @@ import ssl
 import tarfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -81,18 +84,27 @@ def main():
     if unknown:
         raise SystemExit('deps.py: no such file: %s' % ', '.join(sorted(unknown)))
     args.out.mkdir(parents=True, exist_ok=True)
+    wanted = []  # (key, urls, sha256): the files, then every file of the trees
     for name, (sha, urls) in FILES.items():
         path = args.out / name
         if name in only and (not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha):
-            path.write_bytes(download(urls, sha))
+            wanted.append((name, urls, sha))
+    trees = {}
     for name, (lockfile, pattern) in TREES.items():
-        if name not in only:
-            continue
-        commit, entries = lock(lockfile)
+        if name in only:
+            commit, entries = lock(lockfile)
+            trees[name] = sorted(entries)
+            wanted += [((name, path), [pattern % (commit, path)], sha) for path, sha in entries]
+    with ThreadPoolExecutor(16) as pool:
+        got = dict(zip([w[0] for w in wanted], pool.map(lambda w: download(w[1], w[2]), wanted)))
+    for name in FILES:
+        if name in got:
+            (args.out / name).write_bytes(got[name])
+    for name, entries in trees.items():
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as tar:
-            for path, sha in sorted(entries):
-                data = download([pattern % (commit, path)], sha)
+            for path, sha in entries:
+                data = got[(name, path)]
                 info = tarfile.TarInfo(path)
                 info.size, info.mtime, info.mode = len(data), 0, 0o644
                 tar.addfile(info, io.BytesIO(data))
