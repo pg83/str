@@ -217,6 +217,9 @@ def main():
     ap.add_argument('--only', help='comma list of globs under kernels/ to compile instead of all')
     ap.add_argument('--base', type=Path, help="another revision's libstr.a (base.py), linked beside ours with its symbols prefixed base_")
     ap.add_argument('--base-rev-file', type=Path, help='a file with its revision, for the meta')
+    ap.add_argument('--base-first', action='store_true',
+                    help="link the base revision before ours: an A/B in both orders cancels where in the binary each lies (a library "
+                         "against itself read 1.105 on the Zen 5's strspn_long, 0.90 on its strlen)")
     ap.add_argument('--musl', type=Path, help="strbench: linked against this musl (dev/musl.py's root), glibc an island, no asmlib")
     ap.add_argument('--part', action='append', default=[], metavar='NAME=DIR',
                     help="a part dev/lab/parts.py built (build.py's lab_* nodes), taken as it is: freebsd, musl, llvm, island, kl, canary")
@@ -441,7 +444,7 @@ def main():
         run([*link, '-Wl,-z,norelro', lib / 'crt1.o', lib / 'crti.o', *objs, *[o for o, _ in kl], ours, *alt_libs, *inputs, island_obj, '-Wl,--start-group', lib / 'libc.a',
              gcc / 'libgcc.a', '-Wl,--end-group', lib / 'crtn.o', '-o', args.binary], work, 'link')
     else:
-        run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], ours, *base_lib, *inputs, '-Wl,--start-group',
+        run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], *([*base_lib, ours] if args.base_first else [ours, *base_lib]), *inputs, '-Wl,--start-group',
              glibc / 'libc.a', *sorted(glibc.glob('libm-*.a')), gcc / 'libgcc.a', gcc / 'libgcc_eh.a', '-Wl,--end-group', gcc / 'crtend.o', glibc / 'crtn.o', '-o',
              args.binary], work, 'link')  # libm.a is a script naming /usr/lib's: libm-2.NN.a itself (workload.c's logarithms)
     print(args.binary)
