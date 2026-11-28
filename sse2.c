@@ -230,7 +230,7 @@ static inline void *fill_loop(u8 *d, __m128i v, size_t n) {
 void *fill_large_sse2(u8 *d, int c, size_t n) {
     __m128i v = splat16(c);
 
-    if (n >= REP_THRESHOLD) {
+    if (n >= str_params.fill_rep) {
         return str_table.fill_huge(d, c, n);
     }
 

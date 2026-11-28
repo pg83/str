@@ -432,7 +432,7 @@ void *fill_large_evex512(u8 *d, int c, size_t n) {
         RETURN_OPAQUE(d);
     }
 
-    if (n >= REP_THRESHOLD) {
+    if (n >= str_params.fill_rep) {
         return str_table.fill_huge(d, c, n);
     }
 

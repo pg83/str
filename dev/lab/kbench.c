@@ -3096,8 +3096,8 @@ static void host_facts(int cpu, unsigned type, int allowed) {
     struct str_cpuid id;
     str_cpuid_read(&id);
     fact("ours.l3_kib", "%u", id.l3_kib); /* the L3 cpuid tells, which str_select's thresholds come of */
-    fact("ours.params", "copy_rep=%zu;copy_rep_skew=%zu;copy_nt=%zu;fill_nt=%zu", str_params.copy_rep, str_params.copy_rep_skew, str_params.copy_nt,
-         str_params.fill_nt); /* the host's, as str_dispatch set them */
+    fact("ours.params", "copy_rep=%zu;copy_rep_skew=%zu;copy_nt=%zu;fill_nt=%zu;fill_rep=%zu", str_params.copy_rep, str_params.copy_rep_skew,
+         str_params.copy_nt, str_params.fill_nt, str_params.fill_rep); /* the host's, as str_dispatch set them */
 
     for (int p = 0; p < P_N; p++) {
         char key[64];
@@ -3352,8 +3352,9 @@ static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t pool,
 /* ours with the copies' and fills' thresholds otherwise than this host's, for the sweeps: the host's
    configuration through the table, its copy_huge copy_huge_avx2 with rep movsb never or from 4 KiB
    and the stores around the caches never or from 1 MiB, copy_huge_evex512 with rep movsb never or
-   from 4 KiB, its fill_huge fill_huge_avx2 with the stores never or from 1 MiB, as far as the host
-   runs them: where rep movsb and those stores pay on a host, from one run of it */
+   from 4 KiB, its fill_huge fill_huge_avx2 with rep stosb from 4 KiB and the stores never or from 1
+   MiB, or fill_large's loop at every size, as far as the host runs them: where rep movsb, rep stosb
+   and those stores pay on a host, from one run of it */
 static Kernel sweep_variants[16];
 static int nsweep_variants;
 
@@ -3381,8 +3382,10 @@ static void sweep_variant(int p, const char *impl, size_t rep, size_t nt) {
         const char *nts = nt == SIZE_MAX ? "never" : "1m";
 
         if (p == P_MEMSET) {
+            k->pv.fill_rep = rep;
             k->pv.fill_nt = nt;
-            snprintf(k->name, sizeof k->name, "ours/%s.t+fill_huge=%s+nt=%s", base_config->name, impl, nts);
+            snprintf(k->name, sizeof k->name, "ours/%s.t+fill_huge=%s+rep=%s%s%s", base_config->name, impl, rep == SIZE_MAX ? "never" : "4k",
+                     rep == SIZE_MAX ? "" : "+nt=", rep == SIZE_MAX ? "" : nts);
         } else {
             k->pv.copy_rep = k->pv.copy_rep_skew = rep;
             k->pv.copy_nt = nt;
@@ -3440,8 +3443,10 @@ static void sweeps(int passes, int quick) {
         }
 
         sweep_variant(P_MEMCPY, "copy_huge_evex512", r ? 4096 : SIZE_MAX, SIZE_MAX);
-        sweep_variant(P_MEMSET, "fill_huge_avx2", 0, r ? 1u << 20 : SIZE_MAX);
+        sweep_variant(P_MEMSET, "fill_huge_avx2", 4096, r ? 1u << 20 : SIZE_MAX);
     }
+
+    sweep_variant(P_MEMSET, "fill_huge_avx2", SIZE_MAX, SIZE_MAX); /* fill_large's own loop, every size */
 
     for (size_t m = 0; m < sizeof modes / sizeof *modes; m++) {
         int nk = 0, p = modes[m].prim;

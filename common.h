@@ -87,6 +87,7 @@ struct str_params {
     size_t copy_nt;       /* copy_huge_avx2: non-temporal stores from this size where nothing overlaps
                              (SIZE_MAX: never; no host copy_huge_evex512 serves gains from them) */
     size_t fill_nt;       /* fill_huge_avx2: non-temporal stores from this size, rep stosb below */
+    size_t fill_rep;      /* fill_large_*: the fill_huge slot (rep stosb) from this size, their own loop below */
 };
 
 extern struct str_params str_params;

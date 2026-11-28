@@ -119,7 +119,7 @@ const unsigned str_nconfigs = sizeof str_configs / sizeof str_configs[0];
 /* clang-format on */
 
 /* What the kernels read before the constructor runs too: str_select's for a host it knows nothing of. */
-struct str_params str_params = {32768, 32768, SIZE_MAX, 8u << 20};
+struct str_params str_params = {32768, 32768, SIZE_MAX, 8u << 20, REP_THRESHOLD};
 
 static inline void cpuid(unsigned leaf, unsigned sub, unsigned r[4]) {
     __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
@@ -300,6 +300,7 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
     /* the stores around the caches from 8 MiB: of 1 to 32 MiB the best over pizdos's programs'
        fills on Broadwell (avx2.c) */
     params->fill_nt = 8u << 20;
+    params->fill_rep = REP_THRESHOLD;
 
     if (is_intel(c) && family == 6 && model == 0x4f) {
         /* Broadwell-EP (E5-2696 v4 with 55 MB of L3, E5-2690 v4 with 35): skewed at 32..128 KiB the
@@ -309,6 +310,10 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
            even at 16; the 35 MB one 13.2 against 9.4 at 16), as glibc's from L3/8 */
         params->copy_rep_skew = 262144;
         params->copy_nt = c->l3_kib ? (size_t)c->l3_kib << 8 : SIZE_MAX;
+        /* fills stay rep stosb's from 4 KiB: fill_large's loop up to 32 KiB was ahead in the sweeps
+           (warm 67.0..68.6 GB/s against 58.1..66.6 at 4..16 KiB, cold 11.2..7.2 against 10.1..5.3)
+           but the memset trace, its fills past 4 KiB into L3, ran 1.009 and 1.017 of it here (an A/B
+           in both link orders, 2026-11-28): the sweeps have no lines in L3 */
     } else if (is_intel(c) && family == 6 && model == 0x55 && (out->needs & STR_AVX512)) {
         /* Skylake-SP (Xeon Gold 6148; the evex configuration, its 64-byte loop): 4 and 8 KiB 105 and
            125 GB/s, rep movsb 72 and 97, rep ahead at 16 (112 against 88) and at 1 MiB (21 against

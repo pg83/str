@@ -337,12 +337,13 @@ static void suite(int full) {
         goto guards;
     }
 
-    /* the copy kernels' every path at these sizes: the host's thresholds, then rep movsb and the
-       stores around the caches from 4 and 12 KiB (source and destination at one offset in their
-       lines and not), then the loops alone */
+    /* the copy and fill kernels' every path at these sizes: the host's thresholds, then rep movsb
+       and the stores around the caches from 4 and 12 KiB (source and destination at one offset in
+       their lines and not) and rep stosb from 4 KiB, then rep movsb at one offset only and from 64
+       KiB the stores and rep stosb, then the loops alone */
     const struct str_params host = str_params;
-    const struct str_params settings[] = {host, {4096, 4096, 12288, host.fill_nt}, {4096, SIZE_MAX, 65536, host.fill_nt},
-                                          {SIZE_MAX, SIZE_MAX, SIZE_MAX, host.fill_nt}};
+    const struct str_params settings[] = {host, {4096, 4096, 12288, host.fill_nt, 4096}, {4096, SIZE_MAX, 65536, host.fill_nt, 65536},
+                                          {SIZE_MAX, SIZE_MAX, SIZE_MAX, host.fill_nt, SIZE_MAX}};
 
     for (size_t set = 0; set < sizeof settings / sizeof *settings; set++) {
         str_params = settings[set];
@@ -1107,7 +1108,7 @@ static void hosts(void) {
                      : 1;
 
         if (strcmp(chosen.name, machines[i].config) || !known || !wanted || params.copy_rep < 4096 || params.copy_rep_skew < 4096 || params.copy_nt < 4096 ||
-            params.fill_nt < 4096) {
+            params.fill_nt < 4096 || params.fill_rep < 4096) {
             fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d, copy_rep %zu, skewed %zu, copy_nt %zu, fill_nt %zu\n",
                     name, chosen.name, known, wanted, params.copy_rep, params.copy_rep_skew, params.copy_nt, params.fill_nt);
             exit(2);

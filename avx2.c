@@ -924,7 +924,7 @@ static inline void *fill_loop(u8 *d, __m256i v, size_t n) {
 void *fill_large_avx2(u8 *d, int c, size_t n) {
     __m256i v = _mm256_set1_epi8((char)c);
 
-    if (__builtin_expect(n >= REP_THRESHOLD, 0)) {
+    if (__builtin_expect(n >= str_params.fill_rep, 0)) {
         return str_table.fill_huge(d, c, n);
     }
 
