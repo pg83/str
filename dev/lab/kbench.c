@@ -205,11 +205,14 @@ typedef struct {
     uint64_t sum; /* a trace's checksum */
     double ghz[64]; /* the core's average clock in each trace pass, when the MSRs can be read */
     double own;     /* the median ns a call on its primitive's own trace (0: not run) */
+    int params;     /* the sweeps' variants of ours: pv the copies' and fills' thresholds while it runs */
+    struct str_params pv;
 } Kernel;
 
 static Kernel *K;
 static int NK, CAPK;
 static const struct str_config *base_config;
+static struct str_params host_params; /* str_dispatch's for this host: ours run with them but the sweeps' variants */
 
 static Kernel *add_kernel(void) {
     if (NK == CAPK) {
@@ -453,6 +456,7 @@ static void build_kernels(void) {
 static void install(const Kernel *k) {
     if (k->ours) {
         *(k->tgt ? k->tgt : &str_table) = k->table;
+        str_params = k->params ? k->pv : host_params;
     }
 }
 
@@ -3345,6 +3349,51 @@ static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t pool,
     return (double)(now() - t0) / (double)calls;
 }
 
+/* ours with the copies' and fills' thresholds otherwise than this host's, for the sweeps: the host's
+   configuration through the table, its copy_huge copy_huge_avx2 with rep movsb never or from 4 KiB
+   and the stores around the caches never or from 1 MiB, copy_huge_evex512 with rep movsb never or
+   from 4 KiB, its fill_huge fill_huge_avx2 with the stores never or from 1 MiB, as far as the host
+   runs them: where rep movsb and those stores pay on a host, from one run of it */
+static Kernel sweep_variants[16];
+static int nsweep_variants;
+
+static void sweep_variant(int p, const char *impl, size_t rep, size_t nt) {
+    int slot = p == P_MEMSET ? (int)(offsetof(struct str_table, fill_huge) / sizeof(void *)) : (int)(offsetof(struct str_table, copy_huge) / sizeof(void *));
+
+    for (unsigned i = 0; i < kl_nslots; i++) {
+        if (kl_slots[i].slot != slot || kl_slots[i].spec || strcmp(kl_slots[i].name, impl) || (kl_slots[i].needs & ~host)) {
+            continue;
+        }
+
+        CHECK(nsweep_variants < (int)(sizeof sweep_variants / sizeof *sweep_variants));
+        Kernel *k = &sweep_variants[nsweep_variants++];
+        k->table = base_config->table;
+        through_table(&k->table, base_config->name);
+        ((void **)&k->table)[slot] = kl_slots[i].fn;
+        k->origin = "ours";
+        k->prim = p;
+        k->ours = 1;
+        k->status = 1; /* its code validated as the slot's, its other paths by the test (tst/test.c's thresholds) */
+        k->fn = ((void **)&k->table)[p];
+        k->needs = table_needs(&k->table, p);
+        k->params = 1;
+        k->pv = host_params;
+        const char *nts = nt == SIZE_MAX ? "never" : "1m";
+
+        if (p == P_MEMSET) {
+            k->pv.fill_nt = nt;
+            snprintf(k->name, sizeof k->name, "ours/%s.t+fill_huge=%s+nt=%s", base_config->name, impl, nts);
+        } else {
+            k->pv.copy_rep = k->pv.copy_rep_skew = rep;
+            k->pv.copy_nt = nt;
+            snprintf(k->name, sizeof k->name, "ours/%s.t+copy_huge=%s+rep=%s%s%s", base_config->name, impl, rep == SIZE_MAX ? "never" : "4k",
+                     strcmp(impl, "copy_huge_avx2") ? "" : "+nt=", strcmp(impl, "copy_huge_avx2") ? "" : nts);
+        }
+
+        return;
+    }
+}
+
 static void sweeps(int passes, int quick) {
     static const size_t sizes_[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20,
                                     64u << 20};
@@ -3383,7 +3432,16 @@ static void sweeps(int passes, int quick) {
        library's, the lab's rep and non-temporal ones */
     static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
                                  "kl/kl_memset_sse2_rep"};
-    Kernel **ks = malloc(NK * sizeof *ks);
+    Kernel **ks = malloc((NK + 16) * sizeof *ks);
+
+    for (int r = 0; r < 2; r++) {
+        for (int q = 0; q < 2; q++) {
+            sweep_variant(P_MEMCPY, "copy_huge_avx2", r ? 4096 : SIZE_MAX, q ? 1u << 20 : SIZE_MAX);
+        }
+
+        sweep_variant(P_MEMCPY, "copy_huge_evex512", r ? 4096 : SIZE_MAX, SIZE_MAX);
+        sweep_variant(P_MEMSET, "fill_huge_avx2", 0, r ? 1u << 20 : SIZE_MAX);
+    }
 
     for (size_t m = 0; m < sizeof modes / sizeof *modes; m++) {
         int nk = 0, p = modes[m].prim;
@@ -3397,6 +3455,12 @@ static void sweeps(int passes, int quick) {
 
             if (K[i].prim == p && K[i].status == 1 && keepit) {
                 ks[nk++] = &K[i];
+            }
+        }
+
+        for (int i = 0; i < nsweep_variants; i++) {
+            if (sweep_variants[i].prim == p) {
+                ks[nk++] = &sweep_variants[i];
             }
         }
 
@@ -3453,6 +3517,7 @@ static void sweeps(int passes, int quick) {
         }
     }
 
+    str_params = host_params;
     free(ks);
     free(s);
     free(d);
@@ -3629,6 +3694,7 @@ static void usage(void) {
 
 int main(int argc, char **argv) {
     kl_glibc_init(); /* strbench: before any call of glibc's functions */
+    host_params = str_params;
     int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && plan_args(argc, argv), quick = 0, tty = 0, facts_only = 0;
     int sweeps_only = 0; /* --sweeps: the plan's large copies and fills alone (SK/SW rows), --passes of them */
     const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
