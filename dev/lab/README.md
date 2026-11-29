@@ -23,6 +23,8 @@ dev/lab/run.py --tag ab-1 --binary .build/lab/kbench-base -- --prims none --no-m
 dev/lab/split.py .build/lab/workload.bin .lab/split.bin --traces memset --edges 0,128,256,512,4096
 dev/lab/run.py --tag s-1 --trace .lab/split.bin -- --prims memset --no-matrix   # a trace per size bucket
 ix run lib/c bld/compiler -- ./build lab_canary     # kernels broken on purpose: every one must be rejected
+dev/lab/fleet.py add ~/res.txt                      # an output of strbench that came back: kept in dev/lab/fleet/ as it is
+dev/lab/fleet.py solve --out .lab/fleet             # every machine's choices from the kept outputs, by one rule
 ```
 
 The libraries but ours and asmlib (FreeBSD, musl, LLVM libc, strbench's glibc
@@ -169,6 +171,20 @@ measures it at the start and the end with a chain of dependent adds.
 `out.csv.gz` has `prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu`;
 `meta.json` the host, its features, glibc's and our dispatch, every kernel and
 its validation; `run.json` the commit, the binary's hash and the options.
+
+## The fleet
+
+The hosts we only hear back from run strbench once; its outputs are the data the
+choices of dispatch.c stand on, kept whole in `fleet/` (xz, named by the machine
+and the output's CRC-32; `builds.json` says which commit a build id is and which
+functions changed since). `fleet.py solve` reads them all and decides by one
+rule, stated at its top: each slot's candidates against the table that ran, on
+the traces and at every size, past the run's own noise (measured on code that
+is the same); the copies' and fills' thresholds from the sweeps' curves; the
+entries' places; per class of machines, what its runs agree on; and where what
+ran is behind another implementation measured on the same machine. Nothing of
+dispatch.c is its input: what it takes is a proposal, confirmed on the mixed
+trace before it goes there.
 
 ## Real programs: pizdos
 

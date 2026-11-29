@@ -1,0 +1,7 @@
+{
+ "libstr:720c39752fff kbench.c:ffc9f1024483 kl.h:2aa40d7a0911 workload.c:b3fd2b95bf6e lab.py:a9fff03c8757 parts.py:99eafd4b2d85": {
+  "commit": "c791c49",
+  "note": "the binary published 2026-11-28: the lab's sources are 21b7d63..c791c49's, the library's did not change between them",
+  "changed": ["strlen_tail_sse2", "strnlen_large_sse2", "memchr_large_sse2", "memchr_evex", "fill_large_sse2", "fill_large_avx2", "fill_large_evex512"]
+ }
+}

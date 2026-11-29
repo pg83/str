@@ -18,6 +18,9 @@ kernels, then per cell their minimum ns a call in that order), SK and SW (the
 large copies and fills: the kernels, then per size their minimum ns a call),
 E (the end: the lines and bytes before it and their CRC-32).
 
+The outputs that come back are kept as they are in dev/lab/fleet/ (dev/lab/fleet.py add; .txt.xz,
+which Run reads too), and fleet.py decides from them.
+
 import writes what run.py would have (out.csv.gz with the matrix's and the
 sweeps' cells as rows of their own, meta.json with the facts and the cpuid
 leaves beside kbench's), so report.py, tune.py and libs.py read it as a run
@@ -30,6 +33,7 @@ import csv
 import gzip
 import io
 import json
+import lzma
 import re
 import sys
 import zlib
@@ -47,6 +51,8 @@ class Run:
     def __init__(self, path):
         self.path = Path(path)
         data = self.path.read_bytes()
+        if self.path.suffix == '.xz':  # as dev/lab/fleet/ keeps them
+            data = lzma.decompress(data)
         self.text = data.decode('utf-8', 'replace')
         self.facts, self.cpuid, self.kernels, self.phases = {}, [], [], []
         self.rows = {'main': [], 'second': []}  # the CSV rows, by CPU
