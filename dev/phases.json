@@ -2,11 +2,13 @@
 "avx2.copy_large_avx2": 16,
 "avx2.fill_huge_rep": 16,
 "avx2.fill_large_avx2": 16,
+"avx2.memcmp_avx2": 48,
 "avx2.memcpy_avx2": 16,
 "avx2.memmove_avx2": 16,
-"avx2.memset_avx2": 16,
-"avx2.strcat_avx2": 16,
-"avx2.strcat_long": 16,
+"avx2.memset_avx2": 48,
+"avx2.strcpy_avx2": 16,
+"avx2.strcspn_avx2": 32,
+"avx2.strspn_avx2": 32,
 "evex.copy_large_avx2": 16,
 "evex.fill_huge_rep": 16,
 "evex.fill_large_avx2": 16,
@@ -21,8 +23,10 @@
 "evex.strspn_avx2": 32,
 "evex.strspn_pcmpistri": 32,
 "evex.truffle_scan": 16,
+"evex512.memchr_evex512": 16,
 "evex512.strcpy_evex": 48,
 "evex512.strcpy_long_evex512": 48,
 "evex512.strlen_evex512": 48,
-"evex512.strlen_tail_evex512": 48
+"evex512.strlen_tail_evex512": 48,
+"evex512.strnlen_evex512": 16
 }
