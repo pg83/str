@@ -15,7 +15,9 @@ A run measures candidates in cells. A cell is a function at a size, an alignment
 scenario of the matrix (one size again and again, the lines in the caches); a size and a mode
 of the sweeps (large copies and fills: warm, cold, the two objects at different offsets); or a
 trace (the workload's sizes mixed). A candidate is the table that ran with one slot another
-implementation (ours/CONFIG.t+SLOT=FN against ours/CONFIG.t), or the thresholds otherwise.
+implementation (ours/CONFIG.t+SLOT=FN against ours/CONFIG.t, or against ours/CONFIG where kbench
+names no table apart: a JCC configuration's copies are the table's kernels), or the thresholds
+otherwise.
 
 The run's own noise is measured on code that is the same: on a function's trace the tables
 with another function glibc's (hybg/OTHER) run what ours/CONFIG runs, and in the matrix and
@@ -43,15 +45,20 @@ at its worst; then on the average. (The least worst over warm and cold alike was
 first: on a Zen 3 warm at 1..16 MiB the loop copies 1.8x rep movsb's GB/s and cold rep 1.8x the
 loop's, that rule took rep, and the machine's memcpy trace runs 1.43x longer with it.)
 
-A class is the machines of one microarchitecture:
-  its configuration is the one whose mixed trace is the least behind each run's best at the
-  worst run (what most ran, within 2% of it); the slots are judged in the runs that ran it, the
-  others' candidates were measured in another table;
-  a slot's candidate is taken where a clean run (noise under 3%) takes it and no run loses with
-  it past its noise, of two for one slot the better on the traces; it is work on the code where
-  a clean run and half the runs say so; the rest is open, listed with its runs;
-  the thresholds are the one setting best by the same order over all its runs together, the
-  stores around the caches from a size or from a share of the last cache.
+A class is the machines of one microarchitecture. Only a run that tells a difference from its
+own noise decides for it: a gain is solid on a clean run (noise under 3%) or where it is twice
+the noise.
+  Its configuration is what most of its runs ran, unless another's functions' traces, weighted
+  by the mix, gain solidly on a run and lose past the noise on none; the slots are judged in the
+  runs that ran that configuration, the others' candidates were measured in another table.
+  A slot's candidate is taken where a run takes it solidly, the clean runs together gain, and no
+  run loses with it past its noise; of two for one slot the better on the traces. It is work on
+  the code where a clean run and half the runs say so. The rest is open, listed with its runs.
+  The thresholds are the one setting best by the same order over its runs together, those whose
+  same code spreads less than X (the others cannot tell the bound), the stores around the caches
+  from a size or from a share of the last cache. Where it costs a run more than X of its own
+  best setting the class is too wide for one, and says so. Beside it each run's best method by
+  size, whatever the kernels can express: what no kernel does is work on the code too.
 An entry's place in its line (dev/phases.json) is its configuration's copy's, shared by every
 class that runs it: taken where a clean run gains more than its noise and none loses more than
 its own.
@@ -158,7 +165,11 @@ class Unit:
             for prim, mode, n, k, v in run.sweeps:
                 if v > 0:
                     self.sweeps[(prim, mode, n)][k] = v
-        self.base = 'ours/%s.t' % self.config
+        # the table that ran, called through the table as its candidates are; kbench names it apart from the configuration's
+        # own copies only where the two differ (a JCC configuration's copies are the padded twins the table holds too)
+        self.base, self.pre = 'ours/%s.t' % self.config, 'ours/%s.t+' % self.config  # the candidates: PRE + SLOT=FN
+        if not any(k == self.base for (_, _, k) in self.traces):
+            self.base = 'ours/' + self.config
         build = BUILDS.get(self.build, {})
         self.commit, self.stale = build.get('commit', '?'), set(build.get('changed', []))
         self.noise = self.trace_noise()
@@ -182,7 +193,7 @@ class Unit:
             if not b:
                 continue
             for k, v in ks.items():
-                slot = k[len(self.base) + 1:].split('=')[0] if k.startswith(self.base + '+') and k.count('+') == 1 else ''
+                slot = k[len(self.pre):].split('=')[0] if k.startswith(self.pre) and k.count('+') == 1 else ''
                 if slot in ('copy_large', 'fill_large') and n >= 8192 or slot in ('copy_huge', 'fill_huge') and n < 4096:
                     far.append(abs(v / b - 1))
         far.sort()
@@ -226,7 +237,7 @@ def judge(u, cand, base):
                 tr[trace] = (v[0] / b[0], v[1] / b[1])
             else:
                 groups['trace %s' % trace].append(max(v[0] / b[0], v[1] / b[1]))
-    slot = cand[len(base) + 1:].split('=')[0] if cand.startswith(base + '+') else ''
+    slot = cand.split('+', 1)[1].split('=')[0] if '+' in cand else ''
     for (prim, scen, n, align), ks in u.thr.items():
         if cand in ks and base in ks and not (slot in ('copy_large', 'fill_large') and n >= 4096):  # past it the same code: the noise's measure
             groups['%s %s' % (prim, size_name(n))].append(ks[cand] / ks[base])
@@ -236,8 +247,8 @@ def judge(u, cand, base):
     total = sum(MIX[p] for p in tr)
     by_min = sum(MIX[p] * r[0] for p, r in tr.items()) / total if tr else 1.0
     by_med = sum(MIX[p] * r[1] for p, r in tr.items()) / total if tr else 1.0
-    known = [u.noise[p] for p in tr if p in u.noise]
-    noise = max(known) if known else float('nan')
+    known = [p for p in tr if p in u.noise]
+    noise = sum(MIX[p] * u.noise[p] for p in known) / sum(MIX[p] for p in known) if known else float('nan')  # weighted as the traces are
     need = max(TIE, noise) if known else math.inf  # no measure of the noise: no trace decides
     worst, best = (cells[-1], cells[0]) if cells else ((1.0, '-'), (1.0, '-'))
     cnoise = 0 if math.isnan(u.cell_noise) else u.cell_noise
@@ -263,12 +274,12 @@ def slots(u):
     names = {k for (_, _, k) in u.traces} | {k for ks in u.thr.values() for k in ks}
     pad = '_jcc' if u.config == 'evex' else ''
     for k in sorted(names):
-        if not k.startswith(u.base + '+') or k.count('+') != 1:
+        if not k.startswith(u.pre) or k.count('+') != 1:
             continue
-        slot, fn = k[len(u.base) + 1:].split('=', 1)
+        slot, fn = k[len(u.pre):].split('=', 1)
         if slot in THRESHOLD_SLOTS or family_of(fn) == family_of(u.table.get(slot, '')):
             continue  # the same code with the other padding is the noise's measure, not a choice
-        if fn != family_of(fn) + pad and u.base + '+%s=%s' % (slot, family_of(fn) + pad) in names:
+        if fn != family_of(fn) + pad and u.pre + '%s=%s' % (slot, family_of(fn) + pad) in names:
             continue  # its twin with this configuration's padding is measured too
         j = judge(u, k, u.base)
         if j:
@@ -292,12 +303,16 @@ def whole(u):
 # ------------------------------------------------------------- the thresholds
 
 NT_FROM = 1 << 20  # the stores around the caches are measured from here on
-COPY = {'loop': ['copy_huge=copy_huge_avx2+rep=never+nt=never'], 'rep': ['copy_huge=copy_huge_avx2+rep=4k+nt=never'],
-        'nt': ['copy_huge=copy_huge_avx2+rep=never+nt=1m'], 'loop64': ['copy_huge=copy_huge_evex512+rep=never'], 'loop16': ['copy_huge=copy_huge_sse2']}
-FILL = {'loop16': ['fill_huge=fill_huge_sse2'], 'rep': ['fill_huge=fill_huge_avx2+nt=never', 'fill_huge=fill_huge_rep'], 'nt': ['fill_huge=fill_huge_avx2+nt=1m']}
+# a method's variants by name, the first measured taken (%s: the kernel as it is or its _jcc twin, a JCC configuration's).
+# The fills' loop is fill_large's own (the build of c791c49 had no way to it past 4 KiB: there fill_huge_sse2's, 16 bytes a step)
+COPY = {'loop': ['copy_huge=copy_huge_avx2%s+rep=never+nt=never'], 'rep': ['copy_huge=copy_huge_avx2%s+rep=4k+nt=never'],
+        'nt': ['copy_huge=copy_huge_avx2%s+rep=never+nt=1m'], 'loop64': ['copy_huge=copy_huge_evex512%s+rep=never'], 'loop16': ['copy_huge=copy_huge_sse2']}
+FILL = {'loop': ['fill_huge=fill_huge_avx2%s+rep=never', 'fill_huge=fill_huge_sse2'],
+        'rep': ['fill_huge=fill_huge_avx2%s+rep=4k+nt=never', 'fill_huge=fill_huge_avx2%s+nt=never', 'fill_huge=fill_huge_rep%s'],
+        'nt': ['fill_huge=fill_huge_avx2%s+rep=4k+nt=1m', 'fill_huge=fill_huge_avx2%s+nt=1m']}
 # a kernel: its loop, whether it has rep, whether it has the stores around the caches
 KERNELS = {'memcpy': {'copy_huge_avx2': ('loop', 1, 1), 'copy_huge_evex512': ('loop64', 1, 0), 'copy_huge_sse2': ('loop16', 0, 0)},
-           'memset': {'fill_huge_avx2': ('loop16', 1, 1), 'fill_huge_sse2': ('loop16', 0, 0)}}
+           'memset': {'fill_huge_avx2': ('loop', 1, 1)}}
 
 
 class Sweep:
@@ -307,15 +322,16 @@ class Sweep:
         self.u, self.prim = u, prim
         self.sizes = sorted({n for (p, m, n) in u.sweeps if p == prim})
         self.modes = [m for m in MODES if any((prim, m, n) in u.sweeps for n in self.sizes)]
-        self.cells = [(m, n) for m in self.modes for n in self.sizes]
-        self.methods = {}
+        self.cells = [(m, n) for m in self.modes for n in self.sizes if (prim, m, n) in u.sweeps]  # l3 stops at a quarter of the cache
+        self.methods, self.names = {}, {}
         for method, names in (COPY if prim == 'memcpy' else FILL).items():
-            for name in names:
-                c = self.curve(u.base + '+' + name)
+            for name in (n % pad if '%s' in n else n for n in names for pad in ('', '_jcc')):
+                c = self.curve(u.pre + name)
                 if c and method not in self.methods:
-                    self.methods[method] = c
-        if 'loop16' not in self.methods and u.table.get(THRESHOLD_SLOTS[prim == 'memset'], '').endswith('_sse2'):
-            self.methods['loop16'] = self.curve(u.base)  # what ran is that loop
+                    self.methods[method], self.names[method] = c, name
+        own = 'loop16' if prim == 'memcpy' else 'loop'
+        if own not in self.methods and u.table.get(THRESHOLD_SLOTS[prim == 'memset'], '').endswith('_sse2'):
+            self.methods[own], self.names[own] = self.curve(u.base), 'what ran'  # that loop
         self.methods = {k: v for k, v in self.methods.items() if v}
         self.best = {c: min(v[c] for k, v in self.methods.items() if k != 'nt' or c[1] >= NT_FROM) for c in self.cells} if self.methods else {}
         self.ok = 'rep' in self.methods and len(self.methods) > 1
@@ -338,6 +354,19 @@ class Sweep:
             method = 'nt' if has_nt and 'nt' in self.methods and n >= max(nt, NT_FROM) else 'rep' if has_rep and n >= a else loop
             out.append((self.methods[method][(m, n)] / self.best[(m, n)], m, n))
         return out
+
+    def envelope(self, mode):
+        """'loop64 4K..512K, nt 1M..' for a mode: the best method measured at each size, in runs of sizes"""
+        runs = []
+        for n in self.sizes:
+            if (mode, n) not in self.best:
+                continue
+            m = min((v[(mode, n)], k) for k, v in self.methods.items() if k != 'nt' or n >= NT_FROM)[1]
+            if runs and runs[-1][0] == m:
+                runs[-1][2] = n
+            else:
+                runs.append([m, n, n])
+        return ', '.join('%s %s%s' % (m, size_name(a), '' if a == b else '..' + size_name(b)) for m, a, b in runs)
 
     def ran(self):
         r = [(self.u.sweeps[(self.prim, m, n)][self.u.base] / self.best[(m, n)], m, n) for m, n in self.cells if self.u.base in self.u.sweeps[(self.prim, m, n)]]
@@ -392,7 +421,7 @@ def setting(sweeps):
             per = {s.u.name: summary(s.regrets(kernel, a, nt, False) + s.regrets(kernel, a_skew, nt, True)) for s in sweeps}
             key = rank(list(per.values())) + (nt != math.inf, kernel != list(KERNELS[prim])[0])
             if found is None or key < found[0]:
-                found = (key, {'kernel': kernel, 'rep': a, 'rep_skew': a_skew if 'warm_skew' in sweeps[0].modes else None, 'nt': nt, 'runs': per})
+                found = (key, {'kernel': kernel, 'rep': a, 'rep_skew': a_skew if any('warm_skew' in s.modes for s in sweeps) else None, 'nt': nt, 'runs': per})
     return found[1] if found else None
 
 
@@ -506,11 +535,14 @@ def class_slots(us, solved):
             choices[(u.config, slot, fn)][u.name] = j
     taken, work, open_ = {}, [], []
     for key, by in sorted(choices.items()):
-        clean = {n for n, j in by.items() if j['noise'] <= CLEAN or j['noise'] != j['noise']}
+        clean = {n for n, j in by.items() if j['noise'] != j['noise'] or j['noise'] <= CLEAN or
+                 j['gains'] and solid(1 - max(j['trace_min'], j['trace_med']), j['noise'])}
         takers = {n for n, j in by.items() if j['verdict'] == 'take'}
         against = {n for n, j in by.items() if j['loses'] or j['broken']}
         workers = {n for n, j in by.items() if j['verdict'] == 'work'}
-        if takers & clean and not against:
+        quiet = [j for j in by.values() if j['noise'] <= CLEAN]  # the runs that could tell: together they gain too
+        together = not quiet or any(j['best'][0] <= 1 - X for j in quiet) or statistics.mean(max(j['trace_min'], j['trace_med']) for j in quiet) <= 1 - TIE
+        if takers & clean and not against and together:
             taken.setdefault(key[:2], []).append(key + (by,))
         elif workers & clean and len(workers) * 2 >= len(by):
             work.append(key + (by,))
@@ -525,21 +557,29 @@ def class_slots(us, solved):
     return best, work, open_
 
 
+def solid(gain, noise):
+    """Is a gain past a run's noise to be believed: on a clean run, or twice past the noise"""
+    return noise == noise and gain >= max(TIE, noise) and (noise <= CLEAN or gain >= 2 * noise)
+
+
 def class_base(us):
-    """The configuration for a class: the one whose mixed trace is the least behind each run's best, at the worst run;
-    within TIE of it, what most runs ran."""
-    times = []
-    for u in us:
-        t = {k[5:]: v[0] for (trace, k), v in u.lib.items() if trace == 'mixed' and k.startswith('ours/') and '.' not in k and '-' not in k}
-        if t:
-            times.append({c: v / min(t.values()) for c, v in t.items()})
+    """The configuration for a class, and {configuration: {run: its verdict against what the run ran}} on the functions'
+    traces weighted by the mix: what most runs ran, unless another gains solidly on a run of the class, every run has
+    it and none loses with it past its noise (of two such the one with more such runs, then the better mean). The
+    slots are judged after, in that configuration's table."""
     ran = collections.Counter(u.config for u in us).most_common(1)[0][0]
-    shared = set.intersection(*(set(t) for t in times)) if times else set()
-    if not shared:
-        return ran, {}
-    score = {c: max(t[c] for t in times) for c in shared}
-    best = min(score, key=score.get)
-    return (ran if ran in score and score[ran] <= score[best] + TIE else best), score
+    by = collections.defaultdict(dict)
+    for u in us:
+        for c in {k[5:] for (_, _, k) in u.traces if k.startswith('ours/') and '.' not in k and '+' not in k}:
+            j = judge(u, 'ours/' + c, 'ours/' + u.config) if c != u.config else None
+            by[c][u.name] = (j['trace_min'], j['trace_med'], j['noise']) if j else (1.0, 1.0, 0.0)
+    good = {}
+    for c, rs in by.items():
+        gainers = [n for n, (a, b, noise) in rs.items() if solid(1 - max(a, b), noise)]
+        losers = [n for n, (a, b, noise) in rs.items() if min(a, b) >= 1 + max(TIE, noise)]
+        if c != ran and len(rs) == len(us) and gainers and not losers:
+            good[c] = (len(gainers), -gm([max(a, b) for a, b, _ in rs.values()]))
+    return (max(good, key=good.get) if good else ran), by
 
 
 def cmd_solve(args):
@@ -565,14 +605,16 @@ def cmd_solve(args):
         for u in us:
             t = statistics.median(u.noise.values()) if u.noise else float('nan')
             say_b('   %-32s %s; ran %s; noise: traces %s, cells %s' % (u.name, u.describe(), u.config, pct(t), pct(u.cell_noise)))
-        say_b('   -- the configurations whole on the mixed trace, to what ran (by minima/by medians; its noise: the two passes)')
+        say_b('   -- the configurations whole on the mixed trace, to what ran (by minima/by medians; the noise: its two passes)')
         for u in us:
             w, n = solved[u.name]['whole']
             say_b('      %-32s %s  (noise %s)' % (u.name, '  '.join('%s %.3f/%.3f' % (k, v[0], v[1]) for k, v in sorted(w.items())), pct(n)))
-        base, scores = class_base(us)
+        base, by = class_base(us)
         row['base'] = base
-        say_b('   -- the class\'s configuration by the mixed trace: %s (the worst run\'s time over its best configuration\'s: %s)' % (
-            base, ', '.join('%s %.3f' % kv for kv in sorted(scores.items(), key=lambda kv: kv[1]))))
+        say_b("   -- the class's configuration: %s; the functions' traces weighted by the mix, to what each run ran (by minima/by medians, noise)" % base)
+        for u in us:
+            say_b('      %-32s %s' % (u.name, '  '.join('%s %.3f/%.3f (%s)' % ((c,) + by[c][u.name][:2] + (pct(by[c][u.name][2]),))
+                                                    for c in sorted(by) if u.name in by[c] and c != u.config)))
         elsewhere = [u.name for u in us if u.config != base]
         if elsewhere:
             say_b('      measured in another table, their slots not judged: %s' % ', '.join(elsewhere))
@@ -593,23 +635,39 @@ def cmd_solve(args):
             sweeps = [solved[u.name][what] for u in us if solved[u.name][what] and solved[u.name][what].ok]
             if not sweeps:
                 continue
-            both = setting(sweeps)
+            able = [s for s in sweeps if not s.u.cell_noise > X]  # a run whose same code spreads past the bound cannot tell it
+            both = setting(able or sweeps)
             row[what] = None
             if not both:
                 continue
+            for s in sweeps:  # the others under the same setting
+                if s.u.name not in both['runs'] and both['kernel'] in s.kernels():
+                    both['runs'][s.u.name] = summary(s.regrets(both['kernel'], both['rep'], both['nt'], False) +
+                                                     s.regrets(both['kernel'], both['rep_skew'] or both['rep'], both['nt'], True))
             row[what] = {k: (list(v) if isinstance(v, tuple) else 'never' if v == math.inf else v) for k, v in both.items() if k != 'runs'}
-            say_b('   -- the %s by the sweeps (%s): %s' % (what, ', '.join(sweeps[0].modes), fmt_setting(both)))
-            if what == 'fills':
-                say_b("      (below rep the loop is fill_huge_sse2's, 16 bytes a step: fill_large's own past 4 KiB is not in these outputs)")
+            say_b('   -- the %s by the sweeps (%s): %s%s' % (what, ', '.join(m for m in MODES if any(m in s.modes for s in sweeps)), fmt_setting(both),
+                                                         '' if able else '; no run of the class tells the bound from its noise: provisional'))
+            if able and len(able) < len(sweeps):
+                say_b('      decided by %s; too noisy to: %s' % (', '.join(s.u.name for s in able), ', '.join(s.u.name for s in sweeps if s not in able)))
+            proxy = [s.u.name for s in sweeps if 'fill_huge_sse2' in s.names.get('loop', '') or s.names.get('loop') == 'what ran']
+            if what == 'fills' and proxy:
+                say_b("      (the loop is fill_huge_sse2's, 16 bytes a step, not fill_large's own, which these outputs have not: %s)" % ', '.join(proxy))
+            wide = []
             for s in sweeps:
-                own, ran, here = setting([s]), s.ran(), both['runs'][s.u.name]
-                say_b('      %-30s with it: %s' % (s.u.name, fmt_regret(here)))
+                own, ran, here = setting([s]), s.ran(), both['runs'].get(s.u.name)
+                say_b('      %-30s with it: %s' % (s.u.name, fmt_regret(here) if here else 'its kernel not measured here'))
                 if len(sweeps) > 1:
                     say_b('      %-30s its own: %s: %s' % ('', fmt_setting(own), fmt_regret(own['runs'][s.u.name])))
+                    if s in able and here and here['worst'] > own['runs'][s.u.name]['worst'] + X:
+                        wide.append(s.u.name)
+                say_b('      %-30s the best method of each size: %s' % ('', '; '.join('%s: %s' % (m, s.envelope(m)) for m in s.modes)))
                 if ran:
                     mine = ';'.join('%s=%s' % (k, 'never' if int(v) >= 1 << 62 else size_name(int(v))) for k, v in sorted(s.u.params.items())
                                     if k.startswith(('copy_', 'fill_')[what == 'fills']))
                     say_b('      %-30s what ran (%s): %s' % ('', mine, fmt_regret(ran)))
+            if wide:
+                say_b('      THE CLASS IS TOO WIDE for one setting: %s lose more than %d%% to their own' % (', '.join(wide), 100 * X))
+                row[what]['too_wide'] = wide
         table = collections.defaultdict(list)
         for u in us:
             for (prim, b, a), (r, who) in solved[u.name]['gaps'].items():
@@ -699,14 +757,14 @@ def cmd_show(args):
         return 1
     print('%s: %s; ran %s' % (u.name, u.describe(), u.config))
     cands = sorted({k for (p, s, n, a), ks in u.thr.items() if p == args.prim for k in ks
-                    if k == u.base or k.startswith(u.base + '+') and (not args.slot or k.startswith(u.base + '+' + args.slot + '='))})
+                    if k == u.base or k.startswith(u.pre) and (not args.slot or k.startswith(u.pre + args.slot + '='))})
     for (prim, trace, k), v in sorted(u.traces.items()):
         if prim == args.prim and k in cands:
             b = u.traces.get((prim, trace, u.base), v)
             print('   trace %-13s %-52s %8.2f %8.2f ns   %.3f %.3f' % (trace, k[5:], v[0], v[1], v[0] / b[0], v[1] / b[1]))
     for (prim, scen, n, align), ks in sorted(u.thr.items(), key=lambda kv: (kv[0][1], kv[0][3], kv[0][2])):
         if prim == args.prim and any(k in ks for k in cands if k != u.base) and u.base in ks:
-            row = '  '.join('%s %.2f' % (k[len(u.base) + 1:], ks[k] / ks[u.base]) for k in cands if k in ks and k != u.base)
+            row = '  '.join('%s %.2f' % (k[len(u.pre):], ks[k] / ks[u.base]) for k in cands if k in ks and k != u.base)
             print('   %-12s %-6s %8s  %s' % (scen, align, size_name(n), row))
     return 0
 
