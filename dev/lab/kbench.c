@@ -1910,7 +1910,10 @@ static void derived_of(const char *origin, void *out[D_N]) {
     }
 }
 
-static void *lib_fn(const char *prefix, int p) {
+/* A library's public function by its prefixed name, if it runs here; *absent
+   set when the library has the function and it does not (the host lacks its
+   instructions, or it failed validation) */
+static void *lib_fn(const char *prefix, int p, int *absent) {
     char want[2][96];
     snprintf(want[0], sizeof want[0], "%s%s", prefix, PN[p]);
     snprintf(want[1], sizeof want[1], "%s__%s", prefix, PN[p]); /* FreeBSD's __strcspn, __memchr */
@@ -1919,7 +1922,12 @@ static void *lib_fn(const char *prefix, int p) {
         if (kl_defs[i].prim == p && (!strcmp(kl_defs[i].name, want[0]) || !strcmp(kl_defs[i].name, want[1]))) {
             for (int j = 0; j < NK; j++) {
                 if (K[j].prim == p && K[j].fn == kl_defs[i].fn) {
-                    return K[j].status == 1 ? kl_defs[i].fn : 0;
+                    if (K[j].status == 1) {
+                        return kl_defs[i].fn;
+                    }
+
+                    *absent = 1;
+                    return 0;
                 }
             }
         }
@@ -1943,12 +1951,19 @@ static void library(const char *name, const char *prefix, int noop) {
         return;
     }
 
+    int absent = 0;
+
     for (int p = 0; p < P_N; p++) {
-        ((void **)&x->t)[p] = lib_fn(prefix, p);
+        ((void **)&x->t)[p] = lib_fn(prefix, p, &absent);
     }
 
+    /* its derived functions call its public ones directly, not through the
+       slots: FreeBSD's strpbrk, strsep and strtok its strcspn and strspn, the
+       SSE4.2 variants (a Core 2 took SIGILL in strpbrk's trace), LLVM's v2 its
+       own; with one of those not running here, none of them */
+
     for (int d = 0; d < D_N; d++) {
-        x->d[d] = lib_derived(prefix, d);
+        x->d[d] = absent ? 0 : lib_derived(prefix, d);
     }
 }
 
