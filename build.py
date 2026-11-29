@@ -6,37 +6,6 @@ import build
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev", "proof"))
-from units import UNITS  # noqa: E402
-
-# -fno-pic: the post passes rewrite the objects and want plain PC32/PLT32
-# relocations; the library is meant to be linked into a static libc anyway.
-# -ffunction-sections: one function per section, which the post pass needs
-# to give every configuration its own copies of the functions it reaches.
-build.cflags += ["-O3", "-fno-builtin", "-fno-stack-protector", "-fomit-frame-pointer", "-fno-pic", "-fno-pie", "-ffunction-sections"]
-
-warning_flags = ["-Wall", "-Wextra", "-Werror"]
-
-# The external-compiler reference (clang and the post pass): built on request
-# only, for comparisons with the library's own compiler.
-reference_levels = [
-    library(
-        name="str_" + unit,
-        srcs=[f"$(S)/{unit}.c"],
-        cflags=[*march, *warning_flags],
-    )
-    for unit, march in UNITS.items()
-]
-
-reference_libstr = command(
-    name="reference_libstr",
-    inputs=build.glob("$(S)/dev/*.py"),
-    outputs=["$(B)/reference/libstr.a", "$(B)/reference/post/report.txt"],
-    deps=reference_levels,
-    cmd=["python3", "$(S)/dev/post.py", "--check", "--out", "$(B)/reference/post", "--archive", "$(B)/reference/libstr.a", "--report", "$(B)/reference/post/report.txt",
-         *[f"$(B)/libstr_{unit}.a" for unit in UNITS]],
-    descr="PO",
-    color="cyan",
-)
 
 # The library: C -> IR -> passes -> machine code -> objects and archive, by
 # dev/opt alone (Python); no external compiler, assembler or linker.
@@ -148,20 +117,10 @@ checks = [
         descr="CK",
         color="light-green",
     ),
-    # The decoder and emitter against every unit at every optimization level (CC on musl's headers).
-    command(
-        name="check_roundtrip",
-        inputs=[*build.glob("$(S)/dev/*.py"), "$(S)/tst/roundtrip.py", *build.glob("$(S)/*.c"), "$(S)/common.h"],
-        outputs=["$(B)/checks/roundtrip.txt"],
-        deps=[musl],
-        cmd=["sh", "-c", 'python3 "$0" --cc "$1" --out "$2" > "$3"', "$(S)/tst/roundtrip.py", " ".join(MUSL_CC), "$(B)/roundtrip", "$(B)/checks/roundtrip.txt"],
-        descr="CK",
-        color="light-green",
-    ),
 ]
 group("checks", *checks)
 
-# Line and branch coverage of the C by the test: gcc, gcov, no post pass, the test on the musl
+# Line and branch coverage of the C by the test: gcc, gcov, the test on the musl
 # node's musl as ./build test (see dev/coverage.py).
 coverage = command(
     name="coverage",

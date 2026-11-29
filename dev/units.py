@@ -1,6 +1,5 @@
-"""The translation units of the library and the -march each is compiled with.
-build.py and dev/post.py share this; an object is matched to its unit by the
-stem of its file name (evex.o, libstr_evex.a, ours-evex.o)."""
+"""The translation units of the library and the -march each is compiled with
+by an outside compiler (dev/coverage.py's gcc)."""
 
 UNITS = {
     'sse2': ['-march=x86-64'],

@@ -30,7 +30,7 @@ jobs:
       - name: Style
         run: python3 dev/style.py --check
 
-      - name: Build the library, run the test against every supported level, round-trip the decoder
+      - name: Build the library, run the test against every supported level
         env:
           CC: ${{ matrix.cc }}
         run: ./build -j"$(nproc)" checks libstr
@@ -38,7 +38,7 @@ jobs:
       - name: Reports
         if: always()
         run: |
-          cat .build/checks/test.txt .build/checks/roundtrip.txt
+          cat .build/checks/test.txt
           cat .build/post/report.txt
 
   coverage:

@@ -5,8 +5,7 @@
     ix run bin/gcc/15 bin/binutils -- python3 dev/coverage.py --cc gcc   # here: ix's gcc (its CC is clang)
 
 The units are compiled with --coverage at -O1 (every source branch keeps
-its own counter; the post pass is not involved, it is checked by the normal
-build), the test is linked against them and run on the musl node's musl as
+its own counter), the test is linked against them and run on the musl node's musl as
 ./build test runs (its headers and the compiler's own, its startup and
 libc.a: nothing of the host's C library, whose string functions may be str's
 own, ix's), with dev/libgcov.c, built on the same headers, the runtime
@@ -88,8 +87,8 @@ def main():
             objects.append(o)
             if unit in ('dispatch', 'derived'):   # no configuration names these: no twins
                 continue
-            # the *_jcc twins the Skylake-SP configuration names come from the post pass,
-            # which has no part here: the unit compiled once more with its global
+            # the *_jcc twins the Skylake-SP configuration names come from the library's
+            # layout (dev/opt/library.py), which has no part here: the unit compiled once more with its global
             # functions renamed; the counters of both copies add up line by line
             names = [line.split()[-1] for line in subprocess.check_output([a.nm, '-g', '--defined-only', str(o)], text=True).splitlines()
                      if len(line.split()) == 3 and line.split()[1] == 'T']

@@ -1,12 +1,12 @@
 """x86-64 encoder: a structured instruction (as x86.decode produces it, or as
-opt.py rewrites it) -> machine code bytes.
+the compiler's dev/opt/asm.py builds it) -> machine code bytes.
 
 The opcode tables of x86.py are indexed the other way round: for a mnemonic,
 every form that could encode it. The operands are bound to each form's
 operand specs; forms that fit are encoded and the shortest wins, unless the
 instruction carries a 'form' hint (the encoding it was decoded from) that
-still fits: then that one wins, so an untouched object round-trips byte for
-byte. Branch displacements are supplied by the caller (rel = target - end).
+still fits: then that one wins, so a decoded instruction encodes back byte
+for byte. Branch displacements are supplied by the caller (rel = target - end).
 
 encode(j, rel=None, branch_size=None) -> (bytes, fields) where fields maps
 'disp', 'imm' and 'branch' to (position, size in bytes) inside the bytes, for
