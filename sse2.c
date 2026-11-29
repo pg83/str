@@ -11,17 +11,48 @@
 
 /* ------------------------------------------------------------ NUL scans */
 
-/* a is 16-aligned, s <= a, no NUL in [s, a). */
+/* The NULs of the 64-byte group at a, 16-aligned: bit i for a[i]. */
+static inline uint64_t zero_mask64x4(const u8 *a) {
+    return zero_mask16(load16a(a)) | (uint64_t)zero_mask16(load16a(a + 16)) << 16 | (uint64_t)zero_mask16(load16a(a + 32)) << 32 |
+           (uint64_t)zero_mask16(load16a(a + 48)) << 48;
+}
+
+/* Whether the 64-byte group at a, 16-aligned, has a NUL: the minimum of its
+   four blocks is zero exactly where one has, one compare and one movemask for
+   the group. The loads go into the mins, none kept: SSE2's two-operand mins
+   would copy the blocks they keep (a step of 18 instructions, glibc's 10, and
+   strings of 1 KiB to 64 KiB 1.23..1.35x glibc's time on Sandy Bridge,
+   strbench 2026-11-29); the group with the NUL is loaded again. */
+static inline int has_zero64x4(const u8 *a) {
+    __m128i lo = _mm_min_epu8(load16a(a), load16a(a + 16)), hi = _mm_min_epu8(load16a(a + 32), load16a(a + 48));
+    return zero_mask16(_mm_min_epu8(lo, hi)) != 0;
+}
+
+/* a is 16-aligned, s <= a, no NUL in [s, a). Four single blocks (the strings
+   that end in them pay no group), then a 64-byte group a step from the
+   64-byte boundary at or below their end (a group never crosses a page;
+   what it scans again has no NUL), as strlen_tail_avx2 and glibc's
+   __strlen_sse2. One block a step had run strings of 256 bytes to 1 MiB
+   1.4..2.9x glibc's time on Sandy and Ivy Bridge, 1.4..3.5x under Rosetta
+   (strbench, 2026-11-29); groups from the first 64-byte boundary on, the
+   strlen trace 1.01x on Skylake-SP (its strings past 64 bytes found in a
+   group, eight loads, where single blocks took one to four). */
 size_t strlen_tail_sse2(const u8 *a, const u8 *s) {
-    for (;;) {
+    for (int k = 0; k < 4; k++, a += 16) {
         unsigned m = zero_mask16(load16a(a));
 
         if (m) {
             return (size_t)(a - s) + ctz(m);
         }
-
-        a += 16;
     }
+
+    a = align_down(a, 64);
+
+    while (!has_zero64x4(a)) {
+        a += 64;
+    }
+
+    return (size_t)(a - s) + (size_t)__builtin_ctzll(zero_mask64x4(a));
 }
 
 size_t strlen_sse2(const char *str) {
@@ -420,33 +451,19 @@ void *memchr_large_sse2(const u8 *s, u8 c, size_t n) {
         a += 16;
     }
 
-    while (end - a >= 64) {
-        __m128i e0 = _mm_cmpeq_epi8(load16a(a), v), e1 = _mm_cmpeq_epi8(load16a(a + 16), v);
-        __m128i e2 = _mm_cmpeq_epi8(load16a(a + 32), v), e3 = _mm_cmpeq_epi8(load16a(a + 48), v);
+    /* the groups wholly before end, counted to their last; the compares go into the ors, none
+       kept (SSE2's two-operand ors would copy what they keep: a step of 25 instructions, and
+       Sandy Bridge's scans of 192 bytes to 64 KiB 1.3..1.65x glibc's time, strbench
+       2026-11-29); the group with the match compared again */
+    for (const u8 *last = a + ((size_t)(end - a) & ~(size_t)63); a != last; a += 64) {
+        __m128i lo = _mm_or_si128(_mm_cmpeq_epi8(load16a(a), v), _mm_cmpeq_epi8(load16a(a + 16), v));
+        __m128i hi = _mm_or_si128(_mm_cmpeq_epi8(load16a(a + 32), v), _mm_cmpeq_epi8(load16a(a + 48), v));
 
-        if (mask16(_mm_or_si128(_mm_or_si128(e0, e1), _mm_or_si128(e2, e3)))) {
-            unsigned m = mask16(e0);
-
-            if (m) {
-                return (void *)(a + ctz(m));
-            }
-
-            m = mask16(e1);
-
-            if (m) {
-                return (void *)(a + 16 + ctz(m));
-            }
-
-            m = mask16(e2);
-
-            if (m) {
-                return (void *)(a + 32 + ctz(m));
-            }
-
-            return (void *)(a + 48 + ctz(mask16(e3)));
+        if (mask16(_mm_or_si128(lo, hi))) {
+            uint64_t m = eq_mask16(load16a(a), v) | (uint64_t)eq_mask16(load16a(a + 16), v) << 16 | (uint64_t)eq_mask16(load16a(a + 32), v) << 32 |
+                         (uint64_t)eq_mask16(load16a(a + 48), v) << 48;
+            return (void *)(a + __builtin_ctzll(m));
         }
-
-        a += 64;
     }
 
     while (end - a >= 16) {
@@ -593,43 +610,30 @@ size_t strnlen_large_sse2(const u8 *s, const u8 *from, size_t n) {
 
     const u8 *end = s + n, *a = align_down(from + 32, 16);
 
-    while (((uintptr_t)a & 63) && end - a >= 16) {
+    /* four single blocks first, as strlen_tail_sse2: the strings that end in them pay no group
+       (the groups from the first 64-byte boundary on ran the strnlen trace 1.005..1.011x on the
+       Broadwells, slower in all 24 runs of an A/B: most of the kernel's calls end in its first
+       64 bytes, and a group's hit is eight loads) */
+    for (int k = 0; k < 4 && end - a >= 16; k++, a += 16) {
         unsigned m = zero_mask16(load16a(a));
 
         if (m) {
             return (size_t)(a - s) + ctz(m);
         }
-
-        a += 16;
     }
 
-    while (end - a >= 64) {
-        __m128i x0 = load16a(a), x1 = load16a(a + 16), x2 = load16a(a + 32), x3 = load16a(a + 48);
+    /* the groups wholly before end from the 64-byte boundary at or below (what they scan again
+       has no NUL), counted to their last (glibc's loop's one compare a step); none when the
+       singles stopped at end */
+    const u8 *g = align_down(a, 64);
 
-        if (zero_mask16(_mm_min_epu8(_mm_min_epu8(x0, x1), _mm_min_epu8(x2, x3)))) {
-            unsigned m = zero_mask16(x0);
-
-            if (m) {
-                return (size_t)(a - s) + ctz(m);
-            }
-
-            m = zero_mask16(x1);
-
-            if (m) {
-                return (size_t)(a - s) + 16 + ctz(m);
-            }
-
-            m = zero_mask16(x2);
-
-            if (m) {
-                return (size_t)(a - s) + 32 + ctz(m);
-            }
-
-            return (size_t)(a - s) + 48 + ctz(zero_mask16(x3));
+    for (const u8 *last = g + ((size_t)(end - g) & ~(size_t)63); g != last; g += 64) {
+        if (has_zero64x4(g)) {
+            return (size_t)(g - s) + (size_t)__builtin_ctzll(zero_mask64x4(g));
         }
-
-        a += 64;
     }
+
+    a = g > a ? g : a;
 
     while (end - a >= 16) {
         unsigned m = zero_mask16(load16a(a));
