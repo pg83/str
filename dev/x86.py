@@ -254,6 +254,8 @@ two(0x70, 'f2', 'pshuflw', ['Vdq', 'Wdq', 'Ib'], 'acc=W,R,R')
 two(0x70, 'f3', 'pshufhw', ['Vdq', 'Wdq', 'Ib'], 'acc=W,R,R')
 two(0xc6, '', 'shufps', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
 two(0xd7, '66', 'pmovmskb', ['Gd', 'Udq'], 'acc=W,R nosuffix')
+two(0xc4, '66', 'pinsrw', ['Vdq', 'Ed', 'Ib'], 'acc=RW,R,R nosuffix msize=16')  # clang -O2's 64-bit masks of four pmovmskb
+two(0xc5, '66', 'pextrw', ['Gd', 'Udq', 'Ib'], 'acc=W,R,R nosuffix')
 two(0xc2, '', 'cmpps', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
 # 0F 71/72/73 shift-by-immediate groups (66 prefix)
 TWO_GROUPS = {
