@@ -1043,11 +1043,20 @@ static void hosts(void) {
         {"no leaf 7", {6, INTEL, 0, 0, 0, 0, 0}, 0, "sse2"},
         {"core 2", {7, INTEL, 0x6f6, B(0) | B(9) | B(13), 0, 0, 0}, 0, "sse2"},
         {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42, "sse42"},
+        {"ivy bridge", {0xd, INTEL, 0x306a9, V2_ECX1 | B(27) | B(28) | B(29), ERMS_EBX7, V2_ECX81, 0x7, 6144}, STR_SSE42 | STR_ERMS, "sse42"},
+        {"bulldozer", {0xd, AMD, 0x600f12, V2_ECX1 | B(27) | B(28), 0, V2_ECX81, 0x7, 8192}, STR_SSE42, "sse42"},
+        /* an M1's Rosetta 2 (strbench's cpuid): a Westmere by its features, the sse2 configuration by str_select */
+        {"rosetta", {0xd, INTEL, 0x206c0, 0x6ed8320f, 0x8, 0x21, 0x3, 0, 1}, STR_SSE42, "sse42"},
         {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"broadwell-ep, its l3 unknown", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 0}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
+        {"kaby lake", {7, INTEL, 0x906e9, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
+        {"raptor lake", {7, INTEL, 0xb06a2, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 12288}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
+        {"alder lake-n", {7, INTEL, 0xb06e0, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"haswell, os without ymm", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x1}, STR_SSE42 | STR_ERMS, "sse42"},
-        {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2, "sse42"},
+        {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2, "avx2"},
+        {"zen 2, without erms, its l3 known", {7, AMD, 0x830f10, V3_ECX1, V3_EBX7, V3_ECX81, 0x7, 16384}, STR_SSE42 | STR_AVX2, "avx2"},
+        {"zen 3, its l3 known", {7, AMD, 0xa20f10, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 32768}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"skylake-sp", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS, "evex"},
         {"skylake-sp, os without zmm", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
         {"ice lake", {7, INTEL, 0x606a6, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
@@ -1055,7 +1064,7 @@ static void hosts(void) {
         {"zen 4, its l3 known", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7, 16384}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"zen 5", {7, AMD, 0xb20f40, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"sapphire rapids", {7, INTEL, 0x806f8, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM, "sse42"},
+        {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM, "evex512"},
         {"vendor like intel in ebx only", {7, 0x756e6547, 0, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"vendor like intel in ebx and edx", {7, 0x756e6547, 0x49656e69, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
         {"vendor like amd in ebx only", {7, 0x68747541, 0, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
@@ -1104,10 +1113,27 @@ static void hosts(void) {
                      : !strcmp(name, "skylake-sp") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == SIZE_MAX
                      : !strcmp(name, "broadwell-ep") ? params.copy_rep_skew == 262144 && params.copy_nt == (size_t)56320 << 8
                      : !strcmp(name, "broadwell-ep, its l3 unknown") ? params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX
-                     : !strcmp(name, "avx-512 without erms") ? chosen.table.copy_huge == config_named("sse42")->table.copy_huge
+                     : !strcmp(name, "avx2 without erms") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == SIZE_MAX &&
+                                                                params.fill_rep == params.fill_nt && params.fill_nt == 8u << 20
+                     : !strcmp(name, "zen 2, without erms, its l3 known") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX &&
+                                                                               params.copy_nt == 12582912 && params.fill_nt == 12582912 && params.fill_rep == 12582912
+                     : !strcmp(name, "zen 3, its l3 known") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 25165824 &&
+                                                                  params.fill_nt == 25165824 && params.fill_rep == 25165824
+                     : !strcmp(name, "avx-512 without erms") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.fill_rep == params.fill_nt
+                     : !strcmp(name, "nehalem") ? chosen.table.fill_huge == config_named("sse42")->table.fill_huge && params.fill_rep == 4096 && params.copy_rep == SIZE_MAX
+                     : !strcmp(name, "ivy bridge") ? chosen.table.fill_huge == config_named("sse42")->table.fill_huge && params.fill_rep == 4096 && params.copy_rep == 32768
+                     : !strcmp(name, "bulldozer") ? chosen.table.fill_huge == config_named("sse2")->table.fill_huge && params.fill_rep == params.fill_nt
+                     : !strcmp(name, "rosetta") ? chosen.table.fill_huge == config_named("sse2")->table.fill_huge && chosen.table.strspn == config_named("sse2")->table.strspn
+                     : !strcmp(name, "haswell") ? params.copy_rep == 16384 && params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX && params.fill_rep == 4096
+                     : !strcmp(name, "kaby lake") ? params.copy_rep == 16384 && params.copy_rep_skew == 262144 && params.copy_nt == (size_t)6144 << 8
+                     : !strcmp(name, "raptor lake") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == (size_t)12288 << 8 &&
+                                                          params.fill_rep == 65536
+                     : !strcmp(name, "alder lake-n") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == (size_t)6144 << 8 &&
+                                                           params.fill_rep == 65536
+                     : !strcmp(name, "skylake-sp, os without zmm") ? params.copy_rep == 32768 && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
                      : 1;
 
-        if (strcmp(chosen.name, machines[i].config) || !known || !wanted || params.copy_rep < 4096 || params.copy_rep_skew < 4096 || params.copy_nt < 4096 ||
+        if (strcmp(chosen.name, machines[i].c.translated ? "sse2" : machines[i].config) || !known || !wanted || params.copy_rep < 4096 || params.copy_rep_skew < 4096 || params.copy_nt < 4096 ||
             params.fill_nt < 4096 || params.fill_rep < 4096) {
             fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d, copy_rep %zu, skewed %zu, copy_nt %zu, fill_nt %zu\n",
                     name, chosen.name, known, wanted, params.copy_rep, params.copy_rep_skew, params.copy_nt, params.fill_nt);

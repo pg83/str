@@ -106,6 +106,7 @@ struct str_cpuid {
     unsigned ecx81;                                /* cpuid(0x80000001) */
     unsigned xcr0;                                 /* xgetbv(0), 0 without OSXSAVE */
     unsigned l3_kib;                               /* the L3 the core shares, KiB (cpuid 4; AMD's 0x80000006): 0 unknown */
+    unsigned translated;                           /* 1 under Apple's Rosetta 2: the brand string (cpuid 0x80000002) "VirtualApple" */
 };
 
 void str_cpuid_read(struct str_cpuid *c);
@@ -227,7 +228,6 @@ char *strcat_evex(char *, const char *);
 int strcmp_evex(const char *, const char *);
 int strcmp_tail_evex(const u8 *a, const u8 *b);
 void *memchr_evex(const void *, int, size_t);
-size_t strnlen_evex(const char *, size_t);
 /* evex512.c: AVX-512 with 512-bit registers */
 void *memcpy_evex512(void *, const void *, size_t);
 void *memmove_evex512(void *, const void *, size_t);
@@ -255,7 +255,7 @@ int strcmp_evex_jcc(const char *, const char *);
 int strcmp_tail_evex_jcc(const u8 *a, const u8 *b);
 void *memchr_evex_jcc(const void *, int, size_t);
 void *memchr_large_avx2_jcc(const u8 *s, u8 c, size_t n);
-size_t strnlen_evex_jcc(const char *, size_t);
+size_t strnlen_evex512_jcc(const char *, size_t);
 size_t strnlen_large_avx2_jcc(const u8 *s, const u8 *from, size_t n);
 size_t strspn_avx2_jcc(const char *, const char *);
 size_t strcspn_avx2_jcc(const char *, const char *);

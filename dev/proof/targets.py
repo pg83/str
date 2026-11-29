@@ -21,7 +21,7 @@ FUNCS = {
                'evex512': 'evex512.strlen_evex512'},
     'memchr': {'sse2': 'sse2.memchr_sse2', 'sse42': 'sse42.memchr_sse2', 'avx2': 'avx2.memchr_avx2', 'evex': 'evex.memchr_evex',
                'evex512': 'evex512.memchr_evex512'},
-    'strnlen': {'sse2': 'sse2.strnlen_sse2', 'sse42': 'sse42.strnlen_sse2', 'avx2': 'avx2.strnlen_avx2', 'evex': 'evex.strnlen_evex',
+    'strnlen': {'sse2': 'sse2.strnlen_sse2', 'sse42': 'sse42.strnlen_sse2', 'avx2': 'avx2.strnlen_avx2', 'evex': 'evex.strnlen_evex512',
                 'evex512': 'evex512.strnlen_evex512'},
     'memset': {'sse2': 'sse2.memset_sse2', 'sse42': 'sse42.memset_sse2', 'avx2': 'avx2.memset_avx2', 'evex': 'evex.memset_evex512',
                'evex512': 'evex512.memset_evex512'},
