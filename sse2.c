@@ -455,6 +455,7 @@ void *memchr_large_sse2(const u8 *s, u8 c, size_t n) {
        kept (SSE2's two-operand ors would copy what they keep: a step of 25 instructions, and
        Sandy Bridge's scans of 192 bytes to 64 KiB 1.3..1.65x glibc's time, strbench
        2026-11-29); the group with the match compared again */
+
     for (const u8 *last = a + ((size_t)(end - a) & ~(size_t)63); a != last; a += 64) {
         __m128i lo = _mm_or_si128(_mm_cmpeq_epi8(load16a(a), v), _mm_cmpeq_epi8(load16a(a + 16), v));
         __m128i hi = _mm_or_si128(_mm_cmpeq_epi8(load16a(a + 32), v), _mm_cmpeq_epi8(load16a(a + 48), v));
@@ -614,6 +615,7 @@ size_t strnlen_large_sse2(const u8 *s, const u8 *from, size_t n) {
        (the groups from the first 64-byte boundary on ran the strnlen trace 1.005..1.011x on the
        Broadwells, slower in all 24 runs of an A/B: most of the kernel's calls end in its first
        64 bytes, and a group's hit is eight loads) */
+
     for (int k = 0; k < 4 && end - a >= 16; k++, a += 16) {
         unsigned m = zero_mask16(load16a(a));
 
