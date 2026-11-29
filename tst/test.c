@@ -1171,8 +1171,8 @@ static void hosts(void) {
     }
 
     /* the L3's size from what cpuid says of the caches (str_cpuid_read reads it all, str_l3_kib
-       believes what it may): an AMD's 0x80000006, anyone else's leaf 4 (a Broadwell-EP's L1d, L1i,
-       L2 and 55 MB of L3), and what does not tell */
+       believes what it may): an AMD's 0x8000001d, else its 0x80000006, anyone else's leaf 4 (a
+       Broadwell-EP's L1d, L1i, L2 and 55 MB of L3), and what does not tell */
     const struct str_cpuid amd = {0x10, AMD}, intel = {0x14, INTEL}, intel_old = {2, INTEL};
     const unsigned broadwell[24] = {0x21, 0x1c0003f, 63, 0x22, 0x1c0003f, 63, 0x43, 0x1c0003f, 511, 0x63, 0x4c0003f, 45055};
     unsigned no_l3[24];
@@ -1183,11 +1183,16 @@ static void hosts(void) {
         no_l3[3 * k + 2] = 511;
     }
 
-    CHECK(str_l3_kib(&amd, 0x80000008u, 64u << 18, broadwell) == 32768);
-    CHECK(str_l3_kib(&amd, 0x80000004u, 64u << 18, broadwell) == 0);
-    CHECK(str_l3_kib(&intel, 0x80000008u, 0, broadwell) == 56320);
-    CHECK(str_l3_kib(&intel, 0x80000008u, 0, no_l3) == 0);
-    CHECK(str_l3_kib(&intel_old, 0x80000008u, 0, broadwell) == 0);
+    /* an EPYC 7B12's (strbench's cpuid): 0x80000006 the package's 256 MB, 0x8000001d a CCX's 16 */
+    const unsigned rome[24] = {0x4121, 0x1c0003f, 0x3f, 0x4122, 0x1c0003f, 0x3f, 0x4143, 0x1c0003f, 0x3ff, 0x1c163, 0x3c0003f, 0x3fff};
+    const unsigned none[24] = {0};
+    CHECK(str_l3_kib(&amd, 0x80000021u, 0x08009140u, broadwell, rome) == 16384);
+    CHECK(str_l3_kib(&amd, 0x80000021u, 0x08009140u, broadwell, none) == 262144);
+    CHECK(str_l3_kib(&amd, 0x80000008u, 64u << 18, broadwell, rome) == 32768);
+    CHECK(str_l3_kib(&amd, 0x80000004u, 64u << 18, broadwell, rome) == 0);
+    CHECK(str_l3_kib(&intel, 0x80000008u, 0, broadwell, rome) == 56320);
+    CHECK(str_l3_kib(&intel, 0x80000008u, 0, no_l3, rome) == 0);
+    CHECK(str_l3_kib(&intel_old, 0x80000008u, 0, broadwell, rome) == 0);
     /* str_choose asked before the library's constructor ran (choose_first): the host's choice */
     CHECK(chosen_first && !strcmp(chosen_first, str_choose()->name));
     printf("hosts: PASS %zu machines\n", checks);

@@ -161,7 +161,7 @@ void str_cpuid_read(struct str_cpuid *c) {
     c->xcr0 = 0;
     /* what cpuid says of the caches, all of it read (past a CPU's leaves it answers with
        another's): str_l3_kib believes what it may */
-    unsigned ext[4], amd[4], leaf4[24], brand[4];
+    unsigned ext[4], amd[4], leaf4[24], leaf1d[24], brand[4];
     cpuid(0x80000000u, 0, ext);
     cpuid(0x80000006u, 0, amd);
     cpuid(0x80000002u, 0, brand);
@@ -174,9 +174,13 @@ void str_cpuid_read(struct str_cpuid *c) {
         leaf4[3 * sub] = r[0];
         leaf4[3 * sub + 1] = r[1];
         leaf4[3 * sub + 2] = r[2];
+        cpuid(0x8000001du, sub, r);
+        leaf1d[3 * sub] = r[0];
+        leaf1d[3 * sub + 1] = r[1];
+        leaf1d[3 * sub + 2] = r[2];
     }
 
-    c->l3_kib = str_l3_kib(c, ext[0], amd[3], leaf4);
+    c->l3_kib = str_l3_kib(c, ext[0], amd[3], leaf4, leaf1d);
 
     if (bit(c->ecx1, 27)) { /* uncoverable: xgetbv faults without OSXSAVE, a CPU this test does not run on */
         unsigned lo, hi;
@@ -195,23 +199,14 @@ static int is_amd(const struct str_cpuid *c) {
     return c->vendor_ebx == 0x68747541 && c->vendor_edx == 0x69746e65 && c->vendor_ecx == 0x444d4163;
 }
 
-/* The L3 the core shares, KiB, 0 unknown: an AMD's 0x80000006 edx, its size in 512 KiB units in
-   bits 31..18, where the highest extended leaf (ext_max) reaches it; anyone else's leaf 4, the
-   deterministic cache parameters, a subleaf a cache up to the first null one (leaf4: eax, ebx
-   and ecx of subleaves 0..7), where the highest leaf reaches 4. */
-unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4) {
-    if (is_amd(c)) {
-        return ext_max >= 0x80000006u ? (edx86 >> 18) * 512 : 0;
-    }
-
-    if (c->max_leaf < 4) {
-        return 0;
-    }
-
+/* The third-level cache of the deterministic cache parameters (Intel's leaf 4, AMD's 0x8000001d,
+   one encoding: eax, ebx and ecx of subleaves 0..7, a cache each up to the first null one), KiB,
+   0 for none. */
+static unsigned l3_of(const unsigned *leaf) {
     unsigned kib = 0;
 
     for (unsigned sub = 0; sub < 8; sub++) {
-        const unsigned *r = leaf4 + 3 * sub;
+        const unsigned *r = leaf + 3 * sub;
 
         if (!(r[0] & 31)) {
             break;
@@ -223,6 +218,19 @@ unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86,
     }
 
     return kib;
+}
+
+/* The L3 the core shares, KiB, 0 unknown: an AMD's 0x8000001d, one CCX's L3 (where the highest
+   extended leaf, ext_max, reaches it), else its 0x80000006 edx, the size in 512 KiB units in bits
+   31..18, which on an EPYC is the whole package's (a 7B12's 256 MB for its CCXs' 16, glibc's
+   16 MB); anyone else's leaf 4 (leaf4), where the highest leaf reaches 4. */
+unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d) {
+    if (is_amd(c)) {
+        unsigned ccx = ext_max >= 0x8000001du ? l3_of(leaf1d) : 0;
+        return ccx ? ccx : ext_max >= 0x80000006u ? (edx86 >> 18) * 512 : 0;
+    }
+
+    return c->max_leaf >= 4 ? l3_of(leaf4) : 0;
 }
 
 /* Intel's family 6 models by core: Haswell's and Skylake's clients (Kaby, Coffee, Whiskey, Amber and
