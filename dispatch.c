@@ -239,6 +239,7 @@ unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86,
    runs on). */
 static const unsigned char INTEL_CLIENT_HSW_SKL[] = {0x3c, 0x45, 0x46, 0x4e, 0x5e, 0x8e, 0x9e, 0xa5, 0xa6};
 static const unsigned char INTEL_GRACEMONT[] = {0xbe, 0x97, 0x9a, 0xb7, 0xba, 0xbf};
+static const unsigned char INTEL_HYBRID[] = {0x97, 0x9a, 0xb7, 0xba, 0xbf}; /* Alder and Raptor Lake */
 
 static int listed(const unsigned char *models, unsigned n, unsigned model) {
     for (unsigned i = 0; i < n; i++) {
@@ -386,6 +387,14 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
                warm 41.0..49.8 GB/s against fill_huge_sse2's loop 56.7..87.0, level from 64 KiB */
             params->copy_rep_skew = SIZE_MAX;
             params->fill_rep = 65536;
+        }
+
+        if (listed(INTEL_HYBRID, sizeof INTEL_HYBRID, model)) {
+            /* Alder and Raptor Lake: the stores around the caches from 1 MiB, warm 1.36..1.63x rep's
+               and the loop's GB/s at 1..4 MiB (an i5-1340P 31.2 against 23.0 at 1 MiB, an i7-1260P
+               25.2 against 15.5), cold 1.27..1.43x; an N150's, Gracemont's alone, behind at 1 MiB
+               (19.2 against 22.8): L3/4 there */
+            params->copy_nt = 1u << 20;
         }
     } else if (is_intel(c) && family == 6 && model == 0x55 && (out->needs & STR_AVX512)) {
         /* Skylake-SP (Xeon Gold 6148; the evex configuration, its 64-byte loop): no rep movsb. The

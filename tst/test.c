@@ -1126,7 +1126,7 @@ static void hosts(void) {
                      : !strcmp(name, "rosetta") ? chosen.table.fill_huge == config_named("sse2")->table.fill_huge && chosen.table.strspn == config_named("sse2")->table.strspn
                      : !strcmp(name, "haswell") ? params.copy_rep == 16384 && params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX && params.fill_rep == 4096
                      : !strcmp(name, "kaby lake") ? params.copy_rep == 16384 && params.copy_rep_skew == 262144 && params.copy_nt == (size_t)6144 << 8
-                     : !strcmp(name, "raptor lake") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == (size_t)12288 << 8 &&
+                     : !strcmp(name, "raptor lake") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 1u << 20 &&
                                                           params.fill_rep == 65536
                      : !strcmp(name, "alder lake-n") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == (size_t)6144 << 8 &&
                                                            params.fill_rep == 65536
