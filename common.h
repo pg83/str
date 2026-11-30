@@ -122,6 +122,10 @@ struct str_config {
 
 extern const struct str_config str_configs[];
 extern const unsigned str_nconfigs;
+/* Every implementation the configurations were chosen from, a row a unit's (needs: what its code
+   executes on), a slot it has none for null: the test runs each, whichever the tables took. */
+extern const struct str_config str_candidates[];
+extern const unsigned str_ncandidates;
 /* The host's choice, a pure function of its snapshot: the configuration its features and its
    microarchitecture take (the entries laid out for it), the kernels of that table as the host
    wants them, the parameters. */
@@ -241,35 +245,6 @@ size_t strlen_tail_evex512(const u8 *a, const u8 *s);
 int strcmp_tail_evex512(const u8 *a, const u8 *b);
 void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *a);
 void *copy_huge_evex512(u8 *d, const u8 *s, size_t n);   /* the 64-byte loop below the rep movsb thresholds */
-
-/* The same functions laid out by the post pass with the JCC-erratum padding
-   (jcc-*.o, see dev/post.py), for Skylake-SP. */
-void *memcpy_evex512_jcc(void *, const void *, size_t);
-void *memmove_evex512_jcc(void *, const void *, size_t);
-void *memset_evex512_jcc(void *, int, size_t);
-int memcmp_evex512_jcc(const void *, const void *, size_t);
-size_t strlen_evex512_jcc(const char *);
-char *strcpy_evex_jcc(char *, const char *);
-char *strcat_evex_jcc(char *, const char *);
-int strcmp_evex_jcc(const char *, const char *);
-int strcmp_tail_evex_jcc(const u8 *a, const u8 *b);
-void *memchr_evex_jcc(const void *, int, size_t);
-void *memchr_large_avx2_jcc(const u8 *s, u8 c, size_t n);
-size_t strnlen_evex512_jcc(const char *, size_t);
-size_t strnlen_large_avx2_jcc(const u8 *s, const u8 *from, size_t n);
-size_t strspn_avx2_jcc(const char *, const char *);
-size_t strcspn_avx2_jcc(const char *, const char *);
-size_t strspn_sse42_jcc(const char *, const char *);
-size_t strcspn_sse42_jcc(const char *, const char *);
-void *copy_large_avx2_jcc(u8 *d, const u8 *s, size_t n);
-void *fill_large_avx2_jcc(u8 *d, int c, size_t n);
-int memcmp_large_avx2_jcc(const u8 *a, const u8 *b, size_t n);
-size_t strlen_tail_avx2_jcc(const u8 *a, const u8 *s);
-int strcmp_tail_avx2_jcc(const u8 *a, const u8 *b);
-void *strcpy_long_avx2_jcc(u8 *d, const u8 *s, const u8 *a);
-void *copy_huge_avx2_jcc(u8 *d, const u8 *s, size_t n);
-void *copy_huge_evex512_jcc(u8 *d, const u8 *s, size_t n);
-void *fill_huge_rep_jcc(u8 *d, int c, size_t n);
 
 /* -------------------------------------------------------------- basics */
 

@@ -13,7 +13,8 @@ F (a fact: key, value), C (a cpuid leaf: leaf, subleaf, eax, ebx, ecx, edx),
 K (a kernel: index, primitive, origin, name, needs, validation, why), the CSV
 of kbench's traces (its header's extra last field the CPU the rows below come
 from: main, or second on a hybrid), TS and T (the tuned table's evidence and
-its spec, then its rows on the mixed trace), MK and M (the matrix: a primitive's
+its spec, then its rows on the mixed trace; from plan 2 every candidate on the
+mixed trace after it, a batch a phase), MK and M (the matrix: a primitive's
 kernels, then per cell their minimum ns a call in that order), SK and SW (the
 large copies and fills: the kernels, then per size their minimum ns a call),
 E (the end: the lines and bytes before it and their CRC-32).
@@ -57,6 +58,7 @@ class Run:
         self.facts, self.cpuid, self.kernels, self.phases = {}, [], [], []
         self.rows = {'main': [], 'second': []}  # the CSV rows, by CPU
         self.tuned = {}                          # cpu -> (spec, [TS rows], [rows of its mixed trace])
+        self.mixed = {'main': [], 'second': []}  # the candidates on the mixed trace: the batches, {table: (min, med)} each (plan 2)
         self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
         where, phase, kernels_of, sweep_of = 'main', '', {}, {}
         body = data
@@ -72,6 +74,8 @@ class Run:
             elif kind == 'P':
                 _, t, phase = line.split(',', 2)
                 self.phases.append((int(t), phase))
+                if phase.startswith('the candidates on the mixed trace'):
+                    self.mixed[where].append({})
             elif kind == 'F':
                 _, key, value = line.split(',', 2)
                 self.facts[key] = value
@@ -105,6 +109,8 @@ class Run:
                 row = dict(zip(HEADER.split(','), f))
                 if phase.startswith('the tuned table'):
                     self.tuned.setdefault(where, ['', [], []])[2].append(row)
+                elif phase.startswith('the candidates on the mixed trace'):
+                    self.mixed[where][-1][row['kernel']] = (float(row['min_ns']), float(row['med_ns']))
                 else:
                     self.rows[where].append(row)
         self.body = body

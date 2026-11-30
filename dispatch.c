@@ -1,14 +1,12 @@
 /*
  * dispatch.c: the table of primitives, chosen from cpuid, and the public entry
  * points. str_table starts as the SSE2 set, so a call before the constructor
- * ran is correct on any x86-64. The constructor replaces it with one of the
- * configurations below: each one names every slot explicitly, and they mix
- * freely, since implementations reach each other only through the table. A
- * Skylake-SP gets the 256-bit AVX-512 first blocks over the AVX2 kernels, a
- * Zen 4 the 512-bit ones, an AVX2 machine the AVX2 set; strspn and strcspn
- * are SSE4.2 (pcmpistri) on the SSE4.2 hosts and shuffle-based 32-byte scans
- * above; copies and fills of 4096 bytes
- * and more go to the copy_huge and fill_huge slots, rep movsb/stosb where
+ * ran is correct on any x86-64. The constructor replaces it with the table of
+ * the machine's kind, a configuration. The kinds' tables are not typed: the
+ * build makes every slot of every one from what the fleet's machines measured
+ * (dev/rules.py, configs.inc), and they mix freely, since implementations
+ * reach each other only through the table. Copies and fills of 4096 bytes and
+ * more go to the copy_huge and fill_huge slots, rep movsb/stosb where
  * str_select found them fast (never without ERMS).
  *
  * What a host runs is chosen in two tiers (dev/opt/library.py lays them out):
@@ -24,110 +22,14 @@
  */
 #include "common.h"
 
+/* The tables: the initial str_table and str_configs, each kind of machine's by its facts. They are
+   not typed: dev/rules.py makes them when this file is compiled (configs.inc), of what the
+   machines of the fleet measured (dev/lab/fleet/, by dev/lab/fleet.py's rule). */
 /* clang-format off */
-struct str_table str_table = {
-    .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
-    .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
-    .strspn = strspn_sse2, .strcspn = strcspn_sse2,
-    .copy_large = copy_large_sse2, .fill_large = fill_large_sse2, .memcmp_large = memcmp_large_sse2,
-    .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2,
-    .copy_huge = copy_huge_sse2, .fill_huge = fill_huge_sse2,
-    .memchr = memchr_sse2, .memchr_large = memchr_large_sse2,
-    .strnlen = strnlen_sse2, .strnlen_large = strnlen_large_sse2,
-};
-
-const struct str_config str_configs[] = {
-    {"sse2", 0, {
-        .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
-        .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
-        .strspn = strspn_sse2, .strcspn = strcspn_sse2,
-        .copy_large = copy_large_sse2, .fill_large = fill_large_sse2, .memcmp_large = memcmp_large_sse2,
-        .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2,
-        .copy_huge = copy_huge_sse2, .fill_huge = fill_huge_sse2,
-        .memchr = memchr_sse2, .memchr_large = memchr_large_sse2,
-        .strnlen = strnlen_sse2, .strnlen_large = strnlen_large_sse2,
-    }},
-    /* The SSE4.2 hosts: Intel's Nehalem to Ivy Bridge for the most part, whose rep stosb fills
-       from 4 KiB (str_select gives anyone else the loop). With it the memset trace ran 0.72x the
-       loop's on an Ivy Bridge, 0.73..0.77x on two Sandy Bridges, 0.91x on a Sandy Bridge Xeon,
-       the mixed trace 0.976, 0.987 and 0.996, 0.990; cold 1.2..2.3x the GB/s (strbench,
-       2026-11-29), a Sandy Bridge's warm fills of 4..16 KiB 0.68..0.89x. */
-    {"sse42", STR_SSE42, {
-        .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
-        .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
-        .strspn = strspn_sse42, .strcspn = strcspn_sse42,
-        .copy_large = copy_large_sse2, .fill_large = fill_large_sse2, .memcmp_large = memcmp_large_sse2,
-        .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2,
-        .copy_huge = copy_huge_sse2, .fill_huge = fill_huge_rep,
-        .memchr = memchr_sse2, .memchr_large = memchr_large_sse2,
-        .strnlen = strnlen_sse2, .strnlen_large = strnlen_large_sse2,
-    }},
-    {"avx2", STR_SSE42 | STR_AVX2, {
-        .memcpy = memcpy_avx2, .memmove = memmove_avx2, .memset = memset_avx2, .memcmp = memcmp_avx2,
-        .strlen = strlen_avx2, .strcpy = strcpy_avx2, .strcat = strcat_avx2, .strcmp = strcmp_avx2,
-        .strspn = strspn_avx2, .strcspn = strcspn_avx2,
-        .copy_large = copy_large_avx2, .fill_large = fill_large_avx2, .memcmp_large = memcmp_large_avx2,
-        .strlen_tail = strlen_tail_avx2, .strcmp_tail = strcmp_tail_avx2, .strcpy_long = strcpy_long_avx2,
-        .copy_huge = copy_huge_avx2, .fill_huge = fill_huge_avx2,
-        .memchr = memchr_avx2, .memchr_large = memchr_large_avx2,
-        .strnlen = strnlen_avx2, .strnlen_large = strnlen_large_avx2,
-    }},
-    /* Skylake-SP and its Cascade/Cooper Lake siblings: AVX-512 mostly at 256
-       bits (glibc keeps to 256 bits there for the clock licenses), and the
-       entries and kernels laid out with branches kept off 32-byte boundaries
-
-       for the JCC erratum (*_jcc). memmove, memset, memcmp and strlen take
-       their 64-byte entries: on a Xeon Gold 6148 with turbo, the workload's
-       traces of them run 0.63x, 0.80x, 0.86x and 0.71x the time of the
-       256-bit ones, and the mixed trace 0.90x (11.6 ns a call against 12.8;
-       glibc 14.7); strnlen's its trace 0.79..0.96x on the fleet's five
-       Skylake-SPs and Cascade Lakes (strbench, 2026-11-29). The core's
-       clock is the same either way (3.20 GHz against 3.18 by APERF/MPERF):
-       the EVEX code at 256 bits takes the license too.
-       memcpy's 64-byte entry: the mixed trace 0.987x with turbo, 0.971x with
-       the clock held. strcpy, strcat, strspn and strcmp lose with 64-byte
-       entries (up to 1.23x), memchr comes out even (dev/lab, 2026-11-04;
-       dev/lab/tune.py proposes, the mixed trace decides). */
-    {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
-        .memcpy = memcpy_evex512_jcc, .memmove = memmove_evex512_jcc, .memset = memset_evex512_jcc, .memcmp = memcmp_evex512_jcc,
-        .strlen = strlen_evex512_jcc, .strcpy = strcpy_evex_jcc, .strcat = strcat_evex_jcc, .strcmp = strcmp_evex_jcc,
-        .strspn = strspn_avx2_jcc, .strcspn = strcspn_avx2_jcc,
-        .copy_large = copy_large_avx2_jcc, .fill_large = fill_large_avx2_jcc, .memcmp_large = memcmp_large_avx2_jcc,
-        .strlen_tail = strlen_tail_avx2_jcc, .strcmp_tail = strcmp_tail_evex_jcc, .strcpy_long = strcpy_long_avx2_jcc,
-        .copy_huge = copy_huge_evex512_jcc, .fill_huge = fill_huge_rep_jcc,
-        .memchr = memchr_evex_jcc, .memchr_large = memchr_large_avx2_jcc,
-        .strnlen = strnlen_evex512_jcc, .strnlen_large = strnlen_large_avx2_jcc,
-    }},
-    /* AVX-512 at 512 bits: Zen 4 and 5, Ice Lake and later. The memory functions
-       and strlen take one 64-byte block first; strcpy, strcat and strcmp keep
-       the 16-byte first blocks (measured best), their strcpy_long and
-       strcmp_tail kernels are 64-byte; copy_large and memcmp_large stay
-       32-byte. copy_huge is copy_huge_evex512's 64-byte loop: a Ryzen 7
-       9700X's copies of 4..16 KiB warm 301..317 GB/s against the 32-byte
-       loop's 191..220, skewed 200..277 against 182..207, cold 19.4..20.8
-       against 21.9..22.8, its memcpy and memmove traces 0.99..1.02x; the
-       local Zen 5's warm 1.4x, cold 0.88..0.93x; a Sapphire Rapids' warm
-       124..130 against 88..103 at 4..8 KiB (strbench, 2026-11-27 and 29).
-       Zen 4's is the 32-byte loop, ahead at 4..8 KiB there (an EPYC 9654's
-       79.8 and 93.0 GB/s against 69.8 and 80.3; 115 against 97 before). Zen 5's
-       memset was rep stosb, whose short start won the workload's memset trace
-       (0.80x, the evex512r configuration, 2026-11-04); on the 20 programs' own
-       calls it lost on 18 and tied on 2 (dev/lab/pizdos.py trace, 2026-11-10:
-       0.77 of glibc's time over them against this configuration's 0.32). */
-    {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM, {
-        .memcpy = memcpy_evex512, .memmove = memmove_evex512, .memset = memset_evex512, .memcmp = memcmp_evex512,
-        .strlen = strlen_evex512, .strcpy = strcpy_evex, .strcat = strcat_evex, .strcmp = strcmp_evex,
-        .strspn = strspn_avx2_zen, .strcspn = strcspn_avx2_zen,
-        .copy_large = copy_large_avx2, .fill_large = fill_large_evex512, .memcmp_large = memcmp_large_avx2,
-        .strlen_tail = strlen_tail_evex512, .strcmp_tail = strcmp_tail_evex512, .strcpy_long = strcpy_long_evex512,
-        .copy_huge = copy_huge_evex512, .fill_huge = fill_huge_rep,
-        .memchr = memchr_evex512, .memchr_large = memchr_large_avx2,
-        .strnlen = strnlen_evex512, .strnlen_large = strnlen_large_avx2,
-    }},
-};
+#include "configs.inc"
+/* clang-format on */
 
 const unsigned str_nconfigs = sizeof str_configs / sizeof str_configs[0];
-/* clang-format on */
 
 /* What the kernels read before the constructor runs too: str_select's for a host it knows nothing of. */
 struct str_params str_params = {32768, 32768, SIZE_MAX, 8u << 20, REP_THRESHOLD};
@@ -435,8 +337,9 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
         params->fill_rep = params->fill_nt;
     }
 
-    if (!is_intel(c) && out->table.fill_huge == fill_huge_rep && !(out->needs & STR_AVX2)) {
-        /* the sse42 configuration's rep stosb is Intel's: anyone else's fills the loop's */
+    if (!is_intel(c) && !(out->needs & STR_AVX2)) {
+        /* rep stosb below AVX2 is Intel's (the fleet's Sandy and Ivy Bridges): anyone else's fills
+           the loop's */
         out->table.fill_huge = fill_huge_sse2;
     }
 

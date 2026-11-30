@@ -1220,7 +1220,10 @@ int main(void) {
     checks = 0;
     suite(1);
     /* every slot of the first and of the best configuration replaced by every
-       other implementation the host can run, one at a time: the quick suite */
+       other implementation the host can run, one at a time: the quick suite.
+       The others: the configurations' (their own copies of the entries, the
+       padded twins) and every candidate there is (str_candidates), whether a
+       configuration took it or not */
     const struct str_config *bases[2] = {&str_configs[0], str_choose()};
     size_t mixes = 0;
     checks = 0;
@@ -1230,17 +1233,19 @@ int main(void) {
         slots_of(&bases[bi]->table, base);
 
         for (size_t j = 0; j < NSLOTS; j++) {
-            void *tried[16];
+            void *tried[32];
             size_t ntried = 0;
 
-            for (unsigned k = 0; k < str_nconfigs; k++) {
-                if (str_configs[k].needs & EXECUTES & ~host) {
+            for (unsigned k = 0; k < str_nconfigs + str_ncandidates; k++) {
+                const struct str_config *from = k < str_nconfigs ? &str_configs[k] : &str_candidates[k - str_nconfigs];
+
+                if (from->needs & EXECUTES & ~host) {
                     continue;
                 }
 
                 void *other[NSLOTS];
-                slots_of(&str_configs[k].table, other);
-                int seen = other[j] == base[j];
+                slots_of(&from->table, other);
+                int seen = !other[j] || other[j] == base[j];
 
                 for (size_t m = 0; m < ntried && !seen; m++) {
                     seen = tried[m] == other[j];
@@ -1256,7 +1261,7 @@ int main(void) {
                 slots[j] = other[j];
                 table_of(&str_table, slots);
                 Table = &str_table;
-                snprintf(mix, sizeof mix, " (%s with slot %zu from %s)", bases[bi]->name, j, str_configs[k].name);
+                snprintf(mix, sizeof mix, " (%s with slot %zu from %s%s)", bases[bi]->name, j, k < str_nconfigs ? "" : "the candidates of ", from->name);
                 suite(0);
                 mixes++;
             }

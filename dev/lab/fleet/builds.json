@@ -1,7 +1,7 @@
 {
  "libstr:720c39752fff kbench.c:ffc9f1024483 kl.h:2aa40d7a0911 workload.c:b3fd2b95bf6e lab.py:a9fff03c8757 parts.py:99eafd4b2d85": {
   "commit": "c791c49",
-  "note": "the binary published 2026-11-28: the lab's sources are 21b7d63..c791c49's, the library's did not change between them",
+  "note": "the binary published 2026-11-28: the lab's sources are 21b7d63..c791c49's, the library's did not change between them; changed: the code of the first seven, and what the last three do on a machine, the thresholds str_select gives them (e708767, d0f3c3a, 93e1ef2, 5b79789, ddc95bd)",
   "changed": [
    "strlen_tail_sse2",
    "strnlen_large_sse2",
@@ -9,7 +9,10 @@
    "memchr_evex",
    "fill_large_sse2",
    "fill_large_avx2",
-   "fill_large_evex512"
+   "fill_large_evex512",
+   "copy_huge_avx2",
+   "copy_huge_evex512",
+   "fill_huge_avx2"
   ]
  },
  "libstr:27fc666dc886 kbench.c:ed81ccf98896 kl.h:2aa40d7a0911 workload.c:b3fd2b95bf6e lab.py:2e51188b06f5 parts.py:99eafd4b2d85": {

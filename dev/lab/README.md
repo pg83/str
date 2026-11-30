@@ -182,9 +182,18 @@ rule, stated at its top: each slot's candidates against the table that ran, on
 the traces and at every size, past the run's own noise (measured on code that
 is the same); the copies' and fills' thresholds from the sweeps' curves; the
 entries' places; per class of machines, what its runs agree on; and where what
-ran is behind another implementation measured on the same machine. Nothing of
-dispatch.c is its input: what it takes is a proposal, confirmed on the mixed
-trace before it goes there.
+ran is behind another implementation measured on the same machine.
+
+The tables of dispatch.c (str_configs) are made from these outputs at every
+build, by `dev/rules.py`: nothing in them is typed. A kind of machine is a set of
+the facts str_host_of tells; a slot's candidates are every implementation
+common.h declares for it that the kind executes; `fleet.py`'s `choose()` takes
+the one that loses least on the runs of the kind's machines, each candidate
+against the best of them on the run, no table preferred. `dev/rules.py --why`
+prints every slot's choice with what each candidate loses and on which runs;
+DISAGREE there is a slot the kind's machines want differently, so a fact
+dispatch.c does not tell yet, or work on the code. A new output in `fleet/`
+(`fleet.py add`) is new tables at the next build.
 
 ## Real programs: pizdos
 
@@ -342,7 +351,12 @@ choose the core, `--tty` to print to a terminal):
 4. **the tuned table**: tune.py's rule on those traces (a slot's
    implementation whose time over the primitives through it, weighted by the
    mix, gains 3%), then that table on the mixed trace beside the
-   configuration's own and glibc's, 18 passes;
+   configuration's own and glibc's, 18 passes; then **every candidate on the
+   mixed trace** (plan 2): the configuration's table through the table with
+   one slot another implementation, twelve at a time beside the empty stand and
+   that table itself, twice (its two times: the mix's noise in the run). A
+   candidate's own trace does not show what it costs the other functions; the
+   tables' choice counts this as it counts the traces (`fleet.py`, `regrets()`);
 5. **the matrix**: every kernel but the one-slot mixes and the lab's kernels,
    every scenario, the quick sizes, three alignments (0:0, 1:33, pe:pe; 0, 17,
    pe), as a line a cell (MK, M); then every kernel of ours at 512 B to 1 MiB;

@@ -2693,7 +2693,7 @@ static void meta(const char *path) {
    reads it. Nothing else is written, nothing is sent anywhere, no privilege is
    needed. */
 
-#define PLAN_VERSION 1
+#define PLAN_VERSION 2 /* 2: every candidate on the mixed trace too */
 
 static time_t plan_t0;
 
@@ -3306,6 +3306,107 @@ static void tuned_on_mixed(const Workload *w, const char *spec, int passes) {
     ntables = nsaved;
 }
 
+/* Every candidate on the mixed trace: the configuration's table, called through the table, with
+   one slot another implementation (ours/CONFIG.t+SLOT=FN, as its functions' traces had it), a
+   batch of them at a time beside the empty stand and that table itself, twice (the same code:
+   the mix's noise in this run). A candidate's own trace has what it does for its function; what
+   it costs the others (the vector state it leaves them, a clock license, the lines its code takes
+   from theirs) only the mix has: tables chosen on the functions' traces alone ran it 1.5% to 7%
+   longer (dev/lab/fleet.py, choose()). */
+#define MIX_BATCH 12
+static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
+    static Table saved[64];
+    static char names[192][96]; /* SLOT=FN */
+    int nsaved = ntables, stand = -1, n = 0, batch = 0;
+    memcpy(saved, tables, sizeof tables);
+    const char *cfg = base_config->name;
+    char pre[160];
+    snprintf(pre, sizeof pre, "ours/%s.t+", cfg);
+    size_t pl = strlen(pre);
+
+    for (int i = 0; i < nsaved; i++) {
+        if (!strcmp(saved[i].name, "noop")) {
+            stand = i;
+        }
+    }
+
+    for (int i = 0; i < NK; i++) {
+        const char *s = K[i].name;
+
+        if (strncmp(s, pre, pl) || strchr(s + pl, '+') || K[i].status != 1) { /* with thresholds too: the sweeps' */
+            continue;
+        }
+
+        int j = 0;
+
+        while (j < n && strcmp(names[j], s + pl)) {
+            j++;
+        }
+
+        if (j == n && n < 192) {
+            snprintf(names[n++], sizeof names[0], "%s", s + pl);
+        }
+    }
+
+    const char *tf = tfilter;
+    int lib = want_libs, to = tables_only;
+    tfilter = "mixed";
+    want_libs = 1;
+    tables_only = 1;
+
+    for (int at = 0; at < n; at += MIX_BATCH) {
+        ntables = 0;
+
+        if (stand >= 0) {
+            tables[ntables++] = saved[stand];
+        }
+
+        for (int j = -2; j < MIX_BATCH && at + j < n; j++) {
+            Table *x = &tables[ntables];
+            memset(x, 0, sizeof *x);
+            x->t = base_config->table;
+            x->ours = 1;
+            derived_of("ours", x->d);
+            through_table(&x->t, cfg);
+
+            if (j < 0) {
+                snprintf(x->name, sizeof x->name, "ours/%s.t%s", cfg, j == -2 ? "" : ".again");
+                ntables++;
+                continue;
+            }
+
+            char slot[96];
+            snprintf(slot, sizeof slot, "%s", names[at + j]);
+            char *e = strchr(slot, '=');
+            int done = 0;
+            *e = 0;
+
+            for (int s = 0; s < NSLOTS; s++) {
+                for (unsigned q = 0; !strcmp(SLOTN[s], slot) && q < kl_nslots; q++) {
+                    if (kl_slots[q].slot == s && !kl_slots[q].spec && !strcmp(kl_slots[q].name, e + 1)) {
+                        ((void **)&x->t)[s] = kl_slots[q].fn;
+                        done = 1;
+                    }
+                }
+            }
+
+            if (done) {
+                snprintf(x->name, sizeof x->name, "%s%s", pre, names[at + j]);
+                ntables++;
+            }
+        }
+
+        phase("the candidates on the mixed trace on cpu %d, batch %d", cpu, ++batch);
+        traces(w, 0, passes);
+    }
+
+    tfilter = tf;
+    want_libs = lib;
+    tables_only = to;
+    memcpy(tables, saved, sizeof tables);
+    ntables = nsaved;
+}
+
 /* ------------------------------------------------------------------ sweeps */
 
 /* Large copies and fills by size (bigfill.py's question, every copy and fill kernel):
@@ -3664,6 +3765,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         char spec[2048];
         tune(spec, sizeof spec);
         tuned_on_mixed(&w, spec, 2 * passes);
+        candidates_on_mixed(&w, 2 * passes, cpus[c]);
 
         if (!c) {
             phase("the matrix");

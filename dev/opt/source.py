@@ -117,9 +117,10 @@ class Macro:
 class Preprocessor:
     headers = {'stddef.h', 'stdint.h', 'immintrin.h', 'emmintrin.h'}
 
-    def __init__(self, defines=None, include_dirs=()):
+    def __init__(self, defines=None, include_dirs=(), made=None):
         self.macros, self.dependencies = {}, set()
         self.include_dirs = [Path(p).resolve() for p in include_dirs]
+        self.made = made or {}  # an included file's name -> what makes its text, of the including file's directory
         builtins = {'__STR_CC__': '1', '__x86_64__': '1', 'SIZE_MAX': '0xffffffffffffffffUL',
                     'PTRDIFF_MAX': '0x7fffffffffffffffL', 'NULL': '((void *)0)',
                     '_SIDD_UBYTE_OPS': '0', '_SIDD_CMP_EQUAL_ANY': '0', '_SIDD_NEGATIVE_POLARITY': '16',
@@ -274,9 +275,12 @@ class Preprocessor:
                     target = literal(args[0]).decode()
                     paths = ([Path(directory)] if directory is not None else []) + self.include_dirs
                     found = next((p / target for p in paths if (p / target).is_file()), None)
-                    if found is None:
+                    if found is not None:
+                        out.extend(self.process(found))
+                    elif target in self.made and directory is not None:
+                        out.extend(self.text(self.made[target](Path(directory)), '<%s>' % target, directory))
+                    else:
                         directive.error('local include not found: ' + target)
-                    out.extend(self.process(found))
                 elif args and args[0].text == '<' and args[-1].text == '>':
                     target = ''.join(t.text for t in args[1:-1])
                     if target not in self.headers:

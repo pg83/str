@@ -8,11 +8,22 @@ from .objmodel import Object
 from .source import Preprocessor
 
 
+def configs(directory):
+    """configs.inc, which dispatch.c includes: the tables of operations, made by the dev/rules.py of
+    the tree it is in from what the fleet measured (dev/lab/fleet/). Made at each compilation, kept
+    nowhere."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('str_rules', directory / 'dev' / 'rules.py')
+    rules = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rules)
+    return rules.make(directory)
+
+
 class Module:
     def __init__(self, path, isa, defines=None):
         self.path, self.isa = Path(path), isa
         self.name = self.path.stem
-        pp = Preprocessor(defines)
+        pp = Preprocessor(defines, made={'configs.inc': configs})
         self.ast = Parser(pp.process(self.path), str(self.path)).parse()
         self.dependencies = pp.dependencies
         self.strings = {}
