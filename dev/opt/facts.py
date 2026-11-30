@@ -115,7 +115,7 @@ class Facts:
                 za, oa = self.bits(a)
                 z, o = z & za, o & oa
             return z, o
-        if k in ('cttz', 'urem', 'udiv') or k == 'vop':
+        if k in ('cttz', 'bsr', 'urem', 'udiv') or k == 'vop':
             lo, hi = self.range(v)
             return mask ^ ((1 << hi.bit_length()) - 1), 0
         return 0, 0
@@ -154,6 +154,8 @@ class Facts:
             hi = op.args[1].const - 1
         elif k == 'cttz':
             hi = op.args[0].ty.bits - (1 if op.attrs.get('zero_undef') else 0)
+        elif k == 'bsr':
+            hi = op.args[0].ty.bits - 1
         elif k == 'vop':
             name = op.attrs['name']
             if name in ('cmpistri',):

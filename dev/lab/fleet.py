@@ -9,7 +9,11 @@
 An output (dev/lab/strbench.py reads it) is all that is kept: the machine's cpuid and facts,
 the table and thresholds that ran, every measurement, the CRC of it all. builds.json beside
 them says which commit a build id is (the output has the digests of libstr.a and the lab's
-sources only).
+sources only), which implementations changed since (their rows of that build decide nothing;
+'changed_at': changed for one scenario alone, as the set scans for a set of one byte, their
+other rows standing), and what a name of that build is today where the code was split otherwise
+('then': strspn_avx2_zen was strspn_avx2 with its threshold 1 KiB, a constant of the function
+then).
 
 A run measures candidates in cells. A cell is a function at a size, an alignment and a
 scenario of the matrix (one size again and again, the lines in the caches); a size and a mode
@@ -72,6 +76,13 @@ build), a kind of machine at a time: a kind is the machines with the same facts,
 bits, which an output has as ours.host. There no table is the base: every candidate of a slot is
 put against the best of them on each run (regrets()), and the one whose loss is the least over
 the kind's runs is the slot's (choose()), whatever ran. solve's classes by core stay a report.
+
+A threshold the code reads from str_params and the outputs have at several values is a setting
+(SETTINGS: scan_tables). A run has it as the table that ran with only the threshold another
+(ours/CONFIG.t+scan_tables=N, the plan's version 3: seven values, the text from 64 bytes to 8
+KiB), an older one as the two functions its two values were. Its value is the kind's too, made
+before the slots (choose_setting()): of the values every machine of the kind measured, the one
+that loses least; the implementations that read it are then judged at that value.
 """
 import argparse
 import collections
@@ -163,11 +174,14 @@ class Unit:
             else:
                 self.traces[(r['prim'], r['scenario'][6:], r['kernel'])] = v
         self.thr = collections.defaultdict(dict)     # (prim, scenario, n, align) -> {kernel: ns}
+        self.twice = collections.defaultdict(lambda: collections.defaultdict(list))  # the same -> {kernel: [each time it was taken]}
         self.sweeps = collections.defaultdict(dict)  # (prim, mode, n) -> {kernel: ns}
         if cpu == 'main':
             for prim, scen, regime, n, align, k, v in run.matrix:
-                if regime == 'thr' and v > 0:
-                    self.thr[(prim, scen, n, align)][k] = v
+                if regime == 'thr' and v > 0:  # a point taken more than once (the plan's version 4 runs the by-size phases twice): the least
+                    at = self.thr[(prim, scen, n, align)]
+                    at[k] = min(v, at.get(k, v))
+                    self.twice[(prim, scen, n, align)][k].append(v)
             for prim, mode, n, k, v in run.sweeps:
                 if v > 0:
                     self.sweeps[(prim, mode, n)][k] = v
@@ -178,6 +192,7 @@ class Unit:
             self.base = 'ours/' + self.config
         build = BUILDS.get(self.build, {})
         self.commit, self.stale = build.get('commit', '?'), set(build.get('changed', []))
+        self.stale_at = build.get('changed_at', {})  # scenario -> the functions changed since for that scenario alone
         # the candidates on the mixed trace (plan 2): each to the table that ran in its batch, net of the empty stand, by
         # minima and by medians; that table is in every batch twice: the spread of them all is the mix's noise here
         self.mix, same = {}, []
@@ -192,6 +207,22 @@ class Unit:
                 elif k.startswith('ours/%s.t' % self.config):
                     same.append(tuple(v[i] - stand[i] for i in (0, 1)))
         self.mix_noise = max(spread([v[0] for v in same]), spread([v[1] for v in same])) if len(same) > 1 else float('nan')
+        # the thresholds' grid on the mixed trace (plan 4), read the same way; its batches' own references its noise
+        self.mix_settings, same = {}, []
+        for batch in getattr(run, 'mixed_settings', {}).get(cpu, []):
+            stand, ref = batch.get('noop', (0.0, 0.0)), batch.get('ours/%s.t' % self.config)
+            if not ref:
+                continue
+            for k, v in batch.items():
+                if k.startswith('ours/%s.t+' % self.config):
+                    self.mix_settings[k] = tuple((v[i] - stand[i]) / (ref[i] - stand[i]) for i in (0, 1))
+                elif k.startswith('ours/%s.t' % self.config):
+                    same.append(tuple(v[i] - stand[i] for i in (0, 1)))
+        self.mix_settings_noise = max(spread([v[0] for v in same]), spread([v[1] for v in same])) if len(same) > 1 else float('nan')
+        # the reach (plan 4): the slots a call got to at a point of the by-size phases, the calls a slot took on a trace
+        self.reach, self.trace_reach, self.reach_at = getattr(run, 'reach', {}), getattr(run, 'trace_reach', {}), collections.defaultdict(list)
+        for key, slots in self.reach.items():
+            self.reach_at[(key[0], key[1], key[3])].append((key, slots))
         self.noise = self.trace_noise()
         self.cell_noise = self.same_code_noise()
 
@@ -301,7 +332,7 @@ def slots(u):
     """{(slot, fn): verdict} for every other implementation of every slot of the table that ran"""
     out = {}
     names = {k for (_, _, k) in u.traces} | {k for ks in u.thr.values() for k in ks}
-    pad = '_jcc' if u.config == 'evex' else ''
+    pad = '_jcc' if any(v.endswith('_jcc') for v in u.table.values()) else ''
     for k in sorted(names):
         if not k.startswith(u.pre) or k.count('+') != 1:
             continue
@@ -331,149 +362,358 @@ def whole(u):
 
 # ------------------------------------------------------------------ the kinds
 
-SSE42 = 1  # STR_SSE42 of common.h
+SSE42, AMD = 1, 32  # STR_SSE42 and STR_AMD of common.h
 
 
 def facts_of(u):
     """A run's machine as dispatch.c sees it: str_host_of's bits, which the library printed there (ours.host), SSE42
     dropped under Rosetta as str_select drops it (its pcmpistri is translated: not the machine's)."""
     host = int(u.facts.get('ours.host', '0'), 16)
+    host |= AMD if u.vendor == 'AuthenticAMD' else 0  # a fact since 2026-11-30: the builds before it do not have the bit
     return host & ~SSE42 if u.brand.startswith('VirtualApple') else host
 
 
-def candidates(u, slot, able=None):
-    """{implementation: its table in the rows} for a slot of a run: what ran there and every other measured, a padded
+# a threshold of str_params the build makes with the tables (a setting): the implementations that read it
+SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2')}
+NEVER = 2 ** 64 - 1  # SIZE_MAX: a method from this size on is never
+
+
+def ident(u, fn):
+    """An implementation as a run's candidate: FN, or FN+SETTING=VALUE for one that reads a setting, the value it ran
+    with there (ours.params). A build whose code had that value as a constant of the function, two functions for two
+    values, says in builds.json what each was ('then': its name -> today's candidate)."""
+    then = BUILDS.get(u.build, {}).get('then', {})
+    if fn in then:
+        return then[fn]
+    return fn + ''.join('+%s=%s' % (s, u.params[s]) for s, readers in SETTINGS.items() if fn in readers and s in u.params)
+
+
+def settings_of(candidate):
+    """'strspn_avx2+scan_tables=1024' -> ('strspn_avx2', {'scan_tables': 1024})"""
+    fn, *sets = candidate.split('+')
+    return fn, {s.split('=')[0]: int(s.split('=')[1]) for s in sets}
+
+
+def candidates(u, slot, able=None, at=None):
+    """{candidate: its table in the rows} for a slot of a run: what ran there and every other measured, a padded
     configuration's by their padded twins where kbench measured those; none whose code changed since the run's build,
-    none outside able."""
+    none outside able. A candidate is ident()'s: an implementation, with its setting's value where it reads one; the
+    table that ran with only a setting another (PRE + SETTING=VALUE) is what ran at that value. at, {setting: value}:
+    of the candidates that read a setting only the ones at this value."""
     names = {k for (_, _, k) in u.traces} | {k for ks in u.thr.values() for k in ks}
     pad = '_jcc' if any(v.endswith('_jcc') for v in u.table.values()) else ''
     ran = family_of(u.table.get(slot, ''))
-    out = {ran: u.base} if ran else {}
+    out = {ident(u, ran): u.base} if ran else {}
     for k in sorted(names):
-        if k.startswith(u.pre + slot + '=') and k.count('+') == 1:
-            fn = k[len(u.pre):].split('=', 1)[1]
-            if family_of(fn) == ran or fn != family_of(fn) + pad and u.pre + '%s=%s' % (slot, family_of(fn) + pad) in names:
+        if not k.startswith(u.pre) or k.count('+') != 1:
+            continue
+        what, value = k[len(u.pre):].split('=', 1)
+        value = str(NEVER) if value == 'never' else value
+        if what == slot:
+            if family_of(value) == ran or value != family_of(value) + pad and u.pre + '%s=%s' % (slot, family_of(value) + pad) in names:
                 continue  # the same code with the other padding: the noise's measure, not a choice
-            out[family_of(fn)] = k
-    return {fn: t for fn, t in out.items() if fn not in u.stale and (able is None or fn in able)}
+            out.setdefault(ident(u, family_of(value)), k)
+        elif ran in SETTINGS.get(what, ()):
+            out.setdefault('%s+%s=%s' % (ran, what, value), k)  # the same value as what ran: the noise's measure again
+    keep = {c: t for c, t in out.items() if settings_of(c)[0] not in u.stale and (able is None or settings_of(c)[0] in able)}
+    if at is None:
+        return keep
+    # at the group's values: an implementation that reads a setting is one candidate, named at that value, its table
+    # the one the run measured at it, or at the nearest value the run has (an older output knows two values of
+    # scan_tables: the implementation is there all the same, and a slot is a choice of implementations)
+    near = {}
+    for c, t in keep.items():
+        fn, sets = settings_of(c)
+        want = {k: at[k] for k in sets if k in at}
+        name = fn + ''.join('+%s=%d' % kv for kv in sorted(want.items()))
+        off = sum(abs(math.log2((sets[k] + 1) / (v + 1))) for k, v in want.items())  # in octaves; SIZE_MAX is far from all
+        if name not in near or (off, t != u.base) < (near[name][0], near[name][1] != u.base):
+            near[name] = (off, t)
+    return {name: t for name, (off, t) in near.items()}
 
 
-def regrets(u, slot, able=None, skip=()):
-    """{implementation: its evidence on a run}, each candidate of a slot against the best of them there, none preferred:
-    'trace', how far its traces (the functions through the slot, weighted by the mix) are behind the best candidate's, by
-    minima and by medians both, counted where the run tells it from its noise (solid()); 'mix', the same on the mixed
-    trace, the workload whole with that one slot the candidate (the outputs of plan 2 have it: what a candidate costs
-    the other functions no trace of its own shows); 'cell', how far past the bound
-    its worst cell is behind the best candidate's there, a cell being a function at a size of the matrix (its scenarios
-    and alignments together), a trace outside the mix, or for copy_huge and fill_huge a size and a mode of the sweeps
-    (with the thresholds that ran: builds.json says where those changed since). skip: cells left out, [(run, cell)]."""
-    tables = candidates(u, slot, able)
+# ------------------------------------------------------------------ the choice
+#
+# One aim: the least worst loss. A candidate's loss under a condition is how far its time is behind the best candidate's
+# there, past what the same work shows against itself. A condition is anything a run measured the slot's candidates
+# under: a function through the slot on its own trace, a trace outside the mix, the mixed trace with the candidate in the
+# table, a function at a length and a scenario of the matrix, a size and a mode of the sweeps. A machine's loss under a
+# condition is the least of its runs' that measured it (what one build does not show is that build's); its worst loss
+# the largest over the conditions; a group's the largest over its machines: no machine of the group loses more, whatever
+# a program gives it. The candidate whose worst loss is the least is the choice.
+#
+# What stands between that and a sensible answer is measurement, and for it there are the solvers below, each a piece
+# of hand knowledge of what a number can and cannot mean, to be added to while the top of the losses (dev/rules.py
+# --top) shows what is not one.
+
+
+# the scenarios whose answer is in the first bytes whatever the length: the lengths are one measurement taken again
+FIRST_BYTES = {('memcmp', 'diff_first'), ('strcmp', 'diff_first')}
+# the functions whose entry does the whole scan: every other entry does a fixed start of the work and passes the rest
+# on, so what two entries differ by is a number of ns, the same at every length
+WHOLE = ('strspn', 'strcspn')
+
+
+def run_spread(u):
+    """A solver of a run: the most the same work showed against itself at a point of its matrix (same_work()). A point
+    without repeats of its own cannot show a loss smaller than that: the run does not tell them apart. And the core's
+    clock, which kbench measures at the run's start and at its end: where it moved (a Ryzen AI MAX+ 395's from 1.5 to 5.0
+    GHz), two times taken minutes apart differ by that much with the same code, and no loss under it is the code's."""
+    if not hasattr(u, '_spread'):
+        ranges = [max(v) / min(v) - 1 for v in (same_work(u, prim, scen, n, ks, align) for (prim, scen, n, align), ks in u.thr.items()) if len(v) > 1]
+        u._spread = max(ranges) if ranges else 0.0 if math.isnan(u.cell_noise) else u.cell_noise
+        try:
+            clock = [float(u.facts['clock_ghz.start']), float(u.facts['clock_ghz.end'])]
+            u._spread = max(u._spread, max(clock) / min(clock) - 1)
+        except (KeyError, ValueError, ZeroDivisionError):
+            pass
+    return u._spread
+
+
+def works(u, prim, scen, n, slot, align=None):
+    """Does a slot's code do this function's work in this scenario at this length, or is it not in the call's way? Where
+    the run counted it (the plan's version 4: R, the slots a call of the table that ran got to at the point, at this
+    alignment or at any), that count, for every slot but the function's own entry. Else, and for the entry, a solver's
+    knowledge. Copies: the entry and copy_large below 4 KiB, copy_huge from it; but a move onto its own later bytes
+    (memmove's ovl_dst+1 and ovl_dst+half) is copy_large's at every length, backwards, and never copy_huge's. Fills:
+    the entry and fill_large below the run's str_params.fill_rep (4 KiB in the builds that had no such threshold),
+    fill_huge from it. A slot nothing is known of works."""
+    if slot != prim and u.reach:
+        got = [slots for (p, s, a, size), slots in u.reach_at.get((prim, scen, n), ()) if align in (None, a)]
+        if got:
+            return any(slot in slots for slots in got)
+    if prim in ('memcpy', 'memmove') and slot in (prim, 'copy_large', 'copy_huge'):
+        if prim == 'memmove' and scen in ('ovl_dst+1', 'ovl_dst+half'):
+            return slot != 'copy_huge'
+        return (slot == 'copy_huge') == (n >= 4096)
+    if prim == 'memset' and slot in (prim, 'fill_large', 'fill_huge'):
+        return (slot == 'fill_huge') == (n >= int(u.params.get('fill_rep', 4096)))
+    if (prim, scen) in FIRST_BYTES and slot != prim:
+        return False  # the entry's first block has the answer: no kernel is reached
+    return True
+
+
+def same_work(u, prim, scen, n, ks, align=None):
+    """The times, of a point's {table: ns}, of the tables that do there the work of what ran: the table itself and those
+    with one slot replaced that only passes the call on there (a setting is no slot: its tables are candidates)"""
+    return [v for k, v in ks.items() if k == u.base or k.startswith(u.pre) and k.count('+') == 1 and k[len(u.pre):].split('=')[0] not in SETTINGS
+            and not works(u, prim, scen, n, k[len(u.pre):].split('=')[0], align)]
+
+
+def setting_at(u, setting, value, prim, scen, n):
+    """A solver's knowledge of a setting: what of it is felt in this scenario at this length; two values that give the
+    same are the same work there. scan_tables: only a set of up to 16 bytes is scanned by pcmpistri at all, and a text
+    no longer than the value never reaches what is past it (the tables; the compare for a set of one byte), whatever
+    the value."""
+    if setting == 'scan_tables':
+        felt = scen.startswith('set_') and int(scen[4:]) <= 16
+        return None if not felt else value if value < n else NEVER
+    return value
+
+
+def point(u, prim, scen, n, ks, slot, tables, align=None):
+    """The solver of a point of the matrix (a function, a scenario, a length; ks its {table: ns}): the tables that do
+    there the work of what ran, the table itself and those with a slot replaced that only passes the call on, are one
+    measurement taken several times: its time the least of them. -> {candidate: ns}, or None where the slot's code
+    does no work there (every candidate is one measurement) or a candidate was not measured."""
+    if not works(u, prim, scen, n, slot, align) or not all(t in ks for t in tables.values()):
+        return None
+    if any(settings_of(c)[0] in u.stale_at.get(scen, ()) for c in tables):
+        return None  # a candidate's code in this scenario is not what the run's build had (builds.json, 'changed_at')
+    same = same_work(u, prim, scen, n, ks, align)
+    work = {}  # a candidate -> what of it is felt here: its implementation and its settings as this point feels them
+    for c in tables:
+        fn, sets = settings_of(c)
+        work[c] = (fn,) + tuple(sorted((k, setting_at(u, k, v, prim, scen, n)) for k, v in sets.items()))
+    if len(set(work.values())) < 2:
+        return None  # one work under several names
+    times = {}
+    for c, t in tables.items():
+        alike = [ks[x] for d, x in tables.items() if work[d] == work[c]]
+        if any(tables[d] == u.base for d in tables if work[d] == work[c]):
+            alike += same
+        times[c] = min(alike)
+    return times
+
+
+def losses(u, slot, able=None, at=None):
+    """{candidate: {condition: (loss, spread)}} of a run: each candidate of a slot (candidates()) under every condition
+    the run measured them all in, its time to the best one's there less one, less the spread of the same work there
+    (the second of the pair: what the loss is uncertain by); times on the traces by minima, net of the empty stand, a
+    trace whose net time is within its own spread telling nothing."""
+    tables = candidates(u, slot, able, at)
     if len(tables) < 2:
         return {}
-    tr = {fn: {p: v for (p, trace, k), v in u.traces.items() if k == t and trace == p} for fn, t in tables.items()}
-    prims = sorted(set.intersection(*[set(v) for v in tr.values()]))
-    total = sum(MIX[p] for p in prims)
-    ref = tr[min(tr)]  # any one of them: the ratios are to the best
-    w = {fn: [sum(MIX[p] * v[p][i] / ref[p][i] for p in prims) / total if prims else 1.0 for i in (0, 1)] for fn, v in tr.items()}
-    known = [p for p in prims if p in u.noise]
-    noise = sum(MIX[p] * u.noise[p] for p in known) / sum(MIX[p] for p in known) if known else float('nan')
-    groups = {fn: collections.defaultdict(list) for fn in tables}
+    out = {c: {} for c in tables}
+    reached = lambda trace: trace not in u.trace_reach or slot in u.trace_reach[trace]  # noqa: E731
+    for p, trace in sorted({(p, trace) for (p, trace, k) in u.traces if k in tables.values()}):
+        stand, noise = u.lib.get((trace, 'noop')), u.noise.get(p, float('nan'))
+        if not stand or math.isnan(noise) or not all((p, trace, t) in u.traces for t in tables.values()):
+            continue
+        if not reached(trace):
+            continue  # counted (the plan's version 4, RT): no call of the trace gets to the slot, the candidates are one code there
+        gross = {c: u.traces[(p, trace, t)][0] for c, t in tables.items()}
+        best = min(gross.values())
+        spread = noise * best  # ns
+        if best - stand[0] > spread:
+            for c in tables:
+                out[c]['trace %s' % trace] = ((gross[c] - best - spread) / (best - stand[0]), spread / (best - stand[0]))
+    if u.mix and not math.isnan(u.mix_noise) and all(t == u.base or t in u.mix for t in tables.values()) and reached('mixed'):
+        r = {c: 1.0 if t == u.base else u.mix[t][0] for c, t in tables.items()}
+        for c in tables:
+            out[c]['the mixed trace'] = (r[c] / min(r.values()) - 1 - u.mix_noise, u.mix_noise)
+    points = collections.defaultdict(lambda: collections.defaultdict(list))  # (prim, scenario) -> n -> the alignments' {candidate: ns}
     for (prim, scen, n, align), ks in u.thr.items():
-        if all(t in ks for t in tables.values()) and not (slot in ('copy_large', 'fill_large') and n >= 4096):  # past it the same code
-            for fn, t in tables.items():
-                groups[fn]['%s %s' % (prim, size_name(n))].append(ks[t])
+        solved = point(u, prim, scen, n, ks, slot, tables, align)
+        if solved:
+            points[(prim, scen)][n].append(solved)
+    spread = run_spread(u)
+    for (prim, scen), by in points.items():
+        t = {n: {c: gm([times[c] for times in solved]) for c in tables} for n, solved in by.items()}
+        if (prim, scen) in FIRST_BYTES:  # one measurement, a length a repeat of it
+            least_ = {c: min(t[n][c] for n in t) for c in tables}
+            for c in tables:
+                out[c]['%s %s' % (prim, scen)] = (least_[c] / min(least_.values()) - 1 - spread, spread)
+            continue
+        first = min(t)
+        for n in sorted(t):
+            best = min(t[n].values())
+            for c in tables:
+                loss = t[n][c] / best - 1
+                if slot == prim and prim not in WHOLE and n > first:  # an entry: no more ns behind than at the shortest length
+                    loss = min(loss, max(0.0, t[first][c] - min(t[first].values())) / best)
+                out[c]['%s %s %s' % (prim, scen, size_name(n))] = (loss - spread, spread)
     for (prim, mode, n), ks in u.sweeps.items():  # the large copies and fills: where copy_huge and fill_huge act, no other slot
         if slot in THRESHOLD_SLOTS and all(t in ks for t in tables.values()):
-            for fn, t in tables.items():
-                groups[fn]['%s %s %s' % (prim, mode, size_name(n))].append(ks[t])
-    for (prim, trace, k), v in u.traces.items():
-        if trace != prim and all((prim, trace, t) in u.traces for t in tables.values()):
-            for fn, t in tables.items():
-                if t == k:
-                    groups[fn]['trace %s' % trace].append(min(v))
-    cells = {fn: {g: gm(v) for g, v in gs.items() if (u.name, g) not in skip} for fn, gs in groups.items()}
-    cnoise = 0 if math.isnan(u.cell_noise) else u.cell_noise
-    mixed = None  # the mixed trace with each candidate, to the table that ran: where the run has every one of them there
-    if u.mix and all(t == u.base or t in u.mix for t in tables.values()):
-        mixed = {fn: (1.0, 1.0) if t == u.base else u.mix[t] for fn, t in tables.items()}
-    out = {}
-    for fn in tables:
-        t = min(w[fn][i] / min(v[i] for v in w.values()) - 1 for i in (0, 1))
-        m = min(mixed[fn][i] / min(v[i] for v in mixed.values()) - 1 for i in (0, 1)) if mixed else 0.0
-        behind = max(((ns / min(cells[d][g] for d in tables) - 1, g) for g, ns in cells[fn].items()), default=(0.0, '-'))
-        past = 0.0 if cnoise > X else max(0.0, behind[0] - X - cnoise)  # a run whose same code spreads past the bound cannot tell it
-        out[fn] = {'trace': t if solid(t, noise) else 0.0, 'seen': t, 'noise': noise, 'cell': past, 'behind': behind[0], 'where': behind[1],
-                   'mix': m if solid(m, u.mix_noise) else 0.0, 'mixed': m if mixed else None, 'build': u.build,
-                   'times': cells[fn], 'bound': X + cnoise if cnoise <= X else math.inf, 'ran': fn == family_of(u.table.get(slot, ''))}
+            for c, t in tables.items():
+                out[c]['%s %s %s' % (prim, mode, size_name(n))] = (ks[t] / min(ks[x] for x in tables.values()) - 1 - spread, spread)
     return out
 
 
-def confirmed(losses):
-    """The worst of a candidate's losses that is shown twice, {run: (loss, build)} -> loss. A machine counts once, by
-    the least of its runs (NAME, NAME~2); its loss is shown twice where its runs are of two builds (two layouts of the
-    code: a loss one of them does not show is the layout's), or where another machine loses as much: the second
-    largest of the machines' where three or more measured the candidate (one run alone is its binary's layout as
-    likely as the machine), the largest of fewer."""
-    machines = collections.defaultdict(list)
-    for run, (loss, build) in losses.items():
-        machines[run.split('~')[0]].append((loss, build))
-    least = sorted((min(v)[0] for v in machines.values()), reverse=True)
-    twice = max((min(v)[0] for v in machines.values() if len({build for _, build in v}) > 1), default=0.0)
-    return max(twice, least[1] if len(least) >= 3 else least[0])
-
-
-def choose(runs, slot, order, skip=()):
-    """A slot's implementation for the machines of one kind, from their runs and nothing else: of the candidates
-    (order: every one the kind executes, the widest unit's first) the one whose confirmed loss is the least. A loss is
-    counted in the rule's own thresholds, the traces' and the mixed trace's in steps of TIE and a cell's past the bound
-    in steps of X (a gain of TIE on the traces is taken at up to X in a cell: the same exchange), a run's loss the
-    largest of them. Whole
-    steps are compared: less than a step apart the runs do not tell two candidates, and the first of order is taken,
-    as where no run measured them. (The one least behind as measured, the noise and the bound not taken off, was
-    taken first: it put memcpy_sse2 and memmove_avx2 into Skylake-SP's table and sse2's memcpy, memmove and memset
-    into the AVX2 one, each level or ahead on its own trace, and the mixed trace ran 1.070 of the time on a Xeon Gold
-    6148 with the clock held, 1.035 free, and 1.015 on two Broadwells, an A/B in both link orders, 2026-11-29: a
-    candidate is measured on its function's trace alone, and what it costs the others the outputs do not have.)
-    -> (the choice, {candidate: its record}); a record: 'loss' the confirmed one in steps, 'behind' the mean of what
-    the runs saw with no noise or bound taken off, 'runs' {run: regrets()'s evidence, 'loss' with it}. A choice that
-    still loses a step is one the kind's machines disagree about, or its sizes: a fact dispatch does not have yet, or
-    work on the code."""
-    able = set(order)
-    per = collections.defaultdict(dict)
+def worst(runs, slot, able, at=None, skip=()):
+    """{candidate: its record} over runs: 'per' {machine: (its worst loss, under which condition)}, 'worst' the largest of
+    them with 'where' (condition, machine) and 'spread' (what that loss is uncertain by: the spread it was taken past),
+    'mean' their mean, 'machines' how many measured it 'of' those that measured the slot at all, 'losses' {machine:
+    {condition: loss}}. skip: [(machine, condition)] left out."""
+    fields = collections.defaultdict(list)  # machine -> [its runs' losses]
     for u in runs:
-        for fn, r in regrets(u, slot, able, skip).items():
-            per[fn][u.name] = dict(r, loss=max(r['trace'] / TIE, r['mix'] / TIE, r['cell'] / X))
-    record = {fn: {'loss': confirmed({run: (r['loss'], r['build']) for run, r in rs.items()}), 'runs': rs,
-                   'behind': statistics.mean(max(r['seen'] / TIE, (r['mixed'] or 0) / TIE, r['behind'] / X) for r in rs.values())}
-              for fn, rs in per.items()}
-    if not record:
-        return order[0], record
-    return min(record, key=lambda fn: (int(record[fn]['loss']), order.index(fn))), record
+        ls = losses(u, slot, able, at)
+        if ls:
+            fields[u.name.split('~')[0]].append(ls)
+    seen = collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(list)))
+    for m, each in fields.items():
+        # a loss is to the best candidate of its run: only the runs that measured the most candidates, and the same ones,
+        # are put together (an older build's lacks the code changed since, and what is best there is not best)
+        full = max(each, key=len)
+        for ls in each:
+            if set(ls) == set(full):
+                for c, conds in ls.items():
+                    for cond, pair in conds.items():
+                        seen[c][m][cond].append(pair)
+    every = {m for ms in seen.values() for m in ms}
+    record = {}
+    for c, ms in seen.items():
+        both = {m: {cond: min(v) for cond, v in conds.items() if (m, cond) not in skip} for m, conds in ms.items()}
+        each = {m: {cond: max(0.0, v[0]) for cond, v in conds.items()} for m, conds in both.items()}
+        per = {m: max(((loss, cond) for cond, loss in conds.items()), default=(0.0, '-')) for m, conds in each.items()}
+        top = max(per.items(), key=lambda kv: (kv[1][0], kv[0]))
+        record[c] = {'per': per, 'worst': top[1][0], 'where': (top[1][1], top[0]), 'spread': both[top[0]].get(top[1][1], (0.0, 0.0))[1],
+                     'mean': statistics.mean(v[0] for v in per.values()), 'machines': len(per), 'of': len(every), 'losses': each}
+    return record
 
 
-def claims(pick, record):
-    """{(run, cell): the gain} a choice claims: the cells of the runs that ran another implementation of the slot where
-    the choice is ahead of it past the bound"""
+def least(record, place):
+    """The choice of a record: of the candidates every machine measured the least worst loss. Two worst losses are
+    two measurements, each uncertain by the spread it was taken past: those no further from the least than the two
+    spreads together are not told from it, and of them the least mean of the machines' worst losses is taken, the means
+    told apart by the same measure, then the first by place (a Broadwell's memcmp_sse2, worst 12.4% where
+    memcmp_avx2's is 13.8% on another machine, was the choice by the bare numbers: its mean 7.0% to 1.6%, and the memcmp
+    trace 1.14 of the time on both lab Broadwells; a Skylake-SP's memmove_sse2, 0.7% to memmove_evex512's 1.0%, its
+    memmove trace 1.05: an A/B of 2026-11-30). Then a candidate only some machines measured (new
+    code, or a value the older outputs have not) takes the choice's place where on those machines its worst loss is
+    less than the choice's on the same: what it costs the others nobody knows, and the record says how few it was
+    ('machines' of 'of'). None with nothing measured."""
+    known = [c for c, r in record.items() if r['machines'] == r['of']]
+    pick = None
+    if known:
+        best = min(known, key=lambda c: (record[c]['worst'], record[c]['mean'], place(c)))
+        apart = lambda c, d: record[c].get('spread', 0.0) + record[d].get('spread', 0.0)  # noqa: E731
+        near = [c for c in known if record[c]['worst'] - record[best]['worst'] <= apart(c, best)]
+        least_mean = min(near, key=lambda c: record[c]['mean'])
+        pick = min((c for c in near if record[c]['mean'] - record[least_mean]['mean'] <= apart(c, least_mean)), key=place)
+    for c in sorted((c for c in record if c not in known), key=lambda c: (-record[c]['machines'], record[c]['worst'], place(c))):
+        mine = record[c]['per']
+        if pick is None:
+            pick = c
+            continue
+        theirs = [record[pick]['per'][m][0] for m in mine if m in record[pick]['per']]
+        if theirs and (record[c]['worst'], statistics.mean(v[0] for v in mine.values())) < (max(theirs), statistics.mean(theirs)):
+            pick = c
+    return pick
+
+
+def choose(runs, slot, order, skip=(), at=None):
+    """A slot's implementation for the machines of one group, from their runs: the least worst loss (the aim above).
+    order: every candidate the group executes, the widest unit's first; at: the group's settings, an implementation
+    that reads one judged at that value alone. -> (the choice, {candidate: worst()'s record}); with nothing measured
+    the first of order."""
+    record = worst(runs, slot, set(order), at, skip)
+    pick = least(record, lambda c: order.index(settings_of(c)[0]))
+    return pick or order[0], record
+
+
+def choose_setting(runs, setting, slots, able):
+    """A setting's value for the machines of one group: the values its readers (able: the ones the group executes) were
+    measured at are the candidates, a value's loss under a condition the largest over the readers' slots; the least
+    worst loss, as a slot's. -> (the value, or None where no two were measured on every machine; {value: record})"""
+    merged = {}
+    for slot in slots:
+        for c, r in worst(runs, slot, set(able)).items():
+            value = settings_of(c)[1].get(setting)
+            if value is None:
+                continue
+            into = merged.setdefault(value, {})
+            for m, conds in r['losses'].items():
+                for cond, loss in conds.items():
+                    into.setdefault(m, {})[cond] = max(loss, into.get(m, {}).get(cond, 0.0))
+    every = {m for ms in merged.values() for m in ms}
+    record = {}
+    for value, each in merged.items():
+        per = {m: max(((loss, cond) for cond, loss in conds.items()), default=(0.0, '-')) for m, conds in each.items()}
+        top = max(per.items(), key=lambda kv: (kv[1][0], kv[0]))
+        record[value] = {'per': per, 'worst': top[1][0], 'where': (top[1][1], top[0]), 'mean': statistics.mean(v[0] for v in per.values()),
+                         'machines': len(per), 'of': len(every), 'losses': each}
+    if len(record) < 2:
+        return None, record
+    return least(record, lambda v: v), record
+
+
+def claims(pick, record, ran):
+    """{(machine, condition): the loss} a choice takes off what ran: where the candidates that ran on a machine (ran:
+    {machine: candidate}) lose under a condition and the choice does not"""
     out = {}
-    for run, mine in record.get(pick, {'runs': {}})['runs'].items():
-        ran = next((r['runs'][run] for fn, r in record.items() if fn != pick and run in r['runs'] and r['runs'][run]['ran']), None)
-        if ran:
-            for cell, ns in mine['times'].items():
-                if cell in ran['times'] and ran['times'][cell] / ns - 1 > mine['bound']:
-                    out[(run, cell)] = ran['times'][cell] / ns - 1
+    if pick not in record:
+        return out
+    for m, was in ran.items():
+        if was == pick or was not in record:
+            continue
+        for cond, loss in record[was]['losses'].get(m, {}).items():
+            if loss > 0 and record[pick]['losses'].get(m, {}).get(cond, loss) < loss:
+                out[(m, cond)] = loss
     return out
 
 
-def settle(chosen, again):
-    """A kind's slots together. Each was chosen on its own evidence, a candidate measured in the table that ran with
-    that one slot replaced: where two slots' choices replace what ran and claim the same cell of the same run (a Zen 4's
-    strcat of 512 bytes runs 2.3x faster with strlen_tail_avx2, and 1.7x with strcpy_long_avx2: one stall, measured
-    twice), nothing measured the two replacements together. The one that claims the most stays; the other is chosen
-    again without the cells it shares (again(slot, cells)), and so on down. chosen: {slot: (choice, record, ...)}, in
-    place; -> {slot: the cells it was judged without}."""
+def settle(chosen, ran, again):
+    """A solver of a group's slots together. Each was chosen on its own evidence, a candidate measured in the table that
+    ran with that one slot replaced: where two slots' choices replace what ran and take the same loss off the same
+    machine under the same condition (a Zen 4's strcat of 512 bytes runs 2.3x faster with strlen_tail_avx2, and 1.7x
+    with strcpy_long_avx2: one stall, measured twice), nothing measured the two replacements together. The one that
+    takes the most stays; the other is chosen again without the conditions it shares (again(slot, [(machine,
+    condition)])), and so on down. chosen: {slot: (choice, record, ...)}, in place; ran: {slot: {machine: what ran}};
+    -> {slot: what it was judged without}."""
     left, taken, out = dict(chosen), {}, {}
     while left:
-        mine = {slot: claims(c[0], c[1]) for slot, c in left.items()}
+        mine = {slot: claims(c[0], c[1], ran.get(slot, {})) for slot, c in left.items()}
         slot = max(left, key=lambda s: sum(mine[s].values()))  # the first of equals: the table's order
         shared = sorted(set(mine[slot]) & set(taken))
         if shared and slot not in out:
@@ -482,7 +722,15 @@ def settle(chosen, again):
             continue
         taken.update(mine[slot])
         del left[slot]
+    # and what a replacement took off is no loss of the slots that kept what ran either: the table that lost is gone
+    for slot, c in chosen.items():
+        shared = sorted(k for k in taken if slot not in out and c[0] in c[1] and c[1][c[0]]['losses'].get(k[0], {}).get(k[1], 0.0) > 0
+                        and k not in claims(c[0], c[1], ran.get(slot, {})))
+        if shared:
+            out[slot] = shared
+            chosen[slot] = again(slot, shared)
     return out
+
 
 
 # ------------------------------------------------------------- the thresholds
@@ -497,7 +745,7 @@ FILL = {'loop': ['fill_huge=fill_huge_avx2%s+rep=never', 'fill_huge=fill_huge_ss
         'nt': ['fill_huge=fill_huge_avx2%s+rep=4k+nt=1m', 'fill_huge=fill_huge_avx2%s+nt=1m']}
 # a kernel: its loop, whether it has rep, whether it has the stores around the caches
 KERNELS = {'memcpy': {'copy_huge_avx2': ('loop', 1, 1), 'copy_huge_evex512': ('loop64', 1, 0), 'copy_huge_sse2': ('loop16', 0, 0)},
-           'memset': {'fill_huge_avx2': ('loop', 1, 1)}}
+           'memset': {'fill_huge_avx2': ('loop', 1, 1), 'fill_huge_rep': ('loop', 1, 0)}}
 
 
 class Sweep:
@@ -610,6 +858,152 @@ def setting(sweeps):
     return found[1] if found else None
 
 
+def setting_of(u, prim, table):
+    """(kernel, rep, rep_skew or None, nt) of a table of the thresholds' grid (ours/CONFIG.t+SLOT=KERNEL+rep=A[+skew=B]+nt=C),
+    None for another table. nt: math.inf, or ('llc', share)."""
+    slot = 'fill_huge' if prim == 'memset' else 'copy_huge'
+    if not table.startswith(u.pre + slot + '=') or '+rep=' not in table:
+        return None
+    size = lambda t: math.inf if t == 'never' else int(t)  # noqa: E731
+    parts = dict(x.split('=', 1) for x in table[len(u.pre):].split('+'))
+    nt = math.inf if parts['nt'] == 'never' else ('llc', int(parts['nt'].split('/')[0]) / 256)
+    return family_of(parts[slot]), size(parts['rep']), size(parts['skew']) if 'skew' in parts else None, nt
+
+
+def trace_settings(u, prim):
+    """{(kernel, rep, rep_skew or None, nt): {condition: (loss, spread)}} of a run: the thresholds' grid of the plan's
+    version 4 on the traces of the functions it moves (memcpy's and memmove's for the copies, memset's for the fills)
+    and on the mixed trace, each setting to the best of them there, as losses() takes a trace and the mix."""
+    gross = collections.defaultdict(dict)  # trace -> setting -> ns
+    for (p, trace, k), v in u.traces.items():
+        setting = setting_of(u, prim, k) if trace == p and p in (('memset',) if prim == 'memset' else ('memcpy', 'memmove')) else None
+        if setting:
+            gross[trace][setting] = v[0]
+    out = collections.defaultdict(dict)
+    for trace, by in gross.items():
+        stand, noise = u.lib.get((trace, 'noop')), u.noise.get(trace, float('nan'))
+        if not stand or math.isnan(noise):
+            continue
+        best = min(by.values())
+        spread = noise * best
+        if best - stand[0] > spread:
+            for setting, ns in by.items():
+                out[setting]['trace %s' % trace] = ((ns - best - spread) / (best - stand[0]), spread / (best - stand[0]))
+    mix = {setting_of(u, prim, k): r[0] for k, r in u.mix_settings.items() if setting_of(u, prim, k)}
+    if mix and not math.isnan(u.mix_settings_noise):
+        best = min(mix.values())
+        for setting, r in mix.items():
+            out[setting]['the mixed trace'] = (r / best - 1 - u.mix_settings_noise, u.mix_settings_noise)
+    return out
+
+
+def lexmin(vectors, order):
+    """Of {candidate: [(loss, spread, ...)], the worst first} the one whose losses are the least, the worst first: the
+    candidates whose worst loss is not told from the least worst (within the two spreads), of those the ones whose
+    next worst is not told from the least of theirs, and so on down; of the ones left at the end the first by order.
+    The least worst loss alone does not choose where the worst is one condition the candidates share (a size in a
+    state of the caches where they do the same thing): what tells them apart is further down."""
+    left = list(vectors)
+    for i in range(min(len(v) for v in vectors.values())):
+        if len(left) < 2:
+            break
+        best = min(left, key=lambda c: vectors[c][i][0])
+        left = [c for c in left if vectors[c][i][0] - vectors[best][i][0] <= vectors[c][i][1] + vectors[best][i][1]]
+    return min(left, key=order)
+
+
+def choose_thresholds(runs, prim, able):
+    """The large copies' (prim 'memcpy') or fills' ('memset') kernel and thresholds for the machines of one group, by the
+    slots' aim, the least worst loss. A setting is a kernel of able that has thresholds (KERNELS), the size its rep
+    takes over from the loop at (for copies another with the objects at different offsets in their lines), and where
+    the stores around the caches take over: never, or a share of the last cache. Its loss in a cell of a run's sweeps
+    (a mode and a size) is the time of the method it gives there to the best method's measured there, less one and
+    less the run's spread; on a trace and on the mixed trace (the plan's version 4 runs a grid of settings on them:
+    trace_settings()) as a slot's candidate's; a machine's the least of its runs'.
+    Where a run of these has that grid, the settings are the grid's and the choice is lexmin()'s over all the machines'
+    conditions: a sweep's cell is one size in one state of the caches, and the states disagree about a size (a
+    Skylake-SP's rep stosb at 8 KiB..1 MiB is 15..24% ahead of its loop with the lines in L3 and 10..30% behind with
+    them in no cache), so every setting has its worst there; which state a program's calls come in the traces have.
+    Else the settings are the sweeps' sizes, a threshold at a time: the least worst loss, of equal ones the least mean
+    of the machines' worst losses. Of equal ones the latest thresholds.
+    -> {'kernel', 'rep', 'rep_skew' (None: fills), 'nt' (math.inf, or ('llc', share)), 'worst', 'where' (condition,
+    machine), 'mean', 'machines', 'traced' (how many of them have the grid), 'top' (the largest losses: [(loss,
+    condition, machine)])}, or None where no run of these measured the methods of such a kernel."""
+    sweeps = [s for s in (Sweep(u, prim) for u in runs) if s.ok]
+    if prim == 'memset' and 'fill_huge_avx2' in able:
+        # a solver's knowledge: the build of c791c49 had no way to fill_large's own loop past 4 KiB, and what its
+        # outputs have as the fills' loop there is fill_huge_sse2's, 16 bytes a step, not the loop these kernels
+        # leave the sizes below their rep to: such a run says nothing of where rep overtakes the loop
+        sweeps = [s for s in sweeps if s.names.get('loop', '').startswith('fill_huge=fill_huge_avx2')]
+    kernels = [k for k in KERNELS[prim] if k in able and KERNELS[prim][k][1] and sweeps and all(k in s.kernels() for s in sweeps)]
+    if not kernels:
+        return None
+    grid = sorted({n for s in sweeps for n in s.sizes}) + [math.inf]
+    spread = {s.u.name: run_spread(s.u) for s in sweeps}
+    skews = any('warm_skew' in s.modes for s in sweeps)
+    traced = {s.u.name: t for s, t in ((s, trace_settings(s.u, prim)) for s in sweeps) if t}
+
+    def conditions(kernel, a, a_skew, nt, parts=(False, True)):
+        """{machine: {condition: (loss, spread)}} of a setting: a machine's loss the least of its runs'"""
+        conds = collections.defaultdict(dict)
+
+        def put(m, cond, loss, sp):
+            if cond not in conds[m] or loss < conds[m][cond][0]:
+                conds[m][cond] = (max(0.0, loss), sp)
+
+        for s in sweeps:
+            for skewed, x in ((False, a), (True, a_skew)):
+                if skewed in parts and (skews or not skewed):
+                    for ratio, mode, n in s.regrets(kernel, x, nt, skewed):
+                        put(s.u.name.split('~')[0], '%s %s %s' % (prim, mode, size_name(n)), ratio - 1 - spread[s.u.name], spread[s.u.name])
+        for name, settings in traced.items():
+            for cond, (loss, sp) in settings.get((kernel, a, a_skew if prim == 'memcpy' else None, nt), {}).items():
+                put(name.split('~')[0], cond, loss, sp)
+        return conds
+
+    def judged(kernel, a, a_skew, nt, parts=(False, True)):
+        """(the worst loss, where, the mean of the machines' worst, {machine: (worst, condition)}) of a setting"""
+        conds = conditions(kernel, a, a_skew, nt, parts)
+        per = {m: max(((loss, cond) for cond, (loss, _) in cs.items()), default=(0.0, '-')) for m, cs in conds.items()}
+        if not per:
+            return 0.0, ('-', '-'), 0.0, {}
+        top = max(per.items(), key=lambda kv: (kv[1][0], kv[0]))
+        return top[1][0], (top[1][1], top[0]), statistics.mean(v[0] for v in per.values()), per
+
+    def record(kernel, a, a_skew, nt):
+        worst_, where, mean, per = judged(kernel, a, a_skew, nt)
+        every = sorted(((loss, cond, m) for m, cs in conditions(kernel, a, a_skew, nt).items() for cond, (loss, _) in cs.items()), reverse=True)
+        return {'kernel': kernel, 'rep': a, 'rep_skew': a_skew if prim == 'memcpy' and skews else None, 'nt': nt, 'worst': worst_, 'where': where,
+                'mean': mean, 'machines': len(per), 'traced': len({n.split('~')[0] for n in traced}), 'top': every[:4]}
+
+    late = lambda x: (kernels.index(x[0]), -x[1], -(x[2] or 0), x[3] != math.inf, -x[3][1] if x[3] != math.inf else 0)  # noqa: E731
+    if traced:  # the grid the traces have, on every run that has it
+        settings = [x for x in set.intersection(*[set(t) for t in traced.values()]) if x[0] in kernels]
+        if settings:
+            vectors = {}
+            for x in settings:
+                conds = conditions(x[0], x[1], x[2] if x[2] is not None else x[1], x[3])
+                vectors[x] = sorted(((loss, sp, cond, m) for m, cs in conds.items() for cond, (loss, sp) in cs.items()), key=lambda t: (-t[0], t[3], t[2]))
+            pick = lexmin(vectors, late)
+            return record(pick[0], pick[1], pick[2] if pick[2] is not None else pick[1], pick[3])
+    found = None
+    for kernel in kernels:
+        loop, has_rep, has_nt = KERNELS[prim][kernel]
+        nts = [math.inf]  # then a share of the last cache, the latest first: where the lines stop fitting is the cache's size
+        if has_nt and all('nt' in s.methods for s in sweeps) and all(s.u.llc for s in sweeps):
+            nts += [('llc', f) for f in (2.0, 1.0, 0.75, 0.5, 0.25, 0.125)]
+        for nt in nts:
+            a = min(((judged(kernel, a, a, nt, (False,))[::2], -i, a) for i, a in enumerate(grid)))[2]  # of equals the latest
+            # a solver's knowledge: rep movsb is no faster with the objects at different offsets in their lines than at
+            # one (the sweeps have the first warm only, the second cold and in the L3 too): no earlier than there
+            a_skew = min(((judged(kernel, a, x, nt, (True,))[::2], -i, x) for i, x in enumerate(grid) if x >= a))[2] if skews else a
+            worst_, where, mean, per = judged(kernel, a, a_skew, nt)
+            key = (worst_, mean, nt != math.inf, kernels.index(kernel))
+            if found is None or key < found[0]:
+                found = (key, (kernel, a, a_skew, nt))
+    return record(*found[1]) if found else None
+
+
 # ------------------------------------------------------------------ the places
 
 def places(u):
@@ -668,6 +1062,10 @@ def cmd_add(args):
             continue
         if not run.facts.get('brand') or not run.rows['main']:
             print('%s: not an output of strbench (no brand, no rows): left out' % path, file=sys.stderr)
+            bad += 1
+            continue
+        if 'ours.as' in run.facts:
+            print('%s: a trial of the plan as another kind of machine (--as %s), no evidence: left out' % (path, run.facts['ours.as']), file=sys.stderr)
             bad += 1
             continue
         name = re.sub(r'[^a-z0-9-]+', '-', (args.name or run.name()).lower()).strip('-')

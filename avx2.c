@@ -129,20 +129,69 @@ static NOINLINE size_t truffle_scan_long(const u8 *from, const u8 *s, const u8 *
     return truffle_scan(from, s, low, high, members);
 }
 
-#define PCMPISTRI_BLOCKS 128    /* Intel: 2 KiB */
-#define PCMPISTRI_BLOCKS_ZEN 64 /* Zen 5: 1 KiB */
+/* The long scan of a set of one byte (a parser's separator, strstr's first byte of the needle), in the tables' place
+   and called as they are, by a jump with from and s (a call to come back from had the entries push a register on
+   every call, a cycle of the workload's strspn): the aligned 32-byte blocks from `from` on compared with the byte,
+   the first with the bytes before it shifted out. The first index
+   with the byte or the NUL (strcspn), and the first with another byte, which the NUL is (strspn). Not from the
+   text's start: a test of the set's length on entry is a branch a parser's calls do not predict (its sets come one
+   byte and several in turn), eleven cycles a call of the workload's strcspn, a quarter of its time on two
+   Broadwells (2026-11-30); past pcmpistri's share of the text the scan changes its method anyway. */
+static NOINLINE size_t find_byte_or_nul_avx2(const u8 *from, const u8 *s, u8 c) {
+    __m256i needle = _mm256_set1_epi8((char)c);
+    const u8 *a = align_down(from, 32); /* aligned blocks never cross a page */
+    __m256i v = load256a(a);
+    unsigned m = mask256(_mm256_or_si256(_mm256_cmpeq_epi8(v, needle), eq_zero(v))) >> (from - a);
+
+    if (m) {
+        return (size_t)(from - s) + ctz(m);
+    }
+
+    for (;;) {
+        a += 32;
+        v = load256a(a);
+        m = mask256(_mm256_or_si256(_mm256_cmpeq_epi8(v, needle), eq_zero(v)));
+
+        if (m) {
+            return (size_t)(a - s) + ctz(m);
+        }
+    }
+}
+
+static NOINLINE size_t skip_byte_avx2(const u8 *from, const u8 *s, u8 c) {
+    __m256i needle = _mm256_set1_epi8((char)c);
+    const u8 *a = align_down(from, 32);
+    unsigned m = ~mask256(_mm256_cmpeq_epi8(load256a(a), needle)) >> (from - a);
+
+    if (m) {
+        return (size_t)(from - s) + ctz(m);
+    }
+
+    for (;;) {
+        a += 32;
+        m = ~mask256(_mm256_cmpeq_epi8(load256a(a), needle));
+
+        if (m) {
+            return (size_t)(a - s) + ctz(m);
+        }
+    }
+}
+
 #define PCMPISTRM_PAIR_BLOCKS 4 /* 64 bytes */
 
 /* A set of up to 16 bytes: pcmpistri, one load of the set and no tables,
-   over `blocks` 16-byte blocks of text; a set of 17..32 bytes: two pcmpistrm
-   per block over the first PCMPISTRM_PAIR_BLOCKS (a parser's token); the
-   shuffle scan with the tables built from the registers beyond, and the
-   scalar table build for a longer set. pcmpistri runs a block per cycle or
-   so on Intel and the shuffle scan 32 bytes in 1.6 cycles, but the tables
-   cost some 40 cycles; a pcmpistrm pair costs some 13 cycles per block, so
-   the tables win from the fourth block on. Inlined into the four entries: `members` and `blocks`
-   are constants there, so the loops carry no branch on them. */
-ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members, int blocks) {
+   over the first str_params.scan_tables bytes of the text (its whole 16-byte
+   blocks); a set of 17..32 bytes: two pcmpistrm per block over the first
+   PCMPISTRM_PAIR_BLOCKS (a parser's token); the shuffle scan with the tables
+   built from the registers beyond, and the scalar table build for a longer
+   set. The tables cost some 40 cycles and the shuffle scan then takes 32
+   bytes in 1.6; what pcmpistri takes a block is the machine's (a cycle or so
+   on Intel), so the size the tables overtake it at is a threshold of the
+   host's, not a constant here. A pcmpistrm pair costs some 13 cycles per
+   block, so the tables win from the fourth block on. Inlined into the two
+   entries: `members` is a constant there, so the loops carry no branch on
+   it. */
+ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members) {
     const u8 *s = (const u8 *)str, *set = (const u8 *)setstr;
     __m128i set1, set2;
     const u8 *from = s;
@@ -159,7 +208,7 @@ ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members, 
 
         from = after_head(s, valid);
 
-        for (int k = 0; k < blocks; k++, from += 16) {
+        for (size_t blocks = str_params.scan_tables / 16; blocks; blocks--, from += 16) {
             x = load16a(from);
 
             /* the flags of the same pcmpistri: a byte to stop at (CF) or, for
@@ -168,6 +217,11 @@ ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members, 
             if (members ? !_mm_cmpistra(set1, x, CSPN_MODE) : _mm_cmpistrc(set1, x, SPN_MODE)) {
                 return (size_t)(from - s) + (members ? cspn_stop(set1, x) : (unsigned)_mm_cmpistri(set1, x, SPN_MODE));
             }
+        }
+
+        if (z & 2) { /* a set of one byte: its long scan is the compare with the byte, no tables to build */
+            u8 c = (u8)_mm_cvtsi128_si32(set1);
+            return members ? find_byte_or_nul_avx2(from, s, c) : skip_byte_avx2(from, s, c);
         }
 
         return truffle_scan32(from, s, set1, _mm_setzero_si128(), z ? ctz(z) : 16, members);
@@ -205,7 +259,7 @@ size_t strcspn_avx2(const char *str, const char *reject) {
         return str_strlen(str);
     }
 
-    return set_scan(str, reject, 1, PCMPISTRI_BLOCKS);
+    return set_scan(str, reject, 1);
 }
 
 size_t strspn_avx2(const char *str, const char *accept) {
@@ -213,23 +267,7 @@ size_t strspn_avx2(const char *str, const char *accept) {
         return 0;
     }
 
-    return set_scan(str, accept, 0, PCMPISTRI_BLOCKS);
-}
-
-size_t strcspn_avx2_zen(const char *str, const char *reject) {
-    if (!reject[0]) {
-        return str_strlen(str);
-    }
-
-    return set_scan(str, reject, 1, PCMPISTRI_BLOCKS_ZEN);
-}
-
-size_t strspn_avx2_zen(const char *str, const char *accept) {
-    if (!accept[0]) {
-        return 0;
-    }
-
-    return set_scan(str, accept, 0, PCMPISTRI_BLOCKS_ZEN);
+    return set_scan(str, accept, 0);
 }
 
 /* ------------------------------------------------------------ NUL scans */
@@ -686,72 +724,104 @@ static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
     store256(d + n - 128, t0);
 }
 
-/* n > 256: its own function. The loops want a register beyond the
-   caller-saved ones (rbx), and the push and pop it costs at the entry sat on
-   every copy of 65..256 bytes: on Broadwell 1.27x glibc on the trace's
-   129..256-byte calls, where the stores queue for lines in L3 and a store of
-   the prologue waits behind them. */
-static NOINLINE void *copy_loop_avx2(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        /* down from the aligned end; the first 128 bytes and the last 32
-           loaded first and stored after the loop, as the forward one */
-        __m256i h0 = load256(s), h1 = load256(s + 32), h2 = load256(s + 64), h3 = load256(s + 96), tail = load256(s + n - 32);
-        size_t off = n - ((uintptr_t)(d + n) & 31);
+/* 64 < n <= 128: four vectors from the two ends, every load before a store (any overlap). */
+static inline void copy_128(u8 *d, const u8 *s, size_t n) {
+    __m256i x0 = load256(s), x1 = load256(s + 32), y0 = load256(s + n - 64), y1 = load256(s + n - 32);
+    store256(d, x0);
+    store256(d + 32, x1);
+    store256(d + n - 32, y1);
+    store256(d + n - 64, y0);
+}
 
-        while (off > 128) {
-            off -= 128;
-            __m256i x0 = load256(s + off), x1 = load256(s + off + 32), x2 = load256(s + off + 64), x3 = load256(s + off + 96);
-            store256a(d + off, x0);
-            store256a(d + off + 32, x1);
-            store256a(d + off + 64, x2);
-            store256a(d + off + 96, x3);
-        }
+/* 128 < n <= 256: eight. */
+static inline void copy_256(u8 *d, const u8 *s, size_t n) {
+    __m256i x0 = load256(s), x1 = load256(s + 32), x2 = load256(s + 64), x3 = load256(s + 96);
+    __m256i y0 = load256(s + n - 128), y1 = load256(s + n - 96), y2 = load256(s + n - 64), y3 = load256(s + n - 32);
+    store256(d, x0);
+    store256(d + 32, x1);
+    store256(d + 64, x2);
+    store256(d + 96, x3);
+    store256(d + n - 32, y3); /* the tail from the end down: up, 1.25x slower on Broadwell (lines in L3) */
+    store256(d + n - 64, y2);
+    store256(d + n - 96, y1);
+    store256(d + n - 128, y0);
+}
 
-        store256(d + n - 32, tail);
-        store256(d + 96, h3);
-        store256(d + 64, h2);
-        store256(d + 32, h1);
-        store256(d, h0);
-        RETURN_OPAQUE(d);
+void *copy_128_avx2(u8 *d, const u8 *s, size_t n) {
+    copy_128(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+void *copy_256_avx2(u8 *d, const u8 *s, size_t n) {
+    copy_256(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+/* n > 128, s < d < s + n: down from the aligned end; the first 128 bytes and
+   the last 32 loaded first and stored after the loop, as the forward one. The
+   slot the classes' kernels pass a backward overlap to. */
+void *copy_back_avx2(u8 *d, const u8 *s, size_t n) {
+    __m256i h0 = load256(s), h1 = load256(s + 32), h2 = load256(s + 64), h3 = load256(s + 96), tail = load256(s + n - 32);
+    size_t off = n - ((uintptr_t)(d + n) & 31);
+
+    while (off > 128) {
+        off -= 128;
+        __m256i x0 = load256(s + off), x1 = load256(s + off + 32), x2 = load256(s + off + 64), x3 = load256(s + off + 96);
+        store256a(d + off, x0);
+        store256a(d + off + 32, x1);
+        store256a(d + off + 64, x2);
+        store256a(d + off + 96, x3);
     }
 
-    if (n >= REP_THRESHOLD) {
-        return str_table.copy_huge(d, s, n);
-    }
+    store256(d + n - 32, tail);
+    store256(d + 96, h3);
+    store256(d + 64, h2);
+    store256(d + 32, h1);
+    store256(d, h0);
+    RETURN_OPAQUE(d);
+}
 
+/* The loop with its ends: its own function, at the start of its line whatever
+   comes before it (the tests in front had moved it: Broadwell's copies of
+   4..16 KiB 5..17% slower, the same loop), and with the register beyond the
+   caller-saved ones its loop wants (the push and the pop of it at the entry of
+   every copy of 65..256 bytes cost Broadwell 1.27x glibc on the trace's
+   129..256-byte calls). */
+static NOINLINE void *copy_forward(u8 *d, const u8 *s, size_t n) {
     __m256i head = load256(s);
     copy_forward_loop(d, s, n);
     store256(d, head);
     RETURN_OPAQUE(d);
 }
 
-void *copy_large_avx2(u8 *d, const u8 *s, size_t n) {
+/* n > 256: the 32-byte loop. */
+void *copy_loop_avx2(u8 *d, const u8 *s, size_t n) {
+    if (overlap_backward(d, s, n)) {
+        return str_table.copy_back(d, s, n);
+    }
+
+    return copy_forward(d, s, n);
+}
+
+/* n > 64, every class: the vectors of 65..128 and of 129..256 and the loop
+   past them in one kernel, a compare of the length between them. */
+void *copy_mid_avx2(u8 *d, const u8 *s, size_t n) {
     if (n <= 128) {
-        __m256i x0 = load256(s), x1 = load256(s + 32), y0 = load256(s + n - 64), y1 = load256(s + n - 32);
-        store256(d, x0);
-        store256(d + 32, x1);
-        store256(d + n - 32, y1);
-        store256(d + n - 64, y0);
+        copy_128(d, s, n);
         RETURN_OPAQUE(d);
     }
 
     if (n <= 256) {
-        __m256i x0 = load256(s), x1 = load256(s + 32), x2 = load256(s + 64), x3 = load256(s + 96);
-        __m256i y0 = load256(s + n - 128), y1 = load256(s + n - 96), y2 = load256(s + n - 64), y3 = load256(s + n - 32);
-        store256(d, x0);
-        store256(d + 32, x1);
-        store256(d + 64, x2);
-        store256(d + 96, x3);
-        store256(d + n - 32, y3); /* the tail from the end down: up, 1.25x slower on Broadwell (lines in L3) */
-        store256(d + n - 64, y2);
-        store256(d + n - 96, y1);
-        store256(d + n - 128, y0);
+        copy_256(d, s, n);
         RETURN_OPAQUE(d);
     }
 
     return copy_loop_avx2(d, s, n);
 }
 
+/* memcpy and memmove share one body: every short path is overlap-safe, and
+   a class's kernel passes a backward overlap on. Keyed by the length: up to
+   64 bytes here, past them the kernel of the length's class. */
 static inline void *copy(void *dst, const void *src, size_t n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
@@ -764,7 +834,7 @@ static inline void *copy(void *dst, const void *src, size_t n) {
         store256(d, x);
         store256(d + n - 32, y);
     } else {
-        return str_table.copy_large(d, s, n);
+        return str_table.copy[size_class(n)](d, s, n);
     }
 
     return dst;
@@ -778,12 +848,17 @@ void *memmove_avx2(void *dst, const void *src, size_t n) {
     return copy(dst, src, n);
 }
 
-/* The copy around the caches: 128 bytes a step by non-temporal stores from the
-   destination's first line boundary (the lines written without being read
-   first and not kept), the first 64 and the last 128 bytes by ordinary ones
-   after an sfence. Source and destination do not overlap. Its own function,
-   as the loop below. */
-static NOINLINE void *copy_nt(u8 *d, const u8 *s, size_t n) {
+/* n > 256: the copy around the caches, 128 bytes a step by non-temporal
+   stores from the destination's first line boundary (the lines written
+   without being read first and not kept), the first 64 and the last 128 bytes
+   by ordinary ones after an sfence; both ends loaded first (a forward
+   overlap's stores reach the last, and the bytes go up as the loop's: what it
+   reads is past what it wrote). */
+void *copy_nt_avx2(u8 *d, const u8 *s, size_t n) {
+    if (overlap_backward(d, s, n)) {
+        return str_table.copy_back(d, s, n);
+    }
+
     __m256i h0 = load256(s), h1 = load256(s + 32);
     __m256i t0 = load256(s + n - 128), t1 = load256(s + n - 96), t2 = load256(s + n - 64), t3 = load256(s + n - 32);
     size_t skew = 64 - ((uintptr_t)d & 63);
@@ -808,76 +883,6 @@ static NOINLINE void *copy_nt(u8 *d, const u8 *s, size_t n) {
     store256(end + 96, t3);
     store256(d, h0);
     store256(d + 32, h1);
-    RETURN_OPAQUE(d);
-}
-
-/* copy_huge_avx2's loop: its own function, at the start of its line whatever
-   comes before it. Inline, the tests in front had moved it: Broadwell's copies
-   of 4..16 KiB 5..17% slower, the same loop. */
-static NOINLINE void *copy_huge_loop(u8 *d, const u8 *s, size_t n) {
-    __m256i head = load256(s);
-    copy_forward_loop(d, s, n);
-    store256(d, head);
-    RETURN_OPAQUE(d);
-}
-
-/* n >= REP_THRESHOLD, no backward overlap: the loop below the host's rep
-   movsb threshold, str_params.copy_rep with source and destination at one
-   offset in their lines, copy_rep_skew at different ones; rep movsb up to
-   copy_nt, and from there, where nothing overlaps, the stores around the
-   caches (dispatch.c, str_select, has each host's and what they came of). */
-void *copy_huge_avx2(u8 *d, const u8 *s, size_t n) {
-    if (n >= str_params.copy_nt && ((uintptr_t)d > (uintptr_t)s || (uintptr_t)s - (uintptr_t)d >= n)) {
-        return copy_nt(d, s, n);
-    }
-
-    if (n >= ((((uintptr_t)d ^ (uintptr_t)s) & 63) ? str_params.copy_rep_skew : str_params.copy_rep)) {
-        rep_movsb(d, s, n);
-        RETURN_OPAQUE(d);
-    }
-
-    return copy_huge_loop(d, s, n);
-}
-
-/* n >= REP_THRESHOLD: rep stosb, and from str_params.fill_nt on 128 bytes a step
-   by non-temporal stores between ordinary ones at the ends, then an sfence:
-   the lines are written without being read first and leave the caches.
-   Measured on Broadwell (E5-2690 v4, 35 MB of L3; dev/lab/bigfill.py): into
-   lines not in the caches rep stosb fills 6.7 GB/s at every size from 256
-   KiB, these stores 15; into lines it filled just before, rep stosb 23 GB/s
-   up to 4 MiB, 21 at 8 and 16, 14 at 32, 6.7 at 64, these 15. Which way a
-   fill goes its size does not say; over pizdos's programs' calls (dev/lab/
-   pizdos.py trace, rep stosb below each threshold) 8 MiB came out best of 1
-   to 32: the geometric mean 1.005 of rep stosb's time at 1 MiB, 0.997 at 2,
-   0.998 at 4, 0.996 at 8, 1.002 at 16; pdf's 1.5 MB fills, written again
-   right away, 1.24 at 1 MiB and 1.07 at 2 and 4, svg's 15 MB canvases 0.87
-   up to 8 MiB and 1.00 from 16. glibc's threshold there lies between 4 and
-   8 MiB. The host's is in str_params (dispatch.c). */
-void *fill_huge_avx2(u8 *d, int c, size_t n) {
-    if (n < str_params.fill_nt) {
-        rep_stosb(d, c, n);
-        RETURN_OPAQUE(d);
-    }
-
-    __m256i v = _mm256_set1_epi8((char)c);
-    u8 *end = d + n - 128;
-    u8 *p = (u8 *)align_down(d, 32) + 32;
-    store256(d, v);
-
-    NO_UNROLL
-    while (p < end) {
-        _mm256_stream_si256((__m256i *)p, v);
-        _mm256_stream_si256((__m256i *)(p + 32), v);
-        _mm256_stream_si256((__m256i *)(p + 64), v);
-        _mm256_stream_si256((__m256i *)(p + 96), v);
-        p += 128;
-    }
-
-    __asm__ volatile("sfence" : : : "memory");
-    store256(end, v);
-    store256(end + 32, v);
-    store256(end + 64, v);
-    store256(end + 96, v);
     RETURN_OPAQUE(d);
 }
 
@@ -919,22 +924,61 @@ static inline void *fill_loop(u8 *d, __m256i v, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* n > 128: the aligned stores (eight unaligned ones for 129..256,
-   overlapping and crossing lines, measured slower). */
-void *fill_large_avx2(u8 *d, int c, size_t n) {
+/* 128 < n <= 256: eight stores from the two ends. */
+void *fill_256_avx2(u8 *d, int c, size_t n) {
     __m256i v = _mm256_set1_epi8((char)c);
+    store256(d, v);
+    store256(d + 32, v);
+    store256(d + 64, v);
+    store256(d + 96, v);
+    store256(d + n - 32, v);
+    store256(d + n - 64, v);
+    store256(d + n - 96, v);
+    store256(d + n - 128, v);
+    RETURN_OPAQUE(d);
+}
 
-    if (__builtin_expect(n >= str_params.fill_rep, 0)) {
-        return str_table.fill_huge(d, c, n);
+/* n > 128: the aligned stores. */
+void *fill_loop_avx2(u8 *d, int c, size_t n) {
+    return fill_loop(d, _mm256_set1_epi8((char)c), n);
+}
+
+/* n > 256: the fill around the caches, 128 bytes a step by non-temporal
+   stores between ordinary ones at the ends, then an sfence: the lines are
+   written without being read first and leave the caches. Measured on
+   Broadwell (E5-2690 v4, 35 MB of L3; dev/lab/bigfill.py): into lines not in
+   the caches rep stosb fills 6.7 GB/s at every size from 256 KiB, these
+   stores 15; into lines it filled just before, rep stosb 23 GB/s up to 4 MiB,
+   21 at 8 and 16, 14 at 32, 6.7 at 64, these 15. Which way a fill goes its
+   size does not say: the classes that hold this are the host's (dispatch.c,
+   str_classes). */
+void *fill_nt_avx2(u8 *d, int c, size_t n) {
+    __m256i v = _mm256_set1_epi8((char)c);
+    u8 *end = d + n - 128;
+    u8 *p = (u8 *)align_down(d, 32) + 32;
+    store256(d, v);
+
+    NO_UNROLL
+    while (p < end) {
+        _mm256_stream_si256((__m256i *)p, v);
+        _mm256_stream_si256((__m256i *)(p + 32), v);
+        _mm256_stream_si256((__m256i *)(p + 64), v);
+        _mm256_stream_si256((__m256i *)(p + 96), v);
+        p += 128;
     }
 
-    return fill_loop(d, v, n);
+    __asm__ volatile("sfence" : : : "memory");
+    store256(end, v);
+    store256(end + 32, v);
+    store256(end + 64, v);
+    store256(end + 96, v);
+    RETURN_OPAQUE(d);
 }
 
 /* n <= 32 with 16-byte and smaller stores, no upper halves touched; 33..64
    two 32-byte stores (four 16-byte ones measured 1.1-1.2x slower on
    Skylake-SP and Zen 5), 65..128 four, in line: through the kernel they
-   cost 1.1-1.3x. */
+   cost 1.1-1.3x. Past 256 bytes the kernel of the length's class. */
 void *memset_avx2(void *dst, int c, size_t n) {
     u8 *d = (u8 *)dst;
 
@@ -950,7 +994,7 @@ void *memset_avx2(void *dst, int c, size_t n) {
             store256(d + n - 64, v);
         }
     } else if (n <= 256) {
-        /* in line, not through fill_large: file(1)'s 144-byte fill at one
+        /* in line, not through a kernel: file(1)'s 144-byte fill at one
            place, Broadwell 9.16 to 8.44 ns a call of its calls (glibc 8.25) */
         __m256i v = _mm256_set1_epi8((char)c);
         store256(d, v);
@@ -962,7 +1006,7 @@ void *memset_avx2(void *dst, int c, size_t n) {
         store256(d + n - 96, v);
         store256(d + n - 128, v);
     } else {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     return dst;

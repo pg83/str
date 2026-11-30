@@ -415,6 +415,10 @@ class Lower:
         if op in ('ctz_nonzero', 'tzcnt'):
             v = self.emit('cttz', values, values[0].ty, zero_undef=op == 'ctz_nonzero')
             return v if t is values[0].ty else self.convert(v, args[0].type, e.type)
+        if op == 'clz_nonzero':
+            # the zeros above the highest set bit: 63 less its index, which is what the machine's scan gives (bsr),
+            # so the source's 63 ^ clz, the size class of a length, folds to the scan alone
+            return self.emit('xor', [self.emit('bsr', values, t), self.const(t, 63)], t)
         if op == 'bzhi':
             return self.emit('bzhi', [values[0], self.convert(values[1], args[1].type, args[0].type)], t)
         if op == 'splat8' and values[0].const is not None:

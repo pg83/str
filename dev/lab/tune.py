@@ -52,9 +52,9 @@ def main():
             continue
         meta = json.loads((d / 'meta.json').read_text())
         cfg = meta['ours_config']
-        jcc = cfg == 'evex'
         traces = load(d / 'out.csv.gz')
         base = 'ours/%s.t' % cfg
+        jcc = any(k.startswith(base + '+') and k.endswith('_jcc') for ks in traces.values() for k in ks)  # a configuration laid out for the JCC erratum
         # slot -> impl -> {prim: ratio to the base table}
         by_slot = collections.defaultdict(lambda: collections.defaultdict(dict))
         for prim in PRIMITIVES:

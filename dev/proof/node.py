@@ -41,11 +41,12 @@ def table_slots():
 
 def slot_implementations(img, k, nslots):
     """The names of what every configuration's table holds in slot k (str_configs: a name, the needs
-    and their padding, then the table)."""
+    and their padding, then the table, then its thresholds)."""
     word = lambda at, n: int.from_bytes(bytes(img.byte(at + i) for i in range(n)), 'little')  # noqa: E731
-    stride = 16 + 8 * nslots
-    return [img.names.get(word(img.symbols['str_configs'] + stride * j + 16 + 8 * k, 8), '?')
-            for j in range(word(img.symbols['str_nconfigs'], 4))]
+    count = word(img.symbols['str_nconfigs'], 4)
+    stride = img.object_sizes['str_configs'] // count
+    assert stride >= 16 + 8 * nslots
+    return [img.names.get(word(img.symbols['str_configs'] + stride * j + 16 + 8 * k, 8), '?') for j in range(count)]
 
 
 def entry_slot(img, addr):

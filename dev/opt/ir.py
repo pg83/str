@@ -71,7 +71,7 @@ def signed(value, bits):
 TERMINATORS = {'jmp', 'br', 'ret', 'unreachable'}
 # no effect but their result: free to remove when unused, to move, to merge
 PURE = {'add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'ashr', 'icmp', 'zext', 'sext', 'trunc',
-        'p2i', 'i2p', 'ptradd', 'select', 'cttz', 'bzhi', 'phi', 'udiv', 'urem', 'sdiv', 'srem'}
+        'p2i', 'i2p', 'ptradd', 'select', 'cttz', 'bsr', 'bzhi', 'phi', 'udiv', 'urem', 'sdiv', 'srem'}
 # may trap or read memory: not moved past a store, not speculated
 DIVISIONS = {'udiv', 'urem', 'sdiv', 'srem'}
 COMMUTATIVE = {'add', 'mul', 'and', 'or', 'xor'}

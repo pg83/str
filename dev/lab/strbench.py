@@ -17,7 +17,13 @@ its spec, then its rows on the mixed trace; from plan 2 every candidate on the
 mixed trace after it, a batch a phase), MK and M (the matrix: a primitive's
 kernels, then per cell their minimum ns a call in that order), SK and SW (the
 large copies and fills: the kernels, then per size their minimum ns a call),
-E (the end: the lines and bytes before it and their CRC-32).
+from plan 4 R and RT (the reach: for a primitive, a scenario and an alignment
+of the by-size phases the sizes run, slot *, and the sizes at which a call of
+the table that ran got to each slot; for a trace its records and the calls
+each slot took in a pass; from plan 5 a class of a copy or a fill is a slot
+there, copy.12) and the thresholds' grid on the mixed trace after the
+candidates (plan 5: the classes' grid), E (the end: the lines and bytes
+before it and their CRC-32).
 
 The outputs that come back are kept as they are in dev/lab/fleet/ (dev/lab/fleet.py add; .txt.xz,
 which Run reads too), and fleet.py decides from them.
@@ -46,6 +52,10 @@ MIX = {'memcpy': 25, 'memmove': 5, 'memset': 10, 'memcmp': 10, 'strlen': 20, 'st
        'memchr': 5, 'strnlen': 1}
 
 
+# the phases of the grid on the mixed trace: plan 4's thresholds, plan 5's classes
+GRID = ('the thresholds on the mixed trace', "the classes' grid on the mixed trace")
+
+
 class Run:
     """One output, parsed."""
 
@@ -59,6 +69,9 @@ class Run:
         self.rows = {'main': [], 'second': []}  # the CSV rows, by CPU
         self.tuned = {}                          # cpu -> (spec, [TS rows], [rows of its mixed trace])
         self.mixed = {'main': [], 'second': []}  # the candidates on the mixed trace: the batches, {table: (min, med)} each (plan 2)
+        self.mixed_settings = {'main': [], 'second': []}  # the thresholds' grid there, the same (plan 4)
+        self.reach = {}        # (primitive, scenario, alignment, size) -> the slots a call got to (plan 4); a point not there was not counted
+        self.trace_reach = {}  # trace -> {slot: the calls it took in a pass}
         self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
         where, phase, kernels_of, sweep_of = 'main', '', {}, {}
         body = data
@@ -76,6 +89,8 @@ class Run:
                 self.phases.append((int(t), phase))
                 if phase.startswith('the candidates on the mixed trace'):
                     self.mixed[where].append({})
+                elif phase.startswith(GRID):
+                    self.mixed_settings[where].append({})
             elif kind == 'F':
                 _, key, value = line.split(',', 2)
                 self.facts[key] = value
@@ -97,6 +112,15 @@ class Run:
                 f = line.split(',')
                 for k, v in zip(kernels_of.get(f[1], []), f[6:]):
                     self.matrix.append((f[1], f[2], f[3], int(f[4]), f[5], k, float(v)))
+            elif kind == 'R':
+                _, prim, scen, align, slot, ns = line.split(',', 5)
+                for n in ns.split():
+                    at = self.reach.setdefault((prim, scen, align, int(n)), set())
+                    if slot != '*':
+                        at.add(slot)
+            elif kind == 'RT':
+                _, trace, _, calls = line.split(',', 3)
+                self.trace_reach[trace] = {x.split('=')[0]: int(x.split('=')[1]) for x in calls.split(';') if x}
             elif kind == 'SK':
                 f = line.split(',')
                 sweep_of[(f[1], f[2])] = f[4:]
@@ -111,6 +135,8 @@ class Run:
                     self.tuned.setdefault(where, ['', [], []])[2].append(row)
                 elif phase.startswith('the candidates on the mixed trace'):
                     self.mixed[where][-1][row['kernel']] = (float(row['min_ns']), float(row['med_ns']))
+                elif phase.startswith(GRID):
+                    self.mixed_settings[where][-1][row['kernel']] = (float(row['min_ns']), float(row['med_ns']))
                 else:
                     self.rows[where].append(row)
         self.body = body

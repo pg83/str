@@ -17,7 +17,7 @@ CALLEE_SAVED = ['rbx', 'rbp', 'r12', 'r13', 'r14', 'r15']
 ARG_GPR = ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9']
 FLAGS = 'flags'
 # instructions that write the flags (besides those listing FLAGS as an implicit definition)
-FLAG_WRITERS = {'add', 'sub', 'and', 'or', 'xor', 'neg', 'inc', 'dec', 'cmp', 'test', 'shl', 'shr', 'sar', 'bsf', 'tzcnt',
+FLAG_WRITERS = {'add', 'sub', 'and', 'or', 'xor', 'neg', 'inc', 'dec', 'cmp', 'test', 'shl', 'shr', 'sar', 'bsf', 'bsr', 'tzcnt',
                 'popcnt', 'imul', 'bt', 'bts', 'btr', 'btc', 'ptest', 'vptest', 'kortestb', 'kortestw', 'kortestd', 'kortestq',
                 'pcmpistri', 'vpcmpistri', 'pcmpistrm', 'vpcmpistrm', 'bzhi', 'cpuid', 'xgetbv'}
 # those whose zero flag tells whether their result is zero

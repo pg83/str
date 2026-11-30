@@ -9,7 +9,7 @@
  *   flat    ours with 33..64 and 65..128 as paths of their own (glibc);
  *   jump    a table of the paths by the highest bit of n: one indirect
  *           branch instead of a tree.
- * Beyond 128 bytes all go to the fill_large kernel.
+ * Beyond 128 bytes all go to the kernel of the length's class.
  */
 #include <immintrin.h>
 #include <stdint.h>
@@ -96,7 +96,7 @@ void *kl_memset_avx2_llvm(void *dst, int c, size_t n) {
         return dst;
     }
 
-    return str_table.fill_large(d, c, n);
+    return str_table.fill[size_class(n)](d, c, n);
 }
 
 void *kl_memset_avx2_gpr(void *dst, int c, size_t n) {
@@ -138,7 +138,7 @@ void *kl_memset_avx2_gpr(void *dst, int c, size_t n) {
         return dst;
     }
 
-    return str_table.fill_large(d, c, n);
+    return str_table.fill[size_class(n)](d, c, n);
 }
 
 void *kl_memset_avx2_flat(void *dst, int c, size_t n) {
@@ -183,11 +183,11 @@ void *kl_memset_avx2_flat(void *dst, int c, size_t n) {
         return dst;
     }
 
-    return str_table.fill_large(d, c, n);
+    return str_table.fill[size_class(n)](d, c, n);
 }
 
 /* n's highest bit picks the path: 0 (n == 0), 1, 2..3, 4..7, 8..15, 16..31,
-   32..63, 64..127, and the rest. */
+   32..63, 64..128 (128 with them: the classes' kernels take a fill past it), and the rest. */
 void *kl_memset_avx2_jump(void *dst, int c, size_t n) {
     static const void *const go[] = {&&z, &&b1, &&b2, &&b4, &&b8, &&b16, &&b32, &&b64};
     u8 *d = dst;
@@ -195,11 +195,11 @@ void *kl_memset_avx2_jump(void *dst, int c, size_t n) {
     __m256i v;
     unsigned k = n ? 64 - (unsigned)__builtin_clzll(n) : 0; /* 1 + the highest bit */
 
-    if (k > 7) {
-        return str_table.fill_large(d, c, n);
+    if (n > 128) {
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
-    goto *go[k];
+    goto *go[k > 7 ? 7 : k];
 b1:
     d[0] = (u8)c;
 z:
@@ -299,7 +299,7 @@ void *kl_memset_avx2_few(void *dst, int c, size_t n) {
     }
 
     if (n >= 4096) {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     return fill_few(d, v, n);
@@ -314,7 +314,7 @@ void *kl_memset_avx2_few2(void *dst, int c, size_t n) {
     }
 
     if (n >= 4096) {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     __m256i v = _mm256_set1_epi8((char)c);

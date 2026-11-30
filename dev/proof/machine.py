@@ -231,6 +231,7 @@ class Image:
         self.sections = [s for s in e.sections if s.addr and s.type in ('SHT_PROGBITS', 'SHT_NOBITS')]
         self.symbols = {s.name: s.value for s in e.symbols if s.name and s.type in ('STT_FUNC', 'STT_OBJECT', 'STT_NOTYPE')}
         self.sizes = {s.name: s.size for s in e.symbols if s.name and s.type == 'STT_FUNC'}
+        self.object_sizes = {s.name: s.size for s in e.symbols if s.name and s.type == 'STT_OBJECT'}
         self.names = {}
         for s in e.symbols:
             if s.name and s.type in ('STT_FUNC', 'STT_NOTYPE') and s.value:
@@ -1058,6 +1059,18 @@ class Machine:
         x = op_value(self, st, j, ops[1], w)
         self.fresh_n += 1
         r = S.ite(S.is_zero(x), var('%sbsf%d' % (st.fresh, self.fresh_n), w), tzcnt(x))
+        st.flags = {'ZF': S.is_zero(x), 'CF': None, 'SF': None, 'OF': None, 'PF': None}
+        write_reg(st, ops[0]['reg'], r)
+
+    def i_bsr(self, st, j, ops):
+        """The highest set bit; with a zero source the destination is left
+        undefined (an unknown value here) and ZF set."""
+        w = opw(ops[0])
+        x = op_value(self, st, j, ops[1], w)
+        self.fresh_n += 1
+        r = var('%sbsr%d' % (st.fresh, self.fresh_n), w)
+        for i in range(w):  # the last match wins: the highest set bit
+            r = S.ite(S.is_zero(S.extract(x, i, i)), r, S.const(w, i))
         st.flags = {'ZF': S.is_zero(x), 'CF': None, 'SF': None, 'OF': None, 'PF': None}
         write_reg(st, ops[0]['reg'], r)
 

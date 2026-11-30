@@ -265,6 +265,9 @@ class Simplifier:
             if not op.attrs.get('zero_undef') and self.facts.nonzero(a):
                 op.attrs['zero_undef'] = True
             return None
+        if k == 'bsr':
+            a = op.args[0]
+            return self.fn.const(op.ty, a.const.bit_length() - 1) if a.const else None
         if k == 'bzhi':
             x, n = op.args
             if n.const is not None:

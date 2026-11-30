@@ -147,6 +147,10 @@ def check_function(name, start, code, changes):
         if j['mnemonic'] in ('call', 'jmp') and j['ops']:
             below, to = cfa if j['mnemonic'] == 'call' else cfa - 8, j['ops'][0]
             if to['kind'] == 'Memory':
+                if to['mem']['index'] != 'none':
+                    # the kernel of a length's class: the table's address in a register (the lea before the jump), the class its index
+                    j['via'] = next((q for q in reversed(insns[:insns.index(j)]) if q['mnemonic'] == 'lea' and q['ops'][0]['kind'] == 'Register' and
+                                     q['ops'][0]['reg'] == to['mem']['base'] and q['ops'][1]['mem'].get('rip_rel')), None)
                 calls.append((below, j))
             elif to['kind'] != 'NearBranch':
                 fail('%s+%#x: %s goes where a register says' % (name, here, j['gas']))
@@ -197,19 +201,31 @@ def check_function(name, start, code, changes):
     return deepest, calls
 
 
+CLASSES = 64  # common.h's STR_CLASSES: the slots a class's jump may go through, from the one its displacement names
+
+
 def through_table(elf, text, rodata, j):
     """Where a call or a jump through memory may go: the memory is a slot of str_table, and
-    the slot is any configuration's."""
+    the slot is any configuration's; or, the kernel of a length's class (the table's address
+    in a register, the class its index), any of the slots of the classes."""
     by_name = {s.name: s for s in elf.symbols if s.type == 'STT_OBJECT'}
-    table, configs = by_name.get('str_table'), by_name.get('str_configs')
-    r = next((r for r in elf.relocs.get(text, []) if j['offset'] <= r.offset < j['offset'] + j['len']), None)
-    if r is None or table is None or configs is None or elf.symbols[r.symbol].name != 'str_table':
+    table, configs, count = by_name.get('str_table'), by_name.get('str_configs'), by_name.get('str_nconfigs')
+    names = j.get('via') or j  # the instruction that names the table
+    r = next((r for r in elf.relocs.get(text, []) if names['offset'] <= r.offset < names['offset'] + names['len']), None)
+    if r is None or table is None or configs is None or count is None or elf.symbols[r.symbol].name != 'str_table':
         return None
-    slot = r.addend + j['offset'] + j['len'] - r.offset
-    if slot % 8 or not 0 <= slot < table.size:
+    slot = r.addend + names['offset'] + names['len'] - r.offset
+    slots = [slot]
+    if names is not j:
+        mem = j['ops'][0]['mem']
+        if mem['scale'] != 8:
+            return None
+        slots = [slot + mem['disp'] + 8 * k for k in range(CLASSES)]
+    if any(x % 8 or not 0 <= x < table.size for x in slots):
         return None
-    each = 16 + table.size      # a configuration: its name, its needs, its table
-    places = {table.value + slot} | {configs.value + k * each + 16 + slot for k in range(configs.size // each)}
+    # a configuration: its name, its needs, its table, then its thresholds; as many of them as str_nconfigs says
+    each = configs.size // int.from_bytes(elf.sections[rodata].data[count.value:count.value + 4], 'little')
+    places = {table.value + x for x in slots} | {configs.value + k * each + 16 + x for k in range(configs.size // each) for x in slots}
     return [elf.symbols[q.symbol].value + q.addend for q in elf.relocs.get(rodata, []) if q.offset in places]
 
 

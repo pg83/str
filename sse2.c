@@ -163,49 +163,101 @@ static void *copy_backward(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* n > 64. */
-void *copy_large_sse2(u8 *d, const u8 *s, size_t n) {
+/* 64 < n <= 128: eight vectors from the two ends, every load before a store (any overlap). */
+static inline void copy_128(u8 *d, const u8 *s, size_t n) {
+    __m128i x0 = load16(s), x1 = load16(s + 16), x2 = load16(s + 32), x3 = load16(s + 48);
+    __m128i y0 = load16(s + n - 64), y1 = load16(s + n - 48), y2 = load16(s + n - 32), y3 = load16(s + n - 16);
+    store16(d, x0);
+    store16(d + 16, x1);
+    store16(d + 32, x2);
+    store16(d + 48, x3);
+    store16(d + n - 64, y0);
+    store16(d + n - 48, y1);
+    store16(d + n - 32, y2);
+    store16(d + n - 16, y3);
+}
+
+void *copy_128_sse2(u8 *d, const u8 *s, size_t n) {
+    copy_128(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+/* n > 128, s < d < s + n: the slot the classes' kernels pass a backward overlap to. */
+void *copy_back_sse2(u8 *d, const u8 *s, size_t n) {
+    return copy_backward(d, s, n);
+}
+
+/* n > 128: the 16-byte loop. */
+void *copy_loop_sse2(u8 *d, const u8 *s, size_t n) {
+    if (overlap_backward(d, s, n)) {
+        return str_table.copy_back(d, s, n);
+    }
+
+    return copy_forward(d, s, n);
+}
+
+/* n > 64, every class: the vectors of 65..128 and the loop past them in one kernel. */
+void *copy_mid_sse2(u8 *d, const u8 *s, size_t n) {
     if (n <= 128) {
-        __m128i x0 = load16(s), x1 = load16(s + 16), x2 = load16(s + 32), x3 = load16(s + 48);
-        __m128i y0 = load16(s + n - 64), y1 = load16(s + n - 48), y2 = load16(s + n - 32), y3 = load16(s + n - 16);
-        store16(d, x0);
-        store16(d + 16, x1);
-        store16(d + 32, x2);
-        store16(d + 48, x3);
-        store16(d + n - 64, y0);
-        store16(d + n - 48, y1);
-        store16(d + n - 32, y2);
-        store16(d + n - 16, y3);
+        copy_128(d, s, n);
         RETURN_OPAQUE(d);
     }
 
+    return copy_loop_sse2(d, s, n);
+}
+
+/* n > 128: rep movsb, whatever the unit of the classes beside it. A forward overlap is the instruction's own
+   (the bytes go up); closer than a line it copies them a byte at a time, as it does where it was the huge
+   copies' middle path. */
+void *copy_rep(u8 *d, const u8 *s, size_t n) {
     if (overlap_backward(d, s, n)) {
-        return copy_backward(d, s, n);
+        return str_table.copy_back(d, s, n);
     }
 
-    if (n >= REP_THRESHOLD) {
-        return str_table.copy_huge(d, s, n);
+    rep_movsb(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+/* n > 256: the copy around the caches, 64 bytes a step by non-temporal stores from the destination's first line
+   boundary, the first and the last 64 bytes by ordinary ones after an sfence; both ends loaded first (a forward
+   overlap's stores reach the last, and the bytes go up as the loop's: what it reads is past what it wrote). */
+void *copy_nt_sse2(u8 *d, const u8 *s, size_t n) {
+    if (overlap_backward(d, s, n)) {
+        return str_table.copy_back(d, s, n);
     }
 
-    return copy_forward(d, s, n);
-}
+    __m128i h0 = load16(s), h1 = load16(s + 16), h2 = load16(s + 32), h3 = load16(s + 48);
+    __m128i t0 = load16(s + n - 64), t1 = load16(s + n - 48), t2 = load16(s + n - 32), t3 = load16(s + n - 16);
+    size_t skew = 64 - ((uintptr_t)d & 63);
+    u8 *dp = d + skew, *end = d + n - 64;
+    const u8 *sp = s + skew;
 
-/* ---------------------------------------------------- huge copy and fill */
+    NO_UNROLL
+    while (dp < end) {
+        __m128i x0 = load16(sp), x1 = load16(sp + 16), x2 = load16(sp + 32), x3 = load16(sp + 48);
+        _mm_stream_si128((__m128i *)dp, x0);
+        _mm_stream_si128((__m128i *)(dp + 16), x1);
+        _mm_stream_si128((__m128i *)(dp + 32), x2);
+        _mm_stream_si128((__m128i *)(dp + 48), x3);
+        dp += 64;
+        sp += 64;
+    }
 
-/* n >= REP_THRESHOLD, no backward overlap: the vector loops of this unit,
-   and the string instructions, which dispatch.c puts in the slots of the
-   hosts whose rep movsb/stosb are fast (ERMS). */
-void *copy_huge_sse2(u8 *d, const u8 *s, size_t n) {
-    return copy_forward(d, s, n);
-}
-
-void *fill_huge_rep(u8 *d, int c, size_t n) {
-    rep_stosb(d, c, n);
+    __asm__ volatile("sfence" : : : "memory");
+    store16(end, t0);
+    store16(end + 16, t1);
+    store16(end + 32, t2);
+    store16(end + 48, t3);
+    store16(d, h0);
+    store16(d + 16, h1);
+    store16(d + 32, h2);
+    store16(d + 48, h3);
     RETURN_OPAQUE(d);
 }
 
 /* memcpy and memmove share one body: every short path is overlap-safe, and
-   the large path picks the direction by overlap. */
+   a class's kernel passes a backward overlap on. Keyed by the length: up to
+   64 bytes here, past them the kernel of the length's class. */
 static inline void *copy(void *dst, const void *src, size_t n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
@@ -215,7 +267,7 @@ static inline void *copy(void *dst, const void *src, size_t n) {
     } else if (n <= 64) {
         copy_33_64(d, s, n);
     } else {
-        return str_table.copy_large(d, s, n);
+        return str_table.copy[size_class(n)](d, s, n);
     }
 
     return dst;
@@ -257,19 +309,43 @@ static inline void *fill_loop(u8 *d, __m128i v, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* n > 64. */
-void *fill_large_sse2(u8 *d, int c, size_t n) {
-    __m128i v = splat16(c);
-
-    if (n >= str_params.fill_rep) {
-        return str_table.fill_huge(d, c, n);
-    }
-
-    return fill_loop(d, v, n);
+/* n > 128 (the loop takes anything above 32). */
+void *fill_loop_sse2(u8 *d, int c, size_t n) {
+    return fill_loop(d, splat16(c), n);
 }
 
-void *fill_huge_sse2(u8 *d, int c, size_t n) {
-    return fill_loop(d, splat16(c), n);
+/* rep stosb, whatever the unit of the classes beside it. */
+void *fill_rep(u8 *d, int c, size_t n) {
+    rep_stosb(d, c, n);
+    RETURN_OPAQUE(d);
+}
+
+/* n > 256: the fill around the caches, 64 bytes a step by non-temporal stores from the first line boundary, the
+   first and the last 64 bytes by ordinary ones, the last after an sfence. */
+void *fill_nt_sse2(u8 *d, int c, size_t n) {
+    __m128i v = splat16(c);
+    u8 *end = d + n - 64;
+    u8 *p = (u8 *)align_down(d, 64) + 64;
+    store16(d, v);
+    store16(d + 16, v);
+    store16(d + 32, v);
+    store16(d + 48, v);
+
+    NO_UNROLL
+    while (p < end) {
+        _mm_stream_si128((__m128i *)p, v);
+        _mm_stream_si128((__m128i *)(p + 16), v);
+        _mm_stream_si128((__m128i *)(p + 32), v);
+        _mm_stream_si128((__m128i *)(p + 48), v);
+        p += 64;
+    }
+
+    __asm__ volatile("sfence" : : : "memory");
+    store16(end, v);
+    store16(end + 16, v);
+    store16(end + 32, v);
+    store16(end + 48, v);
+    RETURN_OPAQUE(d);
 }
 
 void *memset_sse2(void *dst, int c, size_t n) {
@@ -290,7 +366,7 @@ void *memset_sse2(void *dst, int c, size_t n) {
         store16(d + n - 32, v);
         store16(d + n - 16, v);
     } else {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     return dst;

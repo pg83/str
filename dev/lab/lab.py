@@ -49,7 +49,7 @@ sys.path.insert(0, str(HERE))
 from deps import lock as deps_lock  # noqa: E402  the pinned commits, for strbench's notices
 import parts  # noqa: E402  the other libraries, each a part the build keeps
 from parts import DERIVED, ISA_FLAGS, ISLAND_INIT, LLVM_LEVELS, PRIMS, nm, run  # noqa: E402
-SLOTS = PRIMS + ['copy_large', 'fill_large', 'memcmp_large', 'strlen_tail', 'strcmp_tail', 'strcpy_long', 'copy_huge', 'fill_huge', 'memchr_large', 'strnlen_large']
+SLOTS = PRIMS + ['memcmp_large', 'strlen_tail', 'strcmp_tail', 'strcpy_long', 'memchr_large', 'strnlen_large', 'copy_back', 'copy_nt', 'fill_nt']  # the classes' are common.h's list
 ISA_NEEDS = {'sse2': [], 'ssse3': ['F_SSSE3'], 'sse42': ['F_SSE42'], 'avx2': ['F_AVX2'], 'evex': ['F_AVX512'], 'evex512': ['F_AVX512'], 'rep': []}
 def needs_of(variant):
     """Features a variant needs, from the tokens of its name (glibc's and asmlib's conventions)."""
@@ -126,7 +126,7 @@ def slot_of(sym):
     a JCC configuration's slots by that name)."""
     unit, _, plain = sym.rpartition('.')
     for s in sorted(SLOTS, key=len, reverse=True):
-        m = re.match(r'^%s_(sse2|sse42|avx2|evex|evex512|rep)(_zen)?(_jcc)?$' % s, plain)
+        m = re.match(r'^%s_(sse2|sse42|avx2|evex|evex512|rep)(_jcc)?$' % s, plain)
         if m:
             if unit == 'jcc':
                 return s, ISA_NEEDS[m.group(1)], 0, plain + '_jcc'
@@ -280,8 +280,8 @@ def main():
     # the baseline: every symbol prefixed base_ but its calls out of the library (memcpy), its .text
     # at a page as ours is (an older revision's at 64 lay wherever the link put it: an A/B of two
     # layouts moved with the binary's, 0.997 and 1.06 of it on the Zen 5's mixed trace)
-    base_lib, base_gen = [], ['const struct str_config *const kl_base_configs = 0;', 'const unsigned kl_base_nconfigs = 0;',
-                              'struct str_table *const kl_base_table = 0;', 'const char kl_base_rev[] = "";']
+    base_lib, base_gen = [], ['const struct str_config *const kl_base_configs = 0;', 'const unsigned *const kl_base_count = 0;',
+                              'const unsigned kl_base_bytes = 0;', 'void *const kl_base_table = 0;', 'const unsigned kl_base_table_bytes = 0;', 'const char kl_base_rev[] = "";']
     if args.base:
         a = work / 'base.a'
         run(['llvm-objcopy', '--prefix-symbols=base_', '--set-section-alignment', '.text=4096', args.base, a], work, 'base-prefix')
@@ -292,14 +292,15 @@ def main():
             run(['llvm-objcopy', *['--redefine-sym=base_%s=%s' % (s, s) for s in external], a], work, 'base-externals')
         size = {s: int(defined[s][1], 16) for s in ('str_configs', 'str_table')}
         base_lib = [a]
-        # the tables must have this revision's layout: kbench reads its configurations as ours
-        base_gen = ['extern const struct str_config base_str_configs[];', 'extern struct str_table base_str_table;',
-                    '_Static_assert(%d == sizeof(struct str_table), "the base revision\'s struct str_table differs from this one\'s");' % size['str_table'],
-                    '_Static_assert(%d %% sizeof(struct str_config) == 0, "the base revision\'s struct str_config differs from this one\'s");'
-                    % size['str_configs'],
+        # the tables must have this revision's layout: kbench reads its configurations' names, needs and tables as ours;
+        # what a configuration has past its table is that revision's (none, or its thresholds): each as long as it is there
+        # its struct str_table is its own too (the revisions before the classes had a slot a kernel): its bytes, as long as it is
+        base_gen = ['extern const struct str_config base_str_configs[];', 'extern char base_str_table[];',
+                    'extern const unsigned base_str_nconfigs;',
                     'const struct str_config *const kl_base_configs = base_str_configs;',
-                    'const unsigned kl_base_nconfigs = %d / sizeof(struct str_config);' % size['str_configs'],
-                    'struct str_table *const kl_base_table = &base_str_table;', 'const char kl_base_rev[] = "%s";' % (args.base_rev_file.read_text().strip() if args.base_rev_file else '')]
+                    'const unsigned *const kl_base_count = &base_str_nconfigs;', 'const unsigned kl_base_bytes = %d;' % size['str_configs'],
+                    'void *const kl_base_table = base_str_table;', 'const unsigned kl_base_table_bytes = %d;' % size['str_table'],
+                    'const char kl_base_rev[] = "%s";' % (args.base_rev_file.read_text().strip() if args.base_rev_file else '')]
 
     # strbench's variants of ours: each library whole, its names prefixed (nothing of it
     # refers outside: libstr takes no name from outside)
@@ -370,6 +371,10 @@ def main():
     gen += ['    {(int)(offsetof(struct str_table, %s) / sizeof(void *)), "%s", kl_s%d, %s, %d},' % (sl, shown_name, i, '|'.join(n) or '0', spec)
             for i, (sl, s, n, spec, shown_name) in enumerate(slots)]
     gen += ['};', 'const unsigned kl_nslots = %d;' % len(slots)]
+    twins = sorted(sym for sym in set(nm(ours, '--defined-only', '-g')) if sym.startswith('jcc.'))  # every padded twin, by its plain name
+    gen += ['extern char kl_t%d[] __asm__("%s");' % (i, sym) for i, sym in enumerate(twins)]
+    gen += ['const KlTwin kl_twins[%d] = {%s};' % (max(1, len(twins)), ', '.join('{"%s", kl_t%d}' % (sym[len('jcc.'):], i) for i, sym in enumerate(twins)) or '{0}'),
+            'const unsigned kl_ntwins = %d;' % len(twins)]
     for i, d in enumerate(derived):
         gen.append('extern char kl_e%d[] __asm__("%s");' % (i, d[1]))
     gen.append('const KlDerived kl_derived[] = {')

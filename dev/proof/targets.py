@@ -40,9 +40,9 @@ FUNCS = {
     'strcat': {'sse2': 'sse2.strcat_sse2', 'sse42': 'sse42.strcat_sse2', 'avx2': 'avx2.strcat_avx2', 'evex': 'evex.strcat_evex',
                'evex512': 'evex512.strcat_evex'},
     'strspn': {'sse2': 'sse2.strspn_sse2', 'sse42': 'sse42.strspn_sse42', 'avx2': 'avx2.strspn_avx2', 'evex': 'evex.strspn_avx2',
-               'evex512': 'evex512.strspn_avx2_zen'},
+               'evex512': 'evex512.strspn_avx2'},
     'strcspn': {'sse2': 'sse2.strcspn_sse2', 'sse42': 'sse42.strcspn_sse42', 'avx2': 'avx2.strcspn_avx2', 'evex': 'evex.strcspn_avx2',
-                'evex512': 'evex512.strcspn_avx2_zen'},
+                'evex512': 'evex512.strcspn_avx2'},
 }
 # the long sets (more than 32 bytes) of the same functions, a spec of their own
 FUNCS['strspn_long'] = dict(FUNCS['strspn'])

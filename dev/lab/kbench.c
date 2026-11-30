@@ -70,10 +70,11 @@ static void out(const char *fmt, ...) {
 
 static const char *PN[P_N] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen"};
 static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen",
-                              "copy_large", "fill_large", "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "copy_huge", "fill_huge", "memchr_large",
-                              "strnlen_large"};
-#define NSLOTS ((int)(sizeof(struct str_table) / sizeof(void *)))
+                              "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "copy_back", "copy_nt",
+                              "fill_nt"};
 #define SLOT(f) ((int)(offsetof(struct str_table, f) / sizeof(void *)))
+#define NSLOTS SLOT(copy) /* the slots before the classes': a copy's and a fill's classes are the table's last, str_kernels has their kernels */
+#define NPOINTERS ((int)(sizeof(struct str_table) / sizeof(void *)))
 
 typedef void *(*f_cpy)(void *, const void *, size_t);
 typedef void *(*f_set)(void *, int, size_t);
@@ -101,6 +102,20 @@ static const char *DN[D_N] = {"bcmp", "bcopy", "bzero", "mempcpy", "strncat", "s
 
 static unsigned host;
 static char brand[49];
+/* --as FACTS: the run as a host of these facts would have it (str_host's bits, as dispatch tells them): its kind's
+   configuration and thresholds, and no code past them. To try the plan on the kinds of machine the lab has none of:
+   the times are this machine's, not such a host's. */
+static unsigned as_facts = ~0u;
+
+static unsigned ours_host(void) {
+    return as_facts == ~0u ? str_host() : as_facts;
+}
+
+static struct str_config as_config; /* that kind's, its classes as this machine's L3 has them */
+
+static const struct str_config *ours_config(void) {
+    return as_facts == ~0u ? str_choose() : &as_config;
+}
 
 /* sched_setaffinity by its number: <sched.h> with _GNU_SOURCE wants the kernel's
    headers, which Debian's libc6-dev does not carry */
@@ -196,7 +211,8 @@ typedef struct {
     unsigned needs;
     int ours;
     struct str_table table;
-    struct str_table *tgt; /* where installing it writes: str_table, or the base revision's (0: str_table) */
+    struct str_table *tgt; /* where installing it writes: str_table, or a variant's of ours (0: str_table) */
+    const void *base;      /* the base revision's table, its own struct (kl_base_table_bytes of it): installed as its bytes */
     int status; /* 0 untested, 1 valid, -1 failed, -2 not for this host */
     char why[160];
     double est;   /* ns per call, for the batch size */
@@ -207,6 +223,7 @@ typedef struct {
     double own;     /* the median ns a call on its primitive's own trace (0: not run) */
     int params;     /* the sweeps' variants of ours: pv the copies' and fills' thresholds while it runs */
     struct str_params pv;
+    int trusted; /* not validated here: at the validation's sizes (to 12289 bytes) it runs what another kernel does, validated as that */
 } Kernel;
 
 static Kernel *K;
@@ -224,6 +241,28 @@ static Kernel *add_kernel(void) {
     Kernel *k = &K[NK++];
     memset(k, 0, sizeof *k);
     return k;
+}
+
+/* str_params.scan_tables as the plan tries it, and a table's name with one: ours/CONFIG.t+scan_tables=N */
+static const size_t SHARES[] = {0, 256, 512, 1024, 2048, 4096, SIZE_MAX};
+#define NSHARES ((int)(sizeof SHARES / sizeof *SHARES))
+
+static void share_name(char *name, size_t cap, size_t share) {
+    if (share == SIZE_MAX) {
+        snprintf(name, cap, "ours/%s.t+scan_tables=never", base_config->name);
+    } else {
+        snprintf(name, cap, "ours/%s.t+scan_tables=%zu", base_config->name, share);
+    }
+}
+
+/* The base revision's configurations (lab.py --base): as many as it says, each as long as it is there. The name, the
+   needs and the table lie as ours do; what follows the table is that revision's own. */
+static unsigned base_nconfigs(void) {
+    return kl_base_count ? *kl_base_count : 0;
+}
+
+static const struct str_config *base_cfg(unsigned c) {
+    return (const struct str_config *)(const void *)((const char *)kl_base_configs + c * (kl_base_bytes / *kl_base_count));
 }
 
 static const char *slot_fn_name(int slot, void *fn) {
@@ -277,8 +316,7 @@ static int prim_slots(int p, int *out) {
     out[n++] = p;
 
     switch (p) {
-    case P_MEMCPY: case P_MEMMOVE: out[n++] = SLOT(copy_large); out[n++] = SLOT(copy_huge); break;
-    case P_MEMSET: out[n++] = SLOT(fill_large); out[n++] = SLOT(fill_huge); break;
+    case P_MEMCPY: case P_MEMMOVE: out[n++] = SLOT(copy_back); break; /* and the classes of a copy, of a fill for memset: class_slots() */
     case P_MEMCMP: out[n++] = SLOT(memcmp_large); break;
     case P_STRLEN: out[n++] = SLOT(strlen_tail); break;
     case P_STRCPY: out[n++] = SLOT(strcpy_long); break;
@@ -292,6 +330,50 @@ static int prim_slots(int p, int *out) {
     return n;
 }
 
+/* The classes a primitive's calls go through: the table's copy[] or fill[], null for the others */
+static void *const *class_slots(const struct str_table *t, int p) {
+    return p == P_MEMCPY || p == P_MEMMOVE ? (void *const *)t->copy : p == P_MEMSET ? (void *const *)t->fill : 0;
+}
+
+/* A class's kernel by its function: common.h's list (str_kernels), or the padded twin of one of it (lab.py's
+   kl_twins: a JCC configuration's table has those); null for none */
+static const struct str_kernel *kernel_of(void *fn, int *twin) {
+    *twin = 0;
+
+    for (unsigned i = 0; fn && i < str_nkernels; i++) {
+        if ((void *)str_kernels[i].copy == fn || (void *)str_kernels[i].fill == fn) {
+            return &str_kernels[i];
+        }
+    }
+
+    for (unsigned j = 0; fn && j < kl_ntwins; j++) {
+        for (unsigned i = 0; kl_twins[j].fn == fn && i < str_nkernels; i++) {
+            if (!strcmp(str_kernels[i].name, kl_twins[j].name)) {
+                *twin = 1;
+                return &str_kernels[i];
+            }
+        }
+    }
+
+    return 0;
+}
+
+/* A kernel of the classes as a table laid out as cfg takes it: its padded twin where the configuration is a JCC one
+   and the library has the twin */
+static void *kernel_fn(const struct str_kernel *k, int jcc) {
+    for (unsigned j = 0; jcc && j < kl_ntwins; j++) {
+        if (!strcmp(kl_twins[j].name, k->name)) {
+            return kl_twins[j].fn;
+        }
+    }
+
+    return k->copy ? (void *)k->copy : (void *)k->fill;
+}
+
+static unsigned kernel_needs(const struct str_kernel *k) {
+    return (k->needs & STR_SSE42 ? F_SSE42 : 0) | (k->needs & STR_AVX2 ? F_AVX2 : 0) | (k->needs & STR_AVX512 ? F_AVX512 : 0);
+}
+
 static int same_slots(const struct str_table *a, const struct str_table *b, int p) {
     int sl[8], n = prim_slots(p, sl);
 
@@ -301,7 +383,7 @@ static int same_slots(const struct str_table *a, const struct str_table *b, int 
         }
     }
 
-    return 1;
+    return !class_slots(a, p) || !memcmp(class_slots(a, p), class_slots(b, p), STR_CLASSES * sizeof(void *));
 }
 
 static int have_ours(int p, const struct str_table *t) {
@@ -322,7 +404,162 @@ static unsigned table_needs(const struct str_table *t, int p) {
         needs |= slot_fn_needs(sl[i], ((void *const *)t)[sl[i]]);
     }
 
+    for (int c = 0, twin; class_slots(t, p) && c < STR_CLASSES; c++) {
+        const struct str_kernel *k = kernel_of(class_slots(t, p)[c], &twin);
+        needs |= k ? kernel_needs(k) : 0;
+    }
+
     return needs;
+}
+
+/* The classes' kernels against each other, and the classes they take over at (plan 5):
+   - every kernel of common.h's list the host executes, in the classes below 4 KiB it may hold and in those from it:
+     ours/CONFIG.t+copy.mid=KERNEL and +copy.huge=KERNEL (fill.), the padded twin for a JCC configuration where the
+     library has it; its time at a size is that kernel's in the size's class, whichever the table has there; and
+     ours/CONFIG.t+copy.mid=split, a kernel of its own in each class below 4 KiB;
+   - the grid, ours/CONFIG.t+copy.huge=LOOP+rep=CLASS+nt=N/256l3: from the class past 4 KiB on a loop (the host's widest
+     two), from a class on rep movsb or rep stosb (never: no class), from a share of the L3 cpuid tells the stores
+     around the caches (never, an eighth, a half, all of it; no lower than 1 MiB), the classes below 4 KiB the
+     table's own. The sweeps have a method at one size and in one state of the caches, and those states disagree (a
+     Skylake-SP's rep stosb to its loop at 8 KiB..1 MiB: 15..24% ahead with the lines in L3, 10..30% behind with them
+     in no cache); a function's trace and the mixed one are what a program's calls are. */
+static void **classes_in(struct str_table *t, int fill) {
+    return fill ? (void **)t->fill : (void **)t->copy;
+}
+
+static int jcc_config(const char *name);
+
+static void class_variants(int p, const struct str_table *plain) {
+    static const int reps[] = {11, 12, 14, 16, 18, 20, 22, -1};
+    static const unsigned shares[] = {0, 32, 128, 256};
+    int fill = p == P_MEMSET, jcc = jcc_config(base_config->name), nloops = 0;
+    const char *family = fill ? "fill" : "copy";
+    const struct str_kernel *rep = 0, *loops[8];
+    struct str_cpuid id;
+    str_cpuid_read(&id);
+    size_t l3 = (size_t)id.l3_kib << 10;
+
+    /* a kernel in the classes below 4 KiB it may hold (.mid) and in those from it (.huge), apart: what a class's
+       kernel does is its sizes', and the two halves are different questions (the vectors of a length against a
+       loop; a loop against rep and the stores) */
+
+    for (unsigned i = 0; i < str_nkernels; i++) {
+        const struct str_kernel *kn = &str_kernels[i];
+
+        if (!!kn->fill != fill || (kernel_needs(kn) & ~host)) {
+            continue;
+        }
+
+        if (!strcmp(kn->method, "rep")) {
+            rep = kn;
+        } else if (!strcmp(kn->method, "loop") && nloops < 8) {
+            loops[nloops++] = kn;
+        }
+
+        for (int huge = 0; huge < 2; huge++) {
+            struct str_table t = *plain;
+
+            for (unsigned c = kn->from < 12 && huge ? 12 : kn->from; c <= (huge || kn->to < 11 ? kn->to : 11); c++) {
+                classes_in(&t, fill)[c] = kernel_fn(kn, jcc);
+            }
+
+            if (have_ours(p, &t)) {
+                continue; /* the table that ran has it in every class of those, or it has none of them */
+            }
+
+            Kernel *k = add_kernel();
+            snprintf(k->name, sizeof k->name, "ours/%s.t+%s.%s=%s", base_config->name, family, huge ? "huge" : "mid", kn->name);
+            k->origin = "ours";
+            k->prim = p;
+            k->ours = 1;
+            k->table = t;
+            k->fn = ((void **)&t)[p];
+            k->needs = table_needs(&t, p);
+        }
+    }
+
+    /* the classes below 4 KiB each its own kernel, ours/CONFIG.t+copy.mid=split: the widest unit's vectors of the
+       class where it has them, its loop where not. The table may hold one kernel for them all (mid), one target for
+       the entry's jump; this is a target a class, each without the compares of the length in front */
+
+    if (!fill) {
+        struct str_table t = *plain;
+
+        for (unsigned c = 6; c < 12; c++) {
+            const struct str_kernel *best = 0;
+
+            for (unsigned i = 0; i < str_nkernels; i++) {
+                const struct str_kernel *kn = &str_kernels[i];
+                int ends = !strcmp(kn->method, "ends");
+
+                if (kn->copy && !(kernel_needs(kn) & ~host) && c >= kn->from && c <= kn->to && (ends || !strcmp(kn->method, "loop")) &&
+                    (!best || ends >= !strcmp(best->method, "ends"))) {
+                    best = kn; /* common.h lists the units the narrowest first: the last of a method is the widest's */
+                }
+            }
+
+            t.copy[c] = best ? kernel_fn(best, jcc) : t.copy[c];
+        }
+
+        if (!have_ours(p, &t)) {
+            Kernel *k = add_kernel();
+            snprintf(k->name, sizeof k->name, "ours/%s.t+copy.mid=split", base_config->name);
+            k->origin = "ours";
+            k->prim = p;
+            k->ours = 1;
+            k->table = t;
+            k->fn = ((void **)&t)[p];
+            k->needs = table_needs(&t, p);
+        }
+    }
+
+    for (int q = nloops > 2 ? nloops - 2 : 0; q < nloops; q++) { /* common.h lists the units the narrowest first */
+
+        for (unsigned a = 0; a < sizeof reps / sizeof *reps; a++) {
+            if ((reps[a] >= 0 && !rep) || (reps[a] == 11 && !fill)) { /* a copy's classes below 4 KiB are no loop's or rep's question: their own vectors */
+                continue;
+            }
+
+            for (unsigned b = 0; b < sizeof shares / sizeof *shares; b++) {
+                if (shares[b] && !l3) {
+                    continue;
+                }
+
+                struct str_table t = *plain;
+                void **cl = classes_in(&t, fill);
+                size_t from = shares[b] ? l3 / 256 * shares[b] : 0;
+                from = from && from < (1u << 20) ? 1u << 20 : from;
+
+                for (unsigned c = 12; c < STR_CLASSES; c++) {
+                    cl[c] = c >= loops[q]->from ? kernel_fn(loops[q], jcc) : cl[c];
+                }
+
+                for (unsigned c = reps[a] < 0 ? STR_CLASSES : (unsigned)reps[a]; c < STR_CLASSES; c++) {
+                    cl[c] = kernel_fn(rep, jcc);
+                }
+
+                for (unsigned c = 20; from && c < STR_CLASSES; c++) {
+                    cl[c] = ((size_t)1 << c) >= from ? (fill ? (void *)plain->fill_nt : (void *)plain->copy_nt) : cl[c];
+                }
+
+                Kernel *k = add_kernel();
+                char ra[24], rn[24];
+                snprintf(ra, sizeof ra, reps[a] < 0 ? "never" : "%d", reps[a]);
+                snprintf(rn, sizeof rn, shares[b] ? "%u/256l3" : "never", shares[b]);
+                snprintf(k->name, sizeof k->name, "ours/%s.t+%s.huge=%s+rep=%s+nt=%s", base_config->name, family, loops[q]->name, ra, rn);
+                k->origin = "ours";
+                k->prim = p;
+                k->ours = 1;
+                k->table = t;
+                /* the validation's sizes end at 12289 bytes, the class 13: the tables of the grid whose rep begins
+                   there or below it run it; in the others every kernel is one a table above was validated with */
+                k->trusted = reps[a] < 0 || reps[a] > 13 || shares[b];
+                k->status = k->trusted;
+                k->fn = ((void **)&k->table)[p];
+                k->needs = table_needs(&k->table, p);
+            }
+        }
+    }
 }
 
 static void build_kernels(void) {
@@ -354,7 +591,7 @@ static void build_kernels(void) {
        host's configuration through the table (every slot's plain implementation,
        whose calls go through str_table), and that with one slot of the primitive
        replaced by every other implementation of the slot */
-    base_config = str_choose();
+    base_config = ours_config();
     struct str_table plain = base_config->table;
     through_table(&plain, base_config->name);
 
@@ -378,16 +615,15 @@ static void build_kernels(void) {
         }
 
         /* the base revision's configurations whole (lab.py --base) */
-        for (unsigned c = 0; c < kl_base_nconfigs; c++) {
+        for (unsigned c = 0; c < base_nconfigs(); c++) {
             Kernel *k = add_kernel();
-            snprintf(k->name, sizeof k->name, "base/%s", kl_base_configs[c].name);
+            snprintf(k->name, sizeof k->name, "base/%s", base_cfg(c)->name);
             k->origin = "base";
             k->prim = p;
             k->ours = 1;
-            k->table = kl_base_configs[c].table;
-            k->tgt = kl_base_table;
-            k->fn = ((void *const *)&k->table)[p];
-            unsigned n = kl_base_configs[c].needs;
+            k->base = &base_cfg(c)->table;
+            k->fn = ((void *const *)k->base)[p]; /* the public slots are the first of every revision's table */
+            unsigned n = base_cfg(c)->needs;
             k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
         }
 
@@ -450,11 +686,37 @@ static void build_kernels(void) {
                 k->needs = table_needs(&t, p);
             }
         }
+
+        /* the set scans' threshold (str_params.scan_tables): the table that ran with pcmpistri over none of the text (the
+           shuffle scan's tables at once), over its first 256 bytes .. 4 KiB, over all of it, where what scans there reads
+           the threshold: which share a host wants, from one run of it */
+        const char *scans = slot_fn_name(p, ((void **)&plain)[p]);
+        scans = strrchr(scans, '.') ? strrchr(scans, '.') + 1 : scans; /* a JCC configuration's entry is its own copy: evex.strspn_avx2 */
+
+        for (int i = 0; i < NSHARES && (!strncmp(scans, "strspn_avx2", 11) || !strncmp(scans, "strcspn_avx2", 12)); i++) {
+            Kernel *k = add_kernel();
+            share_name(k->name, sizeof k->name, SHARES[i]);
+            k->origin = "ours";
+            k->prim = p;
+            k->ours = 1;
+            k->table = plain;
+            k->fn = ((void **)&plain)[p];
+            k->needs = table_needs(&plain, p);
+            k->params = 1;
+            k->pv = host_params;
+            k->pv.scan_tables = SHARES[i];
+        }
+
+        if (p == P_MEMCPY || p == P_MEMMOVE || p == P_MEMSET) {
+            class_variants(p, &plain);
+        }
     }
 }
 
 static void install(const Kernel *k) {
-    if (k->ours) {
+    if (k->base) {
+        memcpy(kl_base_table, k->base, kl_base_table_bytes);
+    } else if (k->ours) {
         *(k->tgt ? k->tgt : &str_table) = k->table;
         str_params = k->params ? k->pv : host_params;
     }
@@ -1086,7 +1348,7 @@ static void validate_all(int jobs) {
         while (running < jobs && next < NK) {
             Kernel *k = &K[next];
 
-            if (k->status == -2) {
+            if (k->status == -2 || k->trusted) {
                 next++;
                 continue;
             }
@@ -1370,6 +1632,12 @@ static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
         install(k);
         run(k, c, 2, lat);
 
+        if (k->est <= 0) {
+            /* a scenario's first cell: the batch from two calls timed, not sized for the fastest call there is (a
+               third of a ns: 133 thousand calls, seconds a kernel where the cell is a text of 32 KiB) */
+            k->est = measure(k, c, 2, lat);
+        }
+
         for (int tries = 0; tries < 4; tries++) {
             double est = k->est > 0.3 ? k->est : 0.3;
             size_t it = (size_t)(target_ns / est);
@@ -1456,18 +1724,24 @@ static size_t place(int off, size_t len) {
 }
 
 static const char *spn_sets[] = {"a", " \t\r\n", "abcdefghijklmnop", "abcdefghijklmnopqrstuvwxyz012345",
-                                 "abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwxyz0123456789ABCD"};
-static const char *cspn_sets[] = {",", ",;=\t", "!\"#$%&'()*+,-./:", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ ",
-                                  "!\"#$%&'()*+,-./:;<=>?@[\\", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ 0123456"};
-/* 24 and 40: the two paths between the pcmpistri sets and the long ones (a pair of pcmpistrm, then truffle) */
-static const char *set_names[] = {"set_1", "set_4", "set_16", "set_32", "set_24", "set_40"};
+                                 "abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+                                 " \t", "abcdefgh", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXY_-."};
+static const char *cspn_sets[] = {",", ",;=\t", "!\"#$%&'()*+,-./:", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+                                  "!\"#$%&'()*+,-./:;<=>?@[\\", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ 0123456",
+                                  ",;", ",;=\t :|&", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ 0123456789ABCDEFGHIJKLMNOPQRSTU"};
+/* The lengths of a set, the powers of two from 1 to 64: 1..16 (pcmpistri, then the shuffle scan's tables, for a byte
+   the compare with it), 32 (a pair of pcmpistrm, then the tables), 64 (the tables built from the string); and 24 and
+   40, inside the two paths past pcmpistri's. In the order they were added: the first six are the earlier plans'
+   (whose strcspn set_32 was of 33 bytes, a space more: the tables' path, as set_40, and not the pair's). */
+static const char *set_names[] = {"set_1", "set_4", "set_16", "set_32", "set_24", "set_40", "set_2", "set_8", "set_64"};
+#define NSETS ((int)(sizeof set_names / sizeof *set_names))
 
 static int scenarios(int p, const char **out) {
     switch (p) {
     case P_MEMMOVE: out[0] = "disjoint"; out[1] = "ovl_dst+1"; out[2] = "ovl_dst-1"; out[3] = "ovl_dst+half"; out[4] = "ovl_dst-half"; return 5;
     case P_MEMSET: out[0] = "byte"; out[1] = "zero"; return 2;
     case P_MEMCMP: case P_STRCMP: out[0] = "equal"; out[1] = "diff_first"; out[2] = "diff_last"; return 3;
-    case P_STRSPN: case P_STRCSPN: for (int i = 0; i < 6; i++) out[i] = set_names[i]; return 6;
+    case P_STRSPN: case P_STRCSPN: for (int i = 0; i < NSETS; i++) out[i] = set_names[i]; return NSETS;
     case P_MEMCHR: out[0] = "absent"; out[1] = "last"; return 2;
     case P_STRNLEN: out[0] = "nul"; out[1] = "cut"; return 2; /* the NUL at n within the limit; the limit n cutting a longer string */
     default: out[0] = "full"; return 1;
@@ -1618,6 +1892,123 @@ static int kernel_wanted(const Kernel *k) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- the reach */
+
+/* Which slots' code a call gets to: the table that ran, called through the table, every slot of it a stub that counts
+   and jumps on to what the slot held. An entry does a call of up to some length itself and passes a longer one on, a
+   kernel passes on to another: a one-slot table differs from the table that ran only where the call gets to that
+   slot, and everywhere else the two are one code measured twice, their difference the noise's. Without this that is
+   a solver's hand knowledge (fleet.py, works(): no kernel where the first bytes differ); here it is counted. R: for
+   a function, a scenario and an alignment of the by-size phases the sizes run (slot *) and the sizes at which a call
+   reached each slot (copy, fill: a class of them, the size's). RT: for a trace the records of a pass and the calls
+   each slot took, a class of a copy or a fill a slot (copy.12): which classes a program's calls are in. */
+#define REACH_STUBS 160
+__attribute__((used)) uint64_t kb_reach_count[REACH_STUBS];
+__attribute__((used)) void *kb_reach_real[REACH_STUBS];
+extern const char kb_reach_stubs[];
+__asm__(".pushsection .text\n"
+        ".balign 16\n"
+        ".globl kb_reach_stubs\n"
+        ".hidden kb_reach_stubs\n"
+        "kb_reach_stubs:\n"
+        ".irp a,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+        ".irp b,0,1,2,3,4,5,6,7,8,9\n"
+        "incq kb_reach_count+80*\\a+8*\\b(%rip)\n"
+        "jmp *kb_reach_real+80*\\a+8*\\b(%rip)\n"
+        ".balign 16\n"
+        ".endr\n"
+        ".endr\n"
+        ".popsection\n");
+#define REACH_COPY 30 /* the bits of a cell's mask past the slots': some class of a copy, of a fill */
+#define REACH_FILL 31
+
+static int reach_probe;                 /* the matrix: R lines for its cells */
+static int reach_traces;                /* the traces: RT lines */
+static unsigned reach_masks[64][1024];  /* alignment, size -> the slots reached */
+static char reach_seen[64][1024];
+
+static void reach_table(struct str_table *t) {
+    CHECK(NSLOTS <= REACH_COPY && NPOINTERS <= REACH_STUBS);
+    *t = base_config->table;
+    through_table(t, base_config->name);
+
+    for (int s = 0; s < NPOINTERS; s++) {
+        kb_reach_real[s] = ((void **)t)[s];
+
+        if (kb_reach_real[s]) { /* a class no length has stays null */
+            ((void **)t)[s] = (void *)(uintptr_t)(kb_reach_stubs + 16 * s);
+        }
+    }
+
+    memset(kb_reach_count, 0, sizeof kb_reach_count);
+}
+
+static unsigned reach_cell(int p, const Cell *c) {
+    static Kernel k;
+    memset(&k, 0, sizeof k);
+    reach_table(&k.table);
+    k.prim = p;
+    k.ours = 1;
+    k.fn = ((void **)&k.table)[p];
+    install(&k);
+    run(&k, c, 1, 0);
+    unsigned mask = 0;
+
+    for (int s = 0; s < NSLOTS; s++) {
+        mask |= kb_reach_count[s] ? 1u << s : 0;
+    }
+
+    for (int c = 0; c < STR_CLASSES; c++) {
+        mask |= (kb_reach_count[SLOT(copy) + c] ? 1u << REACH_COPY : 0) | (kb_reach_count[SLOT(fill) + c] ? 1u << REACH_FILL : 0);
+    }
+
+    return mask;
+}
+
+static void reach_lines(int p, const char *scenario, const Align *list, int nal) {
+    for (int ai = 0; ai < nal && ai < 64; ai++) {
+        for (int s = -1; s <= REACH_FILL; s++) {
+            char line[8192];
+            size_t w = 0;
+            int any = 0;
+
+            if (s >= NSLOTS && s < REACH_COPY) {
+                continue;
+            }
+
+            for (int si = 0; si < nsizes && si < 1024; si++) {
+                if (reach_seen[ai][si] && (s < 0 || reach_masks[ai][si] >> s & 1) && w < sizeof line - 32) {
+                    w += (size_t)snprintf(line + w, sizeof line - w, "%s%zu", any++ ? " " : "", sizes[si]);
+                }
+            }
+
+            if (any) {
+                out("R,%s,%s,%s,%s,%s\n", PN[p], scenario, list[ai].name, s < 0 ? "*" : s == REACH_COPY ? "copy" : s == REACH_FILL ? "fill" : SLOTN[s], line);
+            }
+        }
+    }
+}
+
+static void reach_trace_line(const char *name, uint64_t count) {
+    char line[4096];
+    size_t w = 0;
+
+    for (int s = 0; s < NPOINTERS && w < sizeof line - 64; s++) {
+        if (!kb_reach_count[s]) {
+            continue;
+        }
+
+        if (s < NSLOTS) {
+            w += (size_t)snprintf(line + w, sizeof line - w, "%s%s=%" PRIu64, w ? ";" : "", SLOTN[s], kb_reach_count[s]);
+        } else {
+            int fill = s >= SLOT(fill);
+            w += (size_t)snprintf(line + w, sizeof line - w, "%s%s.%d=%" PRIu64, w ? ";" : "", fill ? "fill" : "copy", s - (fill ? SLOT(fill) : SLOT(copy)), kb_reach_count[s]);
+        }
+    }
+
+    out("RT,%s,%" PRIu64 ",%s\n", name, count, w ? line : "");
+}
+
 static void matrix(const char *regimes) {
     Kernel **ks = malloc(NK * sizeof *ks);
 
@@ -1649,7 +2040,7 @@ static void matrix(const char *regimes) {
             out("%s\n", line);
         }
 
-        const char *sc[8];
+        const char *sc[16];
         int nsc = scenarios(p, sc);
         char rbuf[64];
         snprintf(rbuf, sizeof rbuf, "%s", regimes);
@@ -1665,6 +2056,7 @@ static void matrix(const char *regimes) {
 
                 int two = two_pointer(p, sc[j]);
                 int ovl = p == P_MEMMOVE && !two;
+                memset(reach_seen, 0, sizeof reach_seen);
 
                 for (int si = 0; si < nsizes; si++) {
                     size_t n = sizes[si];
@@ -1684,9 +2076,18 @@ static void matrix(const char *regimes) {
                         Cell c = {.prim = p, .scenario = sc[j], .n = n};
                         setup(&c, &list[ai]);
                         time_cell(ks, nk, &c, regime);
+
+                        if (reach_probe && ai < 64 && si < 1024) {
+                            reach_masks[ai][si] = reach_cell(p, &c);
+                            reach_seen[ai][si] = 1;
+                        }
                     }
 
                     fflush(stdout);
+                }
+
+                if (reach_probe) {
+                    reach_lines(p, sc[j], two ? al2 : al1, two ? nal2 : nal1);
                 }
 
                 fprintf(stderr, "%s %s %s: %d kernels, %ld s\n", PN[p], sc[j], regime, nk, (long)(time(0) - t0));
@@ -1741,12 +2142,16 @@ static inline __attribute__((always_inline)) uint64_t trace_body(const Kernel *k
    traces cannot show. A table: each configuration of ours the host runs,
    glibc as its IFUNCs chose, and --table NAME=CONFIG:SLOT=FN,... */
 typedef struct {
-    char name[64];
+    char name[128]; /* ours/CONFIG.t+SLOT=FN: a configuration's name is its kinds' facts */
     struct str_table t; /* public slots only for the other libraries; a null one: the library has no such function */
     void *d[D_N];       /* derived.c's functions: ours through the table, a library's own; null: it has none */
     int ours;
     struct str_table *tgt; /* as Kernel's */
-    const struct str_table *base; /* --hybrid: the base revision's configuration, installed beside (its functions call through it) */
+    const void *base;      /* the base revision's table, installed as its bytes: a table of it whole (t its public slots alone), or
+                              --hybrid's, the base revision's configuration beside ours (its functions call through it) */
+    int whole;             /* the table is the base revision's: nothing of ours installed */
+    int params;                   /* ours with a threshold another than the host's: pv while it runs */
+    struct str_params pv;
     int on; /* runs the current trace: has every function it calls */
     double s[64], ghz[64];
     size_t iters;
@@ -1756,10 +2161,16 @@ typedef struct {
 static Table tables[64];
 
 static void table_install(const Table *x) {
-    *(x->tgt ? x->tgt : &str_table) = x->t;
+    if (!x->whole) {
+        *(x->tgt ? x->tgt : &str_table) = x->t;
+    }
+
+    if (x->ours && !x->tgt && !x->whole) {
+        str_params = x->params ? x->pv : host_params;
+    }
 
     if (x->base) {
-        *kl_base_table = *x->base;
+        memcpy(kl_base_table, x->base, kl_base_table_bytes);
     }
 }
 
@@ -1983,32 +2394,33 @@ static void build_tables(void) {
         derived_of("ours", x->d);
     }
 
-    for (unsigned c = 0; c < kl_base_nconfigs; c++) {
-        unsigned n = kl_base_configs[c].needs;
+    for (unsigned c = 0; c < base_nconfigs(); c++) {
+        unsigned n = base_cfg(c)->needs;
 
         if (((n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0)) & ~host) {
             continue;
         }
 
         Table *x = &tables[ntables++];
-        snprintf(x->name, sizeof x->name, "base/%s", kl_base_configs[c].name);
-        x->t = kl_base_configs[c].table;
+        snprintf(x->name, sizeof x->name, "base/%s", base_cfg(c)->name);
+        memcpy(&x->t, &base_cfg(c)->table, P_N * sizeof(void *)); /* its public slots: the calls; the rest of it is its own struct */
         x->ours = 1;
-        x->tgt = kl_base_table;
+        x->base = &base_cfg(c)->table;
+        x->whole = 1;
         derived_of("base", x->d);
 
         /* --hybrid: the host's configuration of ours with one public function the
            base revision's, for each: which of them a difference of the two on
            the mixed trace comes from */
 
-        for (int p = 0; want_hybrid && strcmp(kl_base_configs[c].name, base_config->name) == 0 && p < P_N; p++) {
+        for (int p = 0; want_hybrid && strcmp(base_cfg(c)->name, base_config->name) == 0 && p < P_N; p++) {
             Table *h = &tables[ntables++];
             CHECK(ntables <= (int)(sizeof tables / sizeof *tables));
             snprintf(h->name, sizeof h->name, "hyb/%s", PN[p]);
             h->t = base_config->table;
-            ((void **)&h->t)[p] = ((void *const *)&kl_base_configs[c].table)[p];
+            ((void **)&h->t)[p] = ((void *const *)&base_cfg(c)->table)[p];
             h->ours = 1;
-            h->base = &kl_base_configs[c].table;
+            h->base = &base_cfg(c)->table;
             derived_of("ours", h->d);
         }
     }
@@ -2225,6 +2637,18 @@ static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x 
 
     for (uint64_t i = 0; i < count; i++) {
         used |= 1ull << rec_slot(recs[i].op);
+    }
+
+    if (reach_traces && !strcmp(name, "mixed")) { /* the mix's: derived.c's functions through the table too */
+        static Table rx;
+        memset(&rx, 0, sizeof rx);
+        reach_table(&rx.t);
+        rx.ours = 1;
+        derived_of("ours", rx.d);
+        table_install(&rx);
+        memcpy(dst, image, dsz);
+        vsink += mixed_run(&rx, recs, count, src, dst);
+        reach_trace_line(name, count);
     }
 
     for (int i = 0; i < ntables; i++) {
@@ -2480,6 +2904,19 @@ static void traces(const Workload *w, int zero, int passes) {
             }
         }
 
+        if (reach_traces) { /* the calls each slot takes in a pass, the table that ran through the table */
+            static Kernel rk;
+            memset(&rk, 0, sizeof rk);
+            reach_table(&rk.table);
+            rk.prim = p;
+            rk.ours = 1;
+            rk.fn = ((void **)&rk.table)[p];
+            install(&rk);
+            memcpy(dst, image, reset);
+            vsink += trace_run(&rk, recs, count, src, dst);
+            reach_trace_line(name, count);
+        }
+
         /* the reference checksum: glibc's dispatched implementation */
         uint64_t want = 0;
         int have_want = 0;
@@ -2693,7 +3130,10 @@ static void meta(const char *path) {
    reads it. Nothing else is written, nothing is sent anywhere, no privilege is
    needed. */
 
-#define PLAN_VERSION 2 /* 2: every candidate on the mixed trace too */
+#define PLAN_VERSION 5 /* 2: every candidate on the mixed trace too; 3: the set scans' threshold, by the length of the text;
+                          4: the copies' and the fills' thresholds on the traces and on the mixed one, every table of ours by
+                          size from 0 bytes, twice, and the reach; 5: a copy and a fill keyed by the length's class, the classes'
+                          kernels one against another and the grid of the classes they take over at */
 
 static time_t plan_t0;
 
@@ -3106,13 +3546,37 @@ static void host_facts(int cpu, unsigned type, int allowed) {
         fact(key, "%s", slot_fn_name(sl, ((void *const *)&base_config->table)[sl]));
     }
 
-    fact("ours.host", "%#x", str_host());
-    fact("ours.config", "%s", str_choose()->name);
+    fact("ours.host", "%#x", ours_host());
+    fact("ours.config", "%s", ours_config()->name);
+
+    if (as_facts != ~0u) {
+        fact("ours.as", "%#x", as_facts); /* not this machine's kind: a trial of the plan, no evidence of anything */
+    }
+
     struct str_cpuid id;
     str_cpuid_read(&id);
     fact("ours.l3_kib", "%u", id.l3_kib); /* the L3 cpuid tells, which str_select's thresholds come of */
-    fact("ours.params", "copy_rep=%zu;copy_rep_skew=%zu;copy_nt=%zu;fill_nt=%zu;fill_rep=%zu", str_params.copy_rep, str_params.copy_rep_skew,
-         str_params.copy_nt, str_params.fill_nt, str_params.fill_rep); /* the host's, as str_dispatch set them */
+    fact("ours.params", "scan_tables=%zu", str_params.scan_tables); /* the host's, as str_dispatch set them */
+
+    for (int fill = 0; fill < 2; fill++) { /* the classes of a copy and of a fill as the host has them: KERNEL:FROM-TO;... */
+        void *const *cl = fill ? (void *const *)base_config->table.fill : (void *const *)base_config->table.copy;
+        char line[1024];
+        size_t w = 0;
+
+        for (int c = 0, from = 0; c < STR_CLASSES; c++) {
+            if (cl[c] && (c + 1 == STR_CLASSES || cl[c + 1] != cl[c])) {
+                int twin;
+                const struct str_kernel *kn = kernel_of(cl[c], &twin);
+                w += (size_t)snprintf(line + w, sizeof line - w, "%s%s%s:%d-%d", w ? ";" : "", kn ? kn->name : "?", twin ? "_jcc" : "", from, c);
+            }
+
+            from = c + 1 < STR_CLASSES && cl[c + 1] != cl[c] ? c + 1 : from;
+        }
+
+        fact(fill ? "ours.fill" : "ours.copy", "%s", line);
+    }
+
+    fact("ours.nt_l3", "copy=%u;fill=%u", base_config->copy_nt_l3, base_config->fill_nt_l3); /* the shares of the L3 the stores around the caches start from, in 256ths */
 
     for (int p = 0; p < P_N; p++) {
         char key[64];
@@ -3178,6 +3642,10 @@ static int tune(char *spec, size_t cap) {
 
             const char *fn = k->name + strlen(pre);
             size_t fl = strlen(fn);
+
+            if (strchr(fn, '+')) { /* an implementation with its thresholds set otherwise: the generator's (fleet.py, choose_thresholds()) */
+                continue;
+            }
 
             if ((fl > 4 && !strcmp(fn + fl - 4, "_jcc")) != jcc_config(cfg)) {
                 continue;
@@ -3312,12 +3780,17 @@ static void tuned_on_mixed(const Workload *w, const char *spec, int passes) {
    the mix's noise in this run). A candidate's own trace has what it does for its function; what
    it costs the others (the vector state it leaves them, a clock license, the lines its code takes
    from theirs) only the mix has: tables chosen on the functions' traces alone ran it 1.5% to 7%
-   longer (dev/lab/fleet.py, choose()). */
+   longer (dev/lab/fleet.py, choose()).
+   grid: the classes' grid instead (class_variants(): ours/CONFIG.t+copy=LOOP+rep=CLASS+nt=SHARE),
+   the same way: between a function's large copies the mix has the other functions' calls, and
+   what a copy finds in the caches there is not what its own trace has. */
 #define MIX_BATCH 12
-static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
+
+static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid) {
     static Table saved[64];
-    static char names[192][96]; /* SLOT=FN */
     int nsaved = ntables, stand = -1, n = 0, batch = 0;
+    int *at_k = malloc((size_t)(NK + 1) * sizeof *at_k);
+    CHECK(at_k);
     memcpy(saved, tables, sizeof tables);
     const char *cfg = base_config->name;
     char pre[160];
@@ -3330,21 +3803,15 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
         }
     }
 
-    for (int i = 0; i < NK; i++) {
-        const char *s = K[i].name;
-
-        if (strncmp(s, pre, pl) || strchr(s + pl, '+') || K[i].status != 1) { /* with thresholds too: the sweeps' */
-            continue;
-        }
-
+    for (int i = 0; i < NK; i++) { /* a table is a kernel of each function through it (a copy's of memcpy and of memmove): once */
         int j = 0;
 
-        while (j < n && strcmp(names[j], s + pl)) {
+        while (j < n && strcmp(K[at_k[j]].name, K[i].name)) {
             j++;
         }
 
-        if (j == n && n < 192) {
-            snprintf(names[n++], sizeof names[0], "%s", s + pl);
+        if (j == n && !strncmp(K[i].name, pre, pl) && !strstr(K[i].name + pl, "+rep=") == !grid && K[i].status == 1) {
+            at_k[n++] = i;
         }
     }
 
@@ -3362,7 +3829,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
         }
 
         for (int j = -2; j < MIX_BATCH && at + j < n; j++) {
-            Table *x = &tables[ntables];
+            Table *x = &tables[ntables++];
             memset(x, 0, sizeof *x);
             x->t = base_config->table;
             x->ours = 1;
@@ -3371,32 +3838,17 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
 
             if (j < 0) {
                 snprintf(x->name, sizeof x->name, "ours/%s.t%s", cfg, j == -2 ? "" : ".again");
-                ntables++;
                 continue;
             }
 
-            char slot[96];
-            snprintf(slot, sizeof slot, "%s", names[at + j]);
-            char *e = strchr(slot, '=');
-            int done = 0;
-            *e = 0;
-
-            for (int s = 0; s < NSLOTS; s++) {
-                for (unsigned q = 0; !strcmp(SLOTN[s], slot) && q < kl_nslots; q++) {
-                    if (kl_slots[q].slot == s && !kl_slots[q].spec && !strcmp(kl_slots[q].name, e + 1)) {
-                        ((void **)&x->t)[s] = kl_slots[q].fn;
-                        done = 1;
-                    }
-                }
-            }
-
-            if (done) {
-                snprintf(x->name, sizeof x->name, "%s%s", pre, names[at + j]);
-                ntables++;
-            }
+            const Kernel *k = &K[at_k[at + j]];
+            x->t = k->table; /* that table: one slot another implementation, a kernel in its classes, a threshold another */
+            x->params = k->params;
+            x->pv = k->pv;
+            snprintf(x->name, sizeof x->name, "%s", k->name);
         }
 
-        phase("the candidates on the mixed trace on cpu %d, batch %d", cpu, ++batch);
+        phase(grid ? "the classes' grid on the mixed trace on cpu %d, batch %d" : "the candidates on the mixed trace on cpu %d, batch %d", cpu, ++batch);
         traces(w, 0, passes);
     }
 
@@ -3405,6 +3857,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
     tables_only = to;
     memcpy(tables, saved, sizeof tables);
     ntables = nsaved;
+    free(at_k);
 }
 
 /* ------------------------------------------------------------------ sweeps */
@@ -3465,67 +3918,6 @@ static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span,
     return (double)(now() - t0) / (double)calls;
 }
 
-/* ours with the copies' and fills' thresholds otherwise than this host's, for the sweeps: the host's
-   configuration through the table, its copy_huge copy_huge_avx2 with rep movsb never or from 4 KiB
-   and the stores around the caches never or from 1 MiB, copy_huge_evex512 with rep movsb never or
-   from 4 KiB, its fill_huge fill_huge_avx2 with rep stosb from 4 KiB and the stores never or from 1
-   MiB, or fill_large's loop at every size, as far as the host runs them: where rep movsb, rep stosb
-   and those stores pay on a host, from one run of it */
-static Kernel sweep_variants[16];
-static int nsweep_variants;
-
-static void sweep_variant(int p, const char *impl, size_t rep, size_t nt) {
-    int slot = p == P_MEMSET ? (int)(offsetof(struct str_table, fill_huge) / sizeof(void *)) : (int)(offsetof(struct str_table, copy_huge) / sizeof(void *));
-    int jcc = 0; /* a JCC configuration takes the padded twins: the variant too (Skylake-SP's 64-byte loop 136..143 GB/s at 4..8 KiB, unpadded 102..111) */
-    const KlSlot *ks = 0;
-    char want[96];
-
-    for (int i = 0; kl_jcc_configs[i]; i++) {
-        jcc |= !strcmp(kl_jcc_configs[i], base_config->name);
-    }
-
-    for (int pass = jcc ? 0 : 1; pass < 2 && !ks; pass++) { /* the twin, where the configurations made one, else the plain kernel */
-        snprintf(want, sizeof want, "%s%s", impl, pass ? "" : "_jcc");
-
-        for (unsigned i = 0; i < kl_nslots && !ks; i++) {
-            if (kl_slots[i].slot == slot && !kl_slots[i].spec && !strcmp(kl_slots[i].name, want) && !(kl_slots[i].needs & ~host)) {
-                ks = &kl_slots[i];
-            }
-        }
-    }
-
-    if (!ks) {
-        return;
-    }
-
-    CHECK(nsweep_variants < (int)(sizeof sweep_variants / sizeof *sweep_variants));
-    Kernel *k = &sweep_variants[nsweep_variants++];
-    k->table = base_config->table;
-    through_table(&k->table, base_config->name);
-    ((void **)&k->table)[slot] = ks->fn;
-    k->origin = "ours";
-    k->prim = p;
-    k->ours = 1;
-    k->status = 1; /* its code validated as the slot's, its other paths by the test (tst/test.c's thresholds) */
-    k->fn = ((void **)&k->table)[p];
-    k->needs = table_needs(&k->table, p);
-    k->params = 1;
-    k->pv = host_params;
-    const char *nts = nt == SIZE_MAX ? "never" : "1m";
-
-    if (p == P_MEMSET) {
-        k->pv.fill_rep = rep;
-        k->pv.fill_nt = nt;
-        snprintf(k->name, sizeof k->name, "ours/%s.t+fill_huge=%s+rep=%s%s%s", base_config->name, want, rep == SIZE_MAX ? "never" : "4k",
-                 rep == SIZE_MAX ? "" : "+nt=", rep == SIZE_MAX ? "" : nts);
-    } else {
-        k->pv.copy_rep = k->pv.copy_rep_skew = rep;
-        k->pv.copy_nt = nt;
-        snprintf(k->name, sizeof k->name, "ours/%s.t+copy_huge=%s+rep=%s%s%s", base_config->name, want, rep == SIZE_MAX ? "never" : "4k",
-                 strcmp(impl, "copy_huge_avx2") ? "" : "+nt=", strcmp(impl, "copy_huge_avx2") ? "" : nts);
-    }
-}
-
 static void sweeps(int passes, int quick) {
     static const size_t sizes_[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20,
                                     64u << 20};
@@ -3567,21 +3959,12 @@ static void sweeps(int passes, int quick) {
         {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "l3", 2, 0}, {P_MEMCPY, "warm_skew", 0, 33},
         {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "l3", 2, 0}};
     /* the kernels: whole tables and every slot of ours (and of the base revision, when linked), every
-       library's, the lab's rep and non-temporal ones */
+       library's, the lab's rep and non-temporal ones. A method of ours at a size is a table of the classes'
+       kernels (ours/CONFIG.t+copy.huge=KERNEL: that kernel in every class of its from 4 KiB): the loops, rep, the
+       stores */
     static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
                                  "kl/kl_memset_sse2_rep"};
     Kernel **ks = malloc((NK + 16) * sizeof *ks);
-
-    for (int r = 0; r < 2; r++) {
-        for (int q = 0; q < 2; q++) {
-            sweep_variant(P_MEMCPY, "copy_huge_avx2", r ? 4096 : SIZE_MAX, q ? 1u << 20 : SIZE_MAX);
-        }
-
-        sweep_variant(P_MEMCPY, "copy_huge_evex512", r ? 4096 : SIZE_MAX, SIZE_MAX);
-        sweep_variant(P_MEMSET, "fill_huge_avx2", 4096, r ? 1u << 20 : SIZE_MAX);
-    }
-
-    sweep_variant(P_MEMSET, "fill_huge_avx2", SIZE_MAX, SIZE_MAX); /* fill_large's own loop, every size */
 
     for (size_t m = 0; m < sizeof modes / sizeof *modes; m++) {
         int nk = 0, p = modes[m].prim;
@@ -3593,14 +3976,8 @@ static void sweeps(int passes, int quick) {
                 keepit |= !strncmp(K[i].name, keep[j], strlen(keep[j]));
             }
 
-            if (K[i].prim == p && K[i].status == 1 && keepit) {
+            if (K[i].prim == p && K[i].status == 1 && keepit && !strstr(K[i].name, "+rep=")) { /* the traces' grid: a setting at a size is one of the methods below */
                 ks[nk++] = &K[i];
-            }
-        }
-
-        for (int i = 0; i < nsweep_variants; i++) {
-            if (sweep_variants[i].prim == p) {
-                ks[nk++] = &sweep_variants[i];
             }
         }
 
@@ -3760,24 +4137,52 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu,%s\n", where);
         phase("traces on cpu %d (%s)", cpus[c], where);
         kfilter = kexclude = 0;
+        reach_traces = !c; /* what a slot is reached by is the table's and the trace's, not the core's */
         traces(&w, 0, passes);
+        reach_traces = 0;
         phase("the tuned table on cpu %d", cpus[c]);
         char spec[2048];
         tune(spec, sizeof spec);
         tuned_on_mixed(&w, spec, 2 * passes);
-        candidates_on_mixed(&w, 2 * passes, cpus[c]);
+        candidates_on_mixed(&w, 4 * passes, cpus[c], 0); /* a candidate's cost to the other functions is a per cent or two of the mix: more passes than a trace's */
+        candidates_on_mixed(&w, 2 * passes, cpus[c], 1);
 
         if (!c) {
             phase("the matrix");
             compact = 1;
             kexclude = ".t+,kl/,alt/";
             matrix("thr");
-            phase("long inputs through every kernel of ours");
-            kexclude = "alt/";
+            /* every table of ours, the one-slot ones too, by size: to 16 KiB the powers of two with the sizes one
+               byte to each side of them (where an entry changes its path and passes the call on, where a kernel
+               starts) and the half octaves between, at three alignments; from there an octave a step to 1 MiB at two
+               (the kernels' loops). The hosts we only hear from run this once: what a candidate does at a size nobody
+               asked of it then is not known later. And twice over, the second round after the whole of the first: a
+               call of some ten cycles comes out a cycle or three apart with the same code (a third of its time), and
+               one number a point cannot say which it is; two of them minutes apart can (fleet.py takes the least, and
+               has their difference for the noise at that very point). */
+            kexclude = "alt/,+rep="; /* the thresholds' variants are the traces' */
             kfilter = "ours/";
-            parse_sizes(quick ? "4096,65536" : "512,2048,8192,32768,131072,524288,1048576");
-            parse_aligns("0:0", al2, &nal2, 1);
-            parse_aligns("0", al1, &nal1, 0);
+
+            for (int round = 0; round < (quick ? 1 : 2); round++) {
+                phase(round ? "every table of ours by size to 16 KiB again" : "every table of ours by size to 16 KiB");
+                reach_probe = !round;
+                parse_sizes(quick ? "64,4096"
+                                  : "0,1,2,3,4,5,7,8,9,12,15,16,17,24,31,32,33,48,63,64,65,96,127,128,129,192,255,256,257,384,511,512,513,768,1023,1024,"
+                                    "1025,1536,2047,2048,2049,3072,4095,4096,4097,6144,8191,8192,8193,12288,16384");
+                parse_aligns(quick ? "0:0" : "0:0,1:33,pe:pe", al2, &nal2, 1);
+                parse_aligns(quick ? "0" : "0,17,pe", al1, &nal1, 0);
+                matrix("thr");
+                phase(round ? "long inputs through every kernel of ours again" : "long inputs through every kernel of ours");
+                parse_sizes(quick ? "65536" : "32768,65536,131072,262144,524288,1048576");
+                parse_aligns(quick ? "0:0" : "0:0,1:33", al2, &nal2, 1);
+                parse_aligns(quick ? "0" : "0,17", al1, &nal1, 0);
+                matrix("thr");
+            }
+
+            reach_probe = 0;
+            phase("the set scans by the share of the text pcmpistri has");
+            kfilter = "+scan_tables=";
+            parse_sizes(quick ? "256,1024" : "64,128,256,1024,4096"); /* with the long inputs' 512, 2048 and 8192: where the tables overtake */
             matrix("thr");
             kfilter = 0;
             compact = 0;
@@ -3801,7 +4206,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
 
 #define STRBENCH_HELP \
     "strbench: the string and memory functions of github.com/pg83/str, of glibc, musl, FreeBSD and LLVM libc,\n" \
-    "timed on this machine, so that str can be tuned for it. It runs for some 3 to 10 minutes, mostly on one\n" \
+    "timed on this machine, so that str can be tuned for it. It runs for some 6 to 15 minutes, mostly on one\n" \
     "core (the idlest; the validation at first on all of them), reads what the CPU and the kernel say about the\n" \
     "machine (cpuid, /proc/cpuinfo, uname but the host's name, the memory's size), writes nothing but its\n" \
     "results on stdout and its progress on stderr, sends nothing anywhere and needs no privilege. Its output\n" \
@@ -3815,7 +4220,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
 /* strbench: the plan, without arguments or with no more than --cpu N, --jobs J and --tty */
 static int plan_args(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--cpu") || !strcmp(argv[i], "--jobs")) {
+        if (!strcmp(argv[i], "--cpu") || !strcmp(argv[i], "--jobs") || !strcmp(argv[i], "--as")) {
             i++;
         } else if (strcmp(argv[i], "--tty")) {
             return 0;
@@ -3828,7 +4233,7 @@ static int plan_args(int argc, char **argv) {
 static void usage(void) {
     fprintf(stderr, "kbench [--cpu N] [--samples S] [--target-us T] [--prims list] [--kernels substrings] [--exclude substrings]\n"
                     "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
-                    "       [--auto [--quick] [--tty]] [--facts] [--write-workload FILE]\n"
+                    "       [--auto [--quick] [--tty]] [--facts] [--as HEX: as a host of these facts] [--write-workload FILE]\n"
                     "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--sweeps] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's, and the base revision's if linked]\n");
@@ -3908,6 +4313,8 @@ int main(int argc, char **argv) {
             plan = quick = 1;
         } else if (!strcmp(a, "--tty")) {
             tty = 1;
+        } else if (OPT("--as")) {
+            as_facts = (unsigned)strtoul(v, 0, 16);
         } else if (!strcmp(a, "--facts")) {
             facts_only = 1;
         } else if (!strcmp(a, "--licenses")) {
@@ -3948,6 +4355,20 @@ int main(int argc, char **argv) {
     }
 
     host = detect();
+
+    if (as_facts != ~0u) {
+        struct str_cpuid id;
+        str_cpuid_read(&id);
+        host &= ~(as_facts & STR_SSE42 ? 0u : F_SSSE3 | F_SSE42 | F_AVX | F_AVX2 | F_AVX512 | F_MOVBE | F_RTM);
+        host &= ~(as_facts & STR_AVX2 ? 0u : F_AVX | F_AVX2 | F_AVX512 | F_MOVBE | F_RTM);
+        host &= ~(as_facts & STR_AVX512 ? 0u : (unsigned)F_AVX512);
+        host &= ~(as_facts & STR_ERMS ? 0u : F_ERMS | F_FSRM);
+        as_config = *str_choose_for(as_facts);
+        str_classes(&as_config, id.l3_kib);
+        str_table = as_config.table;
+        str_params = as_config.params;
+        host_params = str_params;
+    }
 
     for (int p = 0; p < P_N; p++) {
         want_prim[p] = !prims || strstr(prims, PN[p]) != 0;

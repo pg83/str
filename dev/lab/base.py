@@ -16,8 +16,9 @@ symbols prefixed base_) as .build/lab/kbench-base. Then
     dev/lab/libs.py 'T*'
 
 gives ours and base side by side (the kernels base/<config> in the matrix and
-the per-primitive traces). The revisions' struct str_table and str_config must
-agree: the link stops at a static assertion otherwise.
+the per-primitive traces). The revisions' struct str_table must agree (the
+link stops at a static assertion otherwise); a configuration of the base is
+read at the size it has there, its name, needs and table lying as ours.
 """
 import argparse
 import subprocess

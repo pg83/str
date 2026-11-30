@@ -117,9 +117,14 @@ def copy_function(fn, name, rename):
 
 
 def read_configs(dispatch):
-    """The configurations from dispatch.c's str_configs initializer."""
+    """The configurations from dispatch.c's str_configs initializer. A slot is a pointer of the table: a field, or an
+    element of a field that is an array (a class of a copy or of a fill, copy[12]); one that is null holds nothing."""
     record = dispatch.ast.records['str_table']
-    slot_names = [f[0] for f in record.fields]
+    slot_names = []
+    for f in record.fields:
+        count = f[1].size // 8
+        slot_names += [f[0]] if count == 1 else ['%s[%d]' % (f[0], i) for i in range(count)]
+    assert 8 * len(slot_names) == record.size, 'str_table is not pointers alone'
     config_record = dispatch.ast.records['str_config']
     table_offset = config_record.member('table')[2]
     size = config_record.size
@@ -135,6 +140,8 @@ def read_configs(dispatch):
         needs = int.from_bytes(section.data[base + 8:base + 12], 'little')
         slots, jcc = {}, False
         for j, slot in enumerate(slot_names):
+            if base + table_offset + 8 * j not in relocs:
+                continue  # null: a class no length has
             sym = relocs[base + table_offset + 8 * j].symbol
             if sym.endswith(JCC):
                 sym, jcc = sym[:-len(JCC)], True
@@ -163,6 +170,8 @@ def retarget_tables(dispatch, configs, initial, slot_names):
     relocs = {r.offset: r for r in section.relocs}
     for ci, config in enumerate(configs):
         for j, slot in enumerate(slot_names):
+            if slot not in config.slots:
+                continue
             r = relocs[ci * size + table_offset + 8 * j]
             r.symbol, r.symbol_is_section = slot_target(config, slot), False
     matching = next((c for c in configs if c.slots == initial), None)
@@ -176,13 +185,35 @@ def statics_of(modules, unit, fn):
     return [t for t in referenced(fn) if t in modules[unit].functions and not t.startswith('str_')]
 
 
+class Places(dict):
+    """dev/phases.json's map. A configuration's name is its kinds' facts (sse42_avx2_erms_amd), and the
+    configurations change with the fleet: a configuration's function the map has no place for takes the
+    place of the configuration measured whose facts are the most of its own (sse42_avx2_erms's)."""
+
+    def get(self, name, default=None):
+        if name in self:
+            return self[name]
+        config, dot, fn = name.partition('.')
+        if not dot or config == 'jcc':
+            return default
+        mine, best = set(config.split('_')), None
+        for key in sorted(self):
+            other, _, f = key.partition('.')
+            theirs = set(other.split('_'))
+            if f == fn and theirs <= mine and (best is None or len(theirs) > best[0]):
+                best = (len(theirs), self[key])
+        return best[1] if best else default
+
+
 def phase_of(phases, name, configs, jcc):
     """A kernel's place in its line: phases.json's for it by its own name, or the one the
     configurations that take it (with the same padding) agree on as <configuration>.<name>."""
     key = ('jcc.' if jcc else '') + name
     if key in phases:
         return phases[key]
-    seen = {phases['%s.%s' % (c.name, name)] for c in configs if c.jcc == jcc and '%s.%s' % (c.name, name) in phases}
+    known = isinstance(phases, Places)  # the places of the configurations measured; strbench's variants place the entries alone
+    seen = {phases.get('%s.%s' % (c.name, name)) if known else phases['%s.%s' % (c.name, name)]
+            for c in configs if c.jcc == jcc and (known or '%s.%s' % (c.name, name) in phases)} - {None}
     return seen.pop() if len(seen) == 1 else 0
 
 
@@ -217,7 +248,7 @@ def build_library(source, archive, out, defines, phases, abi):
     archive.parent.mkdir(parents=True, exist_ok=True)
     if phases is None:
         path = source / 'dev/phases.json'
-        phases = json.loads(path.read_text()) if path.exists() else {}
+        phases = Places(json.loads(path.read_text()) if path.exists() else {})
     modules = {}
     for unit, isa in units:
         m = Module(source / (unit + '.c'), isa, defines)
@@ -260,8 +291,8 @@ def build_library(source, archive, out, defines, phases, abi):
         report.append('%s: %d entries, %d functions of theirs, %s' % (config.name, len(names), len(copied) - len(names),
                                                                         'the JCC padding' if config.jcc else 'no padding'))
     # the kernels: the plain functions, and the padded twins of those a JCC configuration takes (their statics' too)
-    taken = {config.slots[s] for config in configs for s in kernels}
-    twins, todo = [], sorted({config.slots[s] for config in configs if config.jcc for s in kernels})
+    taken = {config.slots[s] for config in configs for s in kernels if s in config.slots}
+    twins, todo = [], sorted({config.slots[s] for config in configs if config.jcc for s in kernels if s in config.slots})
     done = set()
     while todo:
         name = todo.pop(0)

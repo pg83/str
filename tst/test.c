@@ -196,6 +196,31 @@ static void check_copy(unsigned char *d, const unsigned char *s, size_t n, unsig
     CHECK(!memcmp(d < s ? d : s, ref, span));
 }
 
+/* The bits of a configuration's needs that say what it executes; the others
+   (ERMS, ZMM) say where it is fast, and the test runs it anyway. */
+#define EXECUTES (STR_SSE42 | STR_AVX2 | STR_AVX512)
+
+/* str_table as base with a kernel of the classes in every class it may hold: 0 where the host
+   does not execute the kernel; of: its name, for the phase's */
+static int in_classes(const struct str_table *base, const struct str_kernel *kernel, char *of, size_t size) {
+    if (kernel->needs & EXECUTES & ~str_host()) {
+        return 0;
+    }
+
+    str_table = *base;
+
+    for (unsigned c = kernel->from; c <= kernel->to; c++) {
+        if (kernel->copy) {
+            str_table.copy[c] = kernel->copy;
+        } else {
+            str_table.fill[c] = kernel->fill;
+        }
+    }
+
+    snprintf(of, size, ", %s in its classes", kernel->name);
+    return 1;
+}
+
 static void suite(int full) {
     CHECK(sysconf(_SC_PAGESIZE) == 4096);
     const size_t cap = 1u << 21;
@@ -294,41 +319,51 @@ static void suite(int full) {
     }
 
     {
-        const size_t setlens[] = {1, 2, 3, 15, 16, 17, 31, 32, 33, 64, 200};
+        /* the set scans under every share pcmpistri may have of the text (str_params.scan_tables): the host's, none
+           (the tables at once), a block, 1 and 2 KiB, all of it */
+        const size_t host_tables = str_params.scan_tables;
+        const size_t shares[] = {host_tables, 0, 16, 1024, 2048, SIZE_MAX};
 
-        for (size_t k = 0; k < sizeof setlens / sizeof *setlens; k++) {
-            size_t m = setlens[k];
-            unsigned char *set = b + 8192 + k * 7;
+        for (size_t share = 0; share < sizeof shares / sizeof *shares; share++) {
+            str_params.scan_tables = shares[share];
+            const size_t setlens[] = {1, 2, 3, 15, 16, 17, 31, 32, 33, 64, 200};
 
-            for (size_t i = 0; i < m; i++) {
-                set[i] = (unsigned char)(1 + (i * 97 + 13) % 255);
-            }
+            for (size_t k = 0; k < sizeof setlens / sizeof *setlens; k++) {
+                size_t m = setlens[k];
+                unsigned char *set = b + 8192 + k * 7;
 
-            set[m] = 0;
+                for (size_t i = 0; i < m; i++) {
+                    set[i] = (unsigned char)(1 + (i * 97 + 13) % 255);
+                }
 
-            /* the runs reach past pcmpistri's 2 KiB (Zen: 1 KiB) into the shuffle scan */
-            for (size_t run = 0; run <= 4300; run += (run < 70 ? 1 : run < 600 ? 29 : 900)) {
-                for (size_t off = 0; off < 48; off += 5) {
-                    unsigned char *s = a + 4096 + off;
+                set[m] = 0;
 
-                    for (size_t i = 0; i < run; i++)   /* members, then a byte outside the set */
-                        s[i] = set[i % m];
-                    s[run] = (unsigned char)(m == 200 ? 200 : 254);   /* 254 is in no set here, 200 not in the long one */
-                    s[run + 1] = set[0];
-                    s[run + 2] = 0;
-                    CHECK(T->strspn((char *)s, (char *)set) == strspn((char *)s, (char *)set));
+                /* the runs reach past pcmpistri's share of the text into the shuffle scan */
+                for (size_t run = 0; run <= 4300; run += (run < 70 ? 1 : run < 600 ? 29 : 900)) {
+                    for (size_t off = 0; off < 48; off += 5) {
+                        unsigned char *s = a + 4096 + off;
 
-                    for (size_t i = 0; i < run; i++)   /* non-members, then a member */
-                        s[i] = (unsigned char)(m == 200 ? 200 + i % 50 : 254 - i % 2);
-                    s[run] = set[m / 2];
-                    s[run + 1] = 0;
-                    CHECK(T->strcspn((char *)s, (char *)set) == strcspn((char *)s, (char *)set));
-                    s[run] = 0;   /* and the NUL instead */
-                    CHECK(T->strspn((char *)s, (char *)set) == strspn((char *)s, (char *)set));
-                    CHECK(T->strcspn((char *)s, (char *)set) == strcspn((char *)s, (char *)set));
+                        for (size_t i = 0; i < run; i++)   /* members, then a byte outside the set */
+                            s[i] = set[i % m];
+                        s[run] = (unsigned char)(m == 200 ? 200 : 254);   /* 254 is in no set here, 200 not in the long one */
+                        s[run + 1] = set[0];
+                        s[run + 2] = 0;
+                        CHECK(T->strspn((char *)s, (char *)set) == strspn((char *)s, (char *)set));
+
+                        for (size_t i = 0; i < run; i++)   /* non-members, then a member */
+                            s[i] = (unsigned char)(m == 200 ? 200 + i % 50 : 254 - i % 2);
+                        s[run] = set[m / 2];
+                        s[run + 1] = 0;
+                        CHECK(T->strcspn((char *)s, (char *)set) == strcspn((char *)s, (char *)set));
+                        s[run] = 0;   /* and the NUL instead */
+                        CHECK(T->strspn((char *)s, (char *)set) == strspn((char *)s, (char *)set));
+                        CHECK(T->strcspn((char *)s, (char *)set) == strcspn((char *)s, (char *)set));
+                    }
                 }
             }
         }
+
+        str_params.scan_tables = host_tables;
     }
 
     derived_quick(a, b, ref);
@@ -337,18 +372,21 @@ static void suite(int full) {
         goto guards;
     }
 
-    /* the copy and fill kernels' every path at these sizes: the host's thresholds, then rep movsb
-       and the stores around the caches from 4 and 12 KiB (source and destination at one offset in
-       their lines and not) and rep stosb from 4 KiB, then rep movsb at one offset only and from 64
-       KiB the stores and rep stosb, then the loops alone */
-    const struct str_params host = str_params;
-    const struct str_params settings[] = {host, {4096, 4096, 12288, host.fill_nt, 4096}, {4096, SIZE_MAX, 65536, host.fill_nt, 65536},
-                                          {SIZE_MAX, SIZE_MAX, SIZE_MAX, host.fill_nt, SIZE_MAX}};
+    /* the copies and the fills at these sizes: the table's own classes, then (full 2: once, the
+       kernels are the same code under every table) each kernel of the classes (str_kernels) this
+       host executes in every class it may hold, one kernel at a time: the vectors of a class, the
+       loops, rep movsb and rep stosb, the stores around the caches, each at every size of its
+       classes here whatever the tables took of it */
+    const struct str_table own = str_table;
 
-    for (size_t set = 0; set < sizeof settings / sizeof *settings; set++) {
-        str_params = settings[set];
-        phase = set ? (snprintf(phase_buf, sizeof phase_buf, "overlap, copy thresholds %zu %zu %zu", str_params.copy_rep, str_params.copy_rep_skew,
-                                         str_params.copy_nt), phase_buf) : "overlap";
+    for (unsigned set = 0; set <= (full > 1 ? str_nkernels : 0); set++) {
+        char of[64] = "";
+
+        if (set && !in_classes(&own, &str_kernels[set - 1], of, sizeof of)) {
+            continue;
+        }
+
+        phase = (snprintf(phase_buf, sizeof phase_buf, "overlap%s", of), phase_buf);
         const size_t sizes[] = {0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130, 200,
                                 255, 256, 257, 300, 511, 512, 513, 1000, 2047, 2048, 2049, 4095, 4096, 4097, 8192,
                                 65535, 65536, 65537, 1000003, 1048576, 1048577};
@@ -376,8 +414,7 @@ static void suite(int full) {
             }
         }
 
-        phase = set ? (snprintf(phase_buf, sizeof phase_buf, "large sizes, copy thresholds %zu %zu %zu", str_params.copy_rep, str_params.copy_rep_skew,
-                                         str_params.copy_nt), phase_buf) : "large sizes";
+        phase = (snprintf(phase_buf, sizeof phase_buf, "large sizes%s", of), phase_buf);
 
         for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
             for (size_t ao = 0; ao < 64; ao += 13) {
@@ -424,33 +461,61 @@ static void suite(int full) {
         }
     }
 
-    str_params = host;
+    str_table = own;
 
-    phase = "huge fills";
-    /* past 8 MiB avx2's fill_huge stores around the caches: the ends by
-       ordinary stores, the 128-byte steps between them aligned */
+    /* past 8 MiB, the classes no size above has: a fill and a copy each way by every kernel that
+       may hold them (the ends by ordinary stores, the steps between them aligned) */
     size_t mib8 = (size_t)8 << 20;
-    unsigned char *h = malloc(mib8 + 8192);
+    unsigned char *h = malloc(2 * (mib8 + 8192));
     CHECK(h);
     const size_t huge[] = {mib8 - 1, mib8, mib8 + 1, mib8 + 127, mib8 + 4097};
 
-    for (size_t k = 0; k < sizeof huge / sizeof *huge; k++) {
-        for (size_t o = 0; o < 64; o += 31) {
-            unsigned char *d = h + 64 + o, bad = 0;
-            size_t n = huge[k];
-            d[-1] = 0x11;
-            d[n] = 0x22;
-            CHECK(T->memset(d, 0xc3, n) == d && d[-1] == 0x11 && d[n] == 0x22);
+    for (unsigned set = 0; set <= (full > 1 ? str_nkernels : 0); set++) {
+        char of[64] = "";
 
-            for (size_t i = 0; i < n; i++) {
-                bad |= d[i] ^ 0xc3;
+        if (set && (str_kernels[set - 1].to < 23 || !in_classes(&own, &str_kernels[set - 1], of, sizeof of))) {
+            continue;
+        }
+
+        phase = (snprintf(phase_buf, sizeof phase_buf, "huge fills and copies%s", of), phase_buf);
+
+        for (size_t k = 0; k < sizeof huge / sizeof *huge; k++) {
+            for (size_t o = 0; o < 64; o += 31) {
+                unsigned char *d = h + 64 + o, *e = h + mib8 + 8192 + 2 * o, bad = 0;
+                size_t n = huge[k];
+                d[-1] = 0x11;
+                d[n] = 0x22;
+
+                if (!set || str_kernels[set - 1].fill) {
+                    CHECK(T->memset(d, 0xc3, n) == d && d[-1] == 0x11 && d[n] == 0x22);
+
+                    for (size_t i = 0; i < n; i++) {
+                        bad |= d[i] ^ 0xc3;
+                    }
+
+                    CHECK(!bad);
+                }
+
+                if (!set || str_kernels[set - 1].copy) {
+                    for (size_t i = 0; i < n; i += 61) {   /* marks the fill above does not have */
+                        d[i] = (unsigned char)(i * 7 + k);
+                    }
+
+                    e[-1] = 0x33;
+                    e[n] = 0x44;
+                    CHECK(T->memcpy(e, d, n) == e && e[-1] == 0x33 && e[n] == 0x44 && !memcmp(e, d, n));
+                    /* and onto its own later and earlier bytes */
+                    memcpy(e, d, n);
+                    CHECK(T->memmove(d + 97, d, n - 97) == d + 97 && !memcmp(d + 97, e, n - 97));
+                    memcpy(d, e, n);
+                    CHECK(T->memmove(d, d + 97, n - 97) == d && !memcmp(d, e + 97, n - 97) && d[n] == 0x22);
+                }
             }
-
-            CHECK(!bad);
         }
     }
 
     free(h);
+    str_table = own;
 
 guards:;
     phase = "guard pages";
@@ -824,6 +889,7 @@ guards:;
 
 /* The slots of a table as an array, for the mixes. */
 #define NSLOTS (sizeof(struct str_table) / sizeof(void *))
+#define NSCALAR (offsetof(struct str_table, copy) / sizeof(void *)) /* the slots before the classes' */
 static void slots_of(const struct str_table *t, void **slots) {
     memcpy(slots, t, sizeof *t);
 }
@@ -831,10 +897,6 @@ static void slots_of(const struct str_table *t, void **slots) {
 static void table_of(struct str_table *t, void *const *slots) {
     memcpy(t, slots, sizeof *t);
 }
-
-/* The bits of a configuration's needs that say what it executes; the others
-   (ERMS, ZMM) say where it is fast, and the test runs it anyway. */
-#define EXECUTES (STR_SSE42 | STR_AVX2 | STR_AVX512)
 
 /* Other hosts, as cpuid snapshots: the decisions are pure, so they can be made
    here for machines this one is not. */
@@ -1014,15 +1076,31 @@ static void derived(void) {
     printf("derived: PASS %zu checks: memmem and strstr on small alphabets and periodic needles, guard pages, edges\n", checks);
 }
 
-static const struct str_config *config_named(const char *name) {
-    for (unsigned k = 0; k < str_nconfigs; k++) {
-        if (!strcmp(str_configs[k].name, name)) {
-            return &str_configs[k];
+/* The configuration a host of these facts is to get, by the rule and not by str_choose_for's code: its
+   own kind's where the fleet has the kind; else that of a kind which shares the most facts with it, of
+   those it executes (EXECUTES: the facts that are instructions), the later of equal ones. */
+static const struct str_config *config_of(unsigned facts) {
+    const unsigned all = STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD;
+    int best = -1, most = -1;
+
+    for (unsigned k = 0; k < str_nkinds; k++) {
+        int shared = 0;
+
+        for (unsigned bit = 1; bit <= all; bit <<= 1) {
+            shared += (bit & all) && !((str_kinds[k].facts ^ facts) & bit);
+        }
+
+        if (str_kinds[k].facts == facts) {
+            return &str_configs[str_kinds[k].config];
+        }
+
+        if (!(str_configs[str_kinds[k].config].needs & EXECUTES & ~facts) && shared >= most) {
+            best = (int)k;
+            most = shared;
         }
     }
 
-    fprintf(stderr, "FAIL hosts: no configuration %s\n", name);
-    exit(2);
+    return &str_configs[str_kinds[best].config];
 }
 
 /* str_choose asked before the library's constructor has run, by one of the program's own ahead
@@ -1038,44 +1116,43 @@ static void hosts(void) {
         const char *name;
         struct str_cpuid c;
         unsigned bits;
-        const char *config;
     } machines[] = {
-        {"no leaf 7", {6, INTEL, 0, 0, 0, 0, 0}, 0, "sse2"},
-        {"core 2", {7, INTEL, 0x6f6, B(0) | B(9) | B(13), 0, 0, 0}, 0, "sse2"},
-        {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42, "sse42"},
-        {"ivy bridge", {0xd, INTEL, 0x306a9, V2_ECX1 | B(27) | B(28) | B(29), ERMS_EBX7, V2_ECX81, 0x7, 6144}, STR_SSE42 | STR_ERMS, "sse42"},
-        {"bulldozer", {0xd, AMD, 0x600f12, V2_ECX1 | B(27) | B(28), 0, V2_ECX81, 0x7, 8192}, STR_SSE42, "sse42"},
+        {"no leaf 7", {6, INTEL, 0, 0, 0, 0, 0}, 0},
+        {"core 2", {7, INTEL, 0x6f6, B(0) | B(9) | B(13), 0, 0, 0}, 0},
+        {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42},
+        {"ivy bridge", {0xd, INTEL, 0x306a9, V2_ECX1 | B(27) | B(28) | B(29), ERMS_EBX7, V2_ECX81, 0x7, 6144}, STR_SSE42 | STR_ERMS},
+        {"bulldozer", {0xd, AMD, 0x600f12, V2_ECX1 | B(27) | B(28), 0, V2_ECX81, 0x7, 8192}, STR_SSE42 | STR_AMD},
         /* an M1's Rosetta 2 (strbench's cpuid): a Westmere by its features, the sse2 configuration by str_select */
-        {"rosetta", {0xd, INTEL, 0x206c0, 0x6ed8320f, 0x8, 0x21, 0x3, 0, 1}, STR_SSE42, "sse42"},
-        {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"broadwell-ep, its l3 unknown", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 0}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"kaby lake", {7, INTEL, 0x906e9, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"raptor lake", {7, INTEL, 0xb06a2, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 12288}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"alder lake-n", {7, INTEL, 0xb06e0, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"haswell, os without ymm", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x1}, STR_SSE42 | STR_ERMS, "sse42"},
-        {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2, "avx2"},
-        {"zen 2, without erms, its l3 known", {7, AMD, 0x830f10, V3_ECX1, V3_EBX7, V3_ECX81, 0x7, 16384}, STR_SSE42 | STR_AVX2, "avx2"},
-        {"zen 3, its l3 known", {7, AMD, 0xa20f10, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 32768}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"skylake-sp", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS, "evex"},
-        {"skylake-sp, os without zmm", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {"ice lake", {7, INTEL, 0x606a6, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"zen 4", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"zen 4, its l3 known", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7, 16384}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"zen 5", {7, AMD, 0xb20f40, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"sapphire rapids", {7, INTEL, 0x806f8, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM, "evex512"},
-        {"vendor like intel in ebx only", {7, 0x756e6547, 0, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"vendor like intel in ebx and edx", {7, 0x756e6547, 0x49656e69, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"vendor like amd in ebx only", {7, 0x68747541, 0, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
-        {"vendor like amd in ebx and edx", {7, 0x68747541, 0x69746e65, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS, "evex512"},
+        {"rosetta", {0xd, INTEL, 0x206c0, 0x6ed8320f, 0x8, 0x21, 0x3, 0, 1}, STR_SSE42},
+        {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"broadwell-ep, its l3 unknown", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 0}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"kaby lake", {7, INTEL, 0x906e9, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"raptor lake", {7, INTEL, 0xb06a2, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 12288}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"alder lake-n", {7, INTEL, 0xb06e0, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"haswell, os without ymm", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x1}, STR_SSE42 | STR_ERMS},
+        {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_AMD},
+        {"zen 2, without erms, its l3 known", {7, AMD, 0x830f10, V3_ECX1, V3_EBX7, V3_ECX81, 0x7, 16384}, STR_SSE42 | STR_AVX2 | STR_AMD},
+        {"zen 3, its l3 known", {7, AMD, 0xa20f10, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 32768}, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD},
+        {"skylake-sp", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS},
+        {"skylake-sp, os without zmm", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"ice lake", {7, INTEL, 0x606a6, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
+        {"zen 4", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD},
+        {"zen 4, its l3 known", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7, 16384}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD},
+        {"zen 5", {7, AMD, 0xb20f40, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD},
+        {"sapphire rapids", {7, INTEL, 0x806f8, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
+        {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_AMD},
+        {"vendor like intel in ebx only", {7, 0x756e6547, 0, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
+        {"vendor like intel in ebx and edx", {7, 0x756e6547, 0x49656e69, 0, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
+        {"vendor like amd in ebx only", {7, 0x68747541, 0, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
+        {"vendor like amd in ebx and edx", {7, 0x68747541, 0x69746e65, 0, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
     };
     phase = "hosts";
 
     for (size_t i = 0; i < sizeof machines / sizeof *machines; i++) {
         unsigned bits = str_host_of(&machines[i].c);
 
-        if (bits != machines[i].bits || strcmp(str_choose_for(bits)->name, machines[i].config)) {
+        if (bits != machines[i].bits || str_choose_for(bits) != config_of(bits) || (str_choose_for(bits)->needs & ~bits)) {
             fprintf(stderr, "FAIL hosts: %s: bits %#x, configuration %s\n", machines[i].name, bits, str_choose_for(bits)->name);
             exit(2);
         }
@@ -1086,13 +1163,14 @@ static void hosts(void) {
         struct str_config chosen;
         struct str_params params;
         str_select(&machines[i].c, &chosen, &params);
-        int known = 1;
+        int known = params.scan_tables == chosen.params.scan_tables; /* the threshold made with the configuration's table */
 
         for (size_t j = 0; j < NSLOTS; j++) {
             void *slots[NSLOTS], *fn;
             slots_of(&chosen.table, slots);
             fn = slots[j];
-            int found = 0;
+            /* a class's may be the stores around the caches, put there for the host's L3 */
+            int found = !fn || (j >= NSCALAR && (fn == (void *)chosen.table.copy_nt || fn == (void *)chosen.table.fill_nt));
 
             for (unsigned k = 0; k < str_nconfigs && !found; k++) {
                 void *other[NSLOTS];
@@ -1103,40 +1181,67 @@ static void hosts(void) {
             known &= found;
         }
 
-        /* and what the microarchitectures measured want beyond their configurations (dispatch.c) */
+        /* and the classes: the kind's own, with the stores around the caches in those that begin at
+           the kind's share of this snapshot's L3 or past it, and at 1 MiB or past it; in none with
+           no L3 told or no share */
         const char *name = machines[i].name;
-        const struct str_config *avx2 = config_named("avx2"), *evex512 = config_named("evex512");
-        int wanted = !strcmp(name, "zen 4") ? chosen.table.copy_huge == avx2->table.copy_huge && params.copy_rep == 1u << 20 && params.copy_rep_skew == SIZE_MAX &&
-                                                  params.copy_nt == SIZE_MAX
-                     : !strcmp(name, "zen 4, its l3 known") ? params.copy_rep == 1u << 20 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 12582912
-                     : !strcmp(name, "zen 5") ? chosen.table.copy_huge == evex512->table.copy_huge && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
-                     : !strcmp(name, "skylake-sp") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == SIZE_MAX
-                     : !strcmp(name, "broadwell-ep") ? params.copy_rep_skew == 262144 && params.copy_nt == (size_t)56320 << 8
-                     : !strcmp(name, "broadwell-ep, its l3 unknown") ? params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX
-                     : !strcmp(name, "avx2 without erms") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == SIZE_MAX &&
-                                                                params.fill_rep == params.fill_nt && params.fill_nt == 8u << 20
-                     : !strcmp(name, "zen 2, without erms, its l3 known") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX &&
-                                                                               params.copy_nt == 12582912 && params.fill_nt == 12582912 && params.fill_rep == 12582912
-                     : !strcmp(name, "zen 3, its l3 known") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 25165824 &&
-                                                                  params.fill_nt == 25165824 && params.fill_rep == 25165824
-                     : !strcmp(name, "avx-512 without erms") ? params.copy_rep == SIZE_MAX && params.copy_rep_skew == SIZE_MAX && params.fill_rep == params.fill_nt
-                     : !strcmp(name, "nehalem") ? chosen.table.fill_huge == config_named("sse42")->table.fill_huge && params.fill_rep == 4096 && params.copy_rep == SIZE_MAX
-                     : !strcmp(name, "ivy bridge") ? chosen.table.fill_huge == config_named("sse42")->table.fill_huge && params.fill_rep == 4096 && params.copy_rep == 32768
-                     : !strcmp(name, "bulldozer") ? chosen.table.fill_huge == config_named("sse2")->table.fill_huge && params.fill_rep == params.fill_nt
-                     : !strcmp(name, "rosetta") ? chosen.table.fill_huge == config_named("sse2")->table.fill_huge && chosen.table.strspn == config_named("sse2")->table.strspn
-                     : !strcmp(name, "haswell") ? params.copy_rep == 16384 && params.copy_rep_skew == 262144 && params.copy_nt == SIZE_MAX && params.fill_rep == 4096
-                     : !strcmp(name, "kaby lake") ? params.copy_rep == 16384 && params.copy_rep_skew == 262144 && params.copy_nt == (size_t)6144 << 8
-                     : !strcmp(name, "raptor lake") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == 1u << 20 &&
-                                                          params.fill_rep == 65536
-                     : !strcmp(name, "alder lake-n") ? params.copy_rep == 32768 && params.copy_rep_skew == SIZE_MAX && params.copy_nt == (size_t)6144 << 8 &&
-                                                           params.fill_rep == 65536
-                     : !strcmp(name, "skylake-sp, os without zmm") ? params.copy_rep == 32768 && params.copy_rep_skew == 32768 && params.copy_nt == SIZE_MAX
-                     : 1;
+        const struct str_config *kind = config_of(machines[i].c.translated ? bits & ~(unsigned)STR_SSE42 : bits); /* Rosetta's SSE4.2 is not taken */
+        struct str_table expect = kind->table;
+        size_t l3 = (size_t)machines[i].c.l3_kib << 10;
+        unsigned stores = 0;
 
-        if (strcmp(chosen.name, machines[i].c.translated ? "sse2" : machines[i].config) || !known || !wanted || params.copy_rep < 4096 || params.copy_rep_skew < 4096 || params.copy_nt < 4096 ||
-            params.fill_nt < 4096 || params.fill_rep < 4096) {
-            fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d, copy_rep %zu, skewed %zu, copy_nt %zu, fill_nt %zu\n",
-                    name, chosen.name, known, wanted, params.copy_rep, params.copy_rep_skew, params.copy_nt, params.fill_nt);
+        for (unsigned k = 0; k < STR_CLASSES; k++) {
+            size_t low = (size_t)1 << k;
+
+            if (kind->copy_nt_l3 && l3 && low >= (1u << 20) && low >= l3 / 256 * kind->copy_nt_l3) {
+                expect.copy[k] = kind->table.copy_nt;
+                stores++;
+            }
+
+            if (kind->fill_nt_l3 && l3 && low >= (1u << 20) && low >= l3 / 256 * kind->fill_nt_l3) {
+                expect.fill[k] = kind->table.fill_nt;
+                stores++;
+            }
+        }
+
+        int wanted = params.scan_tables == kind->params.scan_tables && !memcmp(&chosen.table, &expect, sizeof expect);
+
+        if (strcmp(chosen.name, kind->name) || !known || !wanted) {
+            fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d (%u classes of the stores around the caches)\n",
+                    name, chosen.name, known, wanted, stores);
+            exit(2);
+        }
+
+        checks++;
+    }
+
+    /* a configuration's classes, every case of the rule on configurations made here: no share, no
+       stores; a share of an L3 of 32 MiB (an eighth, 4 MiB: from the class that begins there; a
+       64th, 512 KiB: no lower than 1 MiB); of no L3 told: none */
+    {
+        struct str_config made = str_configs[0];
+        const struct str_table *was = &str_configs[0].table;
+        str_classes(&made, 32768);
+        int none = !memcmp(&made.table, was, sizeof *was);
+        made.copy_nt_l3 = 32;
+        made.fill_nt_l3 = 4;
+        str_classes(&made, 32768);
+        int shared = made.table.copy[21] == was->copy[21] && made.table.copy[22] == was->copy_nt && made.table.copy[63] == was->copy_nt &&
+                     made.table.fill[19] == was->fill[19] && made.table.fill[20] == was->fill_nt && made.table.fill[63] == was->fill_nt;
+        made = str_configs[0];
+        made.copy_nt_l3 = 4; /* and the two the other way round */
+        made.fill_nt_l3 = 32;
+        str_classes(&made, 32768);
+        int swapped = made.table.copy[19] == was->copy[19] && made.table.copy[20] == was->copy_nt && made.table.fill[21] == was->fill[21] &&
+                      made.table.fill[22] == was->fill_nt && made.table.fill[63] == was->fill_nt;
+        made = str_configs[0];
+        made.copy_nt_l3 = 32;
+        made.fill_nt_l3 = 4;
+        str_classes(&made, 0);
+        int untold = !memcmp(&made.table, was, sizeof *was);
+
+        if (!none || !shared || !swapped || !untold) {
+            fprintf(stderr, "FAIL hosts: a configuration's classes: no share %d, a share of the L3 %d and %d, no L3 told %d\n", none, shared, swapped, untold);
             exit(2);
         }
 
@@ -1145,15 +1250,15 @@ static void hosts(void) {
 
     /* every feature bit missing on its own from a Zen 4: the level that needs it is
        lost, the ones below stay (each test of the checks fails in turn) */
-    const struct { int word; unsigned bit; unsigned keep; const char *config; } one_missing[] = {
-        {1, 0, STR_ERMS, "sse2"}, {1, 9, STR_ERMS, "sse2"}, {1, 19, STR_ERMS, "sse2"}, {1, 20, STR_ERMS, "sse2"},
-        {1, 23, STR_ERMS, "sse2"}, {1, 13, STR_ERMS, "sse2"}, {3, 0, STR_ERMS, "sse2"},
-        {1, 27, STR_SSE42 | STR_ERMS, "sse42"}, {1, 28, STR_SSE42 | STR_ERMS, "sse42"}, {1, 29, STR_SSE42 | STR_ERMS, "sse42"},
-        {1, 12, STR_SSE42 | STR_ERMS, "sse42"}, {1, 22, STR_SSE42 | STR_ERMS, "sse42"}, {2, 5, STR_SSE42 | STR_ERMS, "sse42"},
-        {2, 3, STR_SSE42 | STR_ERMS, "sse42"}, {2, 8, STR_SSE42 | STR_ERMS, "sse42"}, {3, 5, STR_SSE42 | STR_ERMS, "sse42"},
-        {2, 16, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"}, {2, 30, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {2, 28, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"}, {2, 17, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
-        {2, 31, STR_SSE42 | STR_AVX2 | STR_ERMS, "avx2"},
+    const struct { int word; unsigned bit; unsigned keep; } one_missing[] = {
+        {1, 0, STR_ERMS | STR_AMD}, {1, 9, STR_ERMS | STR_AMD}, {1, 19, STR_ERMS | STR_AMD}, {1, 20, STR_ERMS | STR_AMD},
+        {1, 23, STR_ERMS | STR_AMD}, {1, 13, STR_ERMS | STR_AMD}, {3, 0, STR_ERMS | STR_AMD},
+        {1, 27, STR_SSE42 | STR_ERMS | STR_AMD}, {1, 28, STR_SSE42 | STR_ERMS | STR_AMD}, {1, 29, STR_SSE42 | STR_ERMS | STR_AMD},
+        {1, 12, STR_SSE42 | STR_ERMS | STR_AMD}, {1, 22, STR_SSE42 | STR_ERMS | STR_AMD}, {2, 5, STR_SSE42 | STR_ERMS | STR_AMD},
+        {2, 3, STR_SSE42 | STR_ERMS | STR_AMD}, {2, 8, STR_SSE42 | STR_ERMS | STR_AMD}, {3, 5, STR_SSE42 | STR_ERMS | STR_AMD},
+        {2, 16, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD}, {2, 30, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD},
+        {2, 28, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD}, {2, 17, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD},
+        {2, 31, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD},
     };
 
     for (size_t i = 0; i < sizeof one_missing / sizeof *one_missing; i++) {
@@ -1162,7 +1267,7 @@ static void hosts(void) {
         *word &= ~B(one_missing[i].bit);
         unsigned bits = str_host_of(&c);
 
-        if (bits != one_missing[i].keep || strcmp(str_choose_for(bits)->name, one_missing[i].config)) {
+        if (bits != one_missing[i].keep || str_choose_for(bits) != config_of(bits) || (str_choose_for(bits)->needs & ~bits)) {
             fprintf(stderr, "FAIL hosts: without word %d bit %u: bits %#x, configuration %s\n", one_missing[i].word, one_missing[i].bit, bits, str_choose_for(bits)->name);
             exit(2);
         }
@@ -1218,12 +1323,13 @@ int main(void) {
     Table = &str_table;
     printf("dispatched (%s): ", str_choose()->name);
     checks = 0;
-    suite(1);
+    suite(2);
     /* every slot of the first and of the best configuration replaced by every
        other implementation the host can run, one at a time: the quick suite.
        The others: the configurations' (their own copies of the entries, the
        padded twins) and every candidate there is (str_candidates), whether a
-       configuration took it or not */
+       configuration took it or not; and every kernel of the classes
+       (str_kernels) in every class it may hold, one kernel at a time */
     const struct str_config *bases[2] = {&str_configs[0], str_choose()};
     size_t mixes = 0;
     checks = 0;
@@ -1232,7 +1338,18 @@ int main(void) {
         void *base[NSLOTS];
         slots_of(&bases[bi]->table, base);
 
-        for (size_t j = 0; j < NSLOTS; j++) {
+        for (unsigned k = 0; k < str_nkernels; k++) {
+            char of[64];
+
+            if (in_classes(&bases[bi]->table, &str_kernels[k], of, sizeof of)) {
+                Table = &str_table;
+                snprintf(mix, sizeof mix, " (%s with %s in its classes)", bases[bi]->name, str_kernels[k].name);
+                suite(0);
+                mixes++;
+            }
+        }
+
+        for (size_t j = 0; j < NSCALAR; j++) {
             void *tried[32];
             size_t ntried = 0;
 

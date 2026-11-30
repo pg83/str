@@ -2,7 +2,7 @@
  * memset beyond 128 bytes on Broadwell, the order and the number of stores
  * (memcpy of 129..256 bytes: the same stores with the tail's written from
  * the end down ran 1.25x faster on the workload trace than up). Up to 128
- * bytes all are ours (memset_avx2), from 4096 the fill_large kernel.
+ * bytes all are ours (memset_avx2), from 4096 the kernel of the length's class.
  *   gasc   four unaligned stores at the start, aligned 128-byte steps, four
  *          unaligned ending at n, up (ours, glibc)
  *   gdesc  the same, the last four down from n - 32
@@ -42,7 +42,7 @@ void *kl_memset_avx2_gasc(void *dst, int c, size_t n) {
     }
 
     if (n >= 4096) {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     __m256i v = _mm256_set1_epi8((char)c);
@@ -74,7 +74,7 @@ void *kl_memset_avx2_gdesc(void *dst, int c, size_t n) {
     }
 
     if (n >= 4096) {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     __m256i v = _mm256_set1_epi8((char)c);
@@ -106,7 +106,7 @@ void *kl_memset_avx2_ht(void *dst, int c, size_t n) {
     }
 
     if (n >= 4096) {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     __m256i v = _mm256_set1_epi8((char)c);
@@ -136,7 +136,7 @@ void *kl_memset_avx2_htd(void *dst, int c, size_t n) {
     }
 
     if (n >= 4096) {
-        return str_table.fill_large(d, c, n);
+        return str_table.fill[size_class(n)](d, c, n);
     }
 
     __m256i v = _mm256_set1_epi8((char)c);

@@ -45,15 +45,27 @@ extern const KlDef kl_defs[];
 extern const unsigned kl_ndefs;
 extern const KlSlot kl_slots[];
 extern const unsigned kl_nslots;
+
+/* The padded twins of the kernels the JCC configurations take (jcc.<name> in the library), by the plain name: a
+   class's kernel of such a configuration's table is one, and the kernel put against it is its twin where it has one. */
+typedef struct {
+    const char *name;
+    void *fn;
+} KlTwin;
+
+extern const KlTwin kl_twins[];
+extern const unsigned kl_ntwins;
 extern const KlDerived kl_derived[];
 extern const unsigned kl_nderived;
 extern const char *const kl_jcc_configs[]; /* the configurations laid out with the JCC padding, 0-terminated */
 
 /* Another revision of ours, its symbols prefixed base_ (lab.py --base): its
    configurations, the table its code calls through, the revision. None: 0. */
-extern const struct str_config *const kl_base_configs;
-extern const unsigned kl_base_nconfigs;
-extern struct str_table *const kl_base_table;
+extern const struct str_config *const kl_base_configs; /* each kl_base_bytes / *kl_base_count long: its own size there */
+extern const unsigned *const kl_base_count;
+extern const unsigned kl_base_bytes;
+extern void *const kl_base_table;       /* that revision's str_table, kl_base_table_bytes long: its own struct there (the public slots first, as here) */
+extern const unsigned kl_base_table_bytes;
 extern const char kl_base_rev[];
 
 /* glibc's variant at an address, and the implementation its IFUNC chose for

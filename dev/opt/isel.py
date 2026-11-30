@@ -451,7 +451,7 @@ class ISel:
             return user.args[1] is v and user.args[0] is not v
         if user.kind in ('sub', 'icmp'):
             return user.args[0] is not v or user.args[1] is not v
-        if user.kind in ('cttz', 'zext', 'sext'):
+        if user.kind in ('cttz', 'bsr', 'zext', 'sext'):
             return True
         if user.kind == 'call':
             return user.args[0] is v and len(v.uses) == 1   # jmp/call *mem
@@ -1398,6 +1398,15 @@ class ISel:
         if bits == 32:
             self.clean32.add(dst.r)
 
+    def sel_bsr(self, op):
+        """The index of the highest set bit of a nonzero value (for zero the machine leaves the destination as it
+        was: the source's contract is that it is not)."""
+        a = op.args[0]
+        bits = 64 if a.ty.bits == 64 else 32
+        dst = Reg(self.define(op.result).r, bits)
+        self.emit('bsr', dst, self.operand(a, bits, allow_imm=False), acc='w r')
+        self.clean32.add(dst.r)  # at most 63
+
     def sel_bzhi(self, op):
         a, n = op.args
         bits = 64 if op.ty.bits == 64 else 32
@@ -1628,7 +1637,7 @@ class ISel:
             return
         if name == 'stream':
             addr, v = args
-            self.emit('vmovntdq', self.mem_operand(addr, v.ty.size), self.reg(v), acc='w r')
+            self.emit('vmovntdq' if self.vex else 'movntdq', self.mem_operand(addr, v.ty.size), self.reg(v), acc='w r')
             return
         if name in ('cmpistri', 'cmpistra', 'cmpistrc', 'cmpistrz'):
             ins = self.pcmpistr(op, 'pcmpistri', args)

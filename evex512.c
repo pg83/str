@@ -279,8 +279,37 @@ size_t strnlen_evex512(const char *str, size_t n) {
 
 /* ------------------------------------------------------------------ copy */
 
+/* 64 < n <= 128 and 128 < n <= 256: the vectors of the class from the two ends,
+   every load before a store (any overlap). In line in this unit's entry, and
+   kernels of their classes for another unit's. */
+static inline void *copy_128(u8 *d, const u8 *s, size_t n) {
+    __m512i x = load512(s), y = load512(s + n - 64);
+    store512(d, x);
+    store512(d + n - 64, y);
+    return d;
+}
+
+static inline void *copy_256(u8 *d, const u8 *s, size_t n) {
+    __m512i x0 = load512(s), x1 = load512(s + 64), y0 = load512(s + n - 128), y1 = load512(s + n - 64);
+    store512(d, x0);
+    store512(d + 64, x1);
+    store512(d + n - 128, y0);
+    store512(d + n - 64, y1);
+    return d;
+}
+
+void *copy_128_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_128(d, s, n));
+}
+
+void *copy_256_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_256(d, s, n));
+}
+
+/* Keyed by the length: up to 256 bytes here, past them the kernel of the
+   length's class. Every load happens before any store: overlap-safe, so
+   memmove is the same code. */
 static inline void *copy(u8 *d, const u8 *s, size_t n) {
-    /* every load happens before any store: overlap-safe, so memmove is the same code */
     if (n <= 64) {
         __mmask64 k = low_mask64(n);
         mstore64(d, k, mload64(s, k));
@@ -288,22 +317,14 @@ static inline void *copy(u8 *d, const u8 *s, size_t n) {
     }
 
     if (n <= 128) {
-        __m512i x = load512(s), y = load512(s + n - 64);
-        store512(d, x);
-        store512(d + n - 64, y);
-        return d;
+        return copy_128(d, s, n);
     }
 
     if (n <= 256) {
-        __m512i x0 = load512(s), x1 = load512(s + 64), y0 = load512(s + n - 128), y1 = load512(s + n - 64);
-        store512(d, x0);
-        store512(d + 64, x1);
-        store512(d + n - 128, y0);
-        store512(d + n - 64, y1);
-        return d;
+        return copy_256(d, s, n);
     }
 
-    return str_table.copy_large(d, s, n);
+    return str_table.copy[size_class(n)](d, s, n);
 }
 
 void *memcpy_evex512(void *dst, const void *src, size_t n) {
@@ -318,7 +339,8 @@ void *memmove_evex512(void *dst, const void *src, size_t n) {
    destination's first line boundary, the next group of four loaded before
    this one is stored (a load right after a store to its offset in another
    page waits for it), the last 256 bytes loaded first (a forward overlap's
-   stores reach them) and stored after the loop. n >= REP_THRESHOLD. */
+   stores reach them) and stored after the loop. n >= 320 (the first and the
+   last 256 bytes meet where the loop does not run). */
 static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
     size_t skew = 64 - ((uintptr_t)d & 63);
     u8 *dp = d + skew;
@@ -372,15 +394,10 @@ static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
     store512(d + n - 256, t0);
 }
 
-/* n >= REP_THRESHOLD, no backward overlap: copy_huge_avx2's (avx2.c) with the
-   loop in 64-byte vectors, rep movsb from the host's thresholds
-   (str_params.copy_rep with source and destination at one offset in their
-   lines, copy_rep_skew at different ones), no stores around the caches: no
-   host it serves gained by them (dispatch.c, str_select). */
-void *copy_huge_evex512(u8 *d, const u8 *s, size_t n) {
-    if (n >= ((((uintptr_t)d ^ (uintptr_t)s) & 63) ? str_params.copy_rep_skew : str_params.copy_rep)) {
-        rep_movsb(d, s, n);
-        RETURN_OPAQUE(d);
+/* n > 512: the 64-byte loop. */
+void *copy_loop_evex512(u8 *d, const u8 *s, size_t n) {
+    if (overlap_backward(d, s, n)) {
+        return str_table.copy_back(d, s, n);
     }
 
     __m512i head = load512(s);
@@ -420,22 +437,18 @@ static inline void *fill_loop(u8 *d, int c, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* n > 128, the slot's contract: memset_evex512 settles up to 256 bytes
-   itself, but another first block may hand any size above 128 to this slot. */
-void *fill_large_evex512(u8 *d, int c, size_t n) {
-    if (n <= 256) {
-        __m512i v = _mm512_set1_epi8((char)c);
-        store512(d, v);
-        store512(d + 64, v);
-        store512(d + n - 128, v);
-        store512(d + n - 64, v);
-        RETURN_OPAQUE(d);
-    }
+/* 128 < n <= 256: four stores from the two ends. */
+void *fill_256_evex512(u8 *d, int c, size_t n) {
+    __m512i v = _mm512_set1_epi8((char)c);
+    store512(d, v);
+    store512(d + 64, v);
+    store512(d + n - 128, v);
+    store512(d + n - 64, v);
+    RETURN_OPAQUE(d);
+}
 
-    if (n >= str_params.fill_rep) {
-        return str_table.fill_huge(d, c, n);
-    }
-
+/* n > 256: the aligned stores. */
+void *fill_loop_evex512(u8 *d, int c, size_t n) {
     return fill_loop(d, c, n);
 }
 
@@ -462,7 +475,7 @@ void *memset_evex512(void *dst, int c, size_t n) {
         return dst;
     }
 
-    return str_table.fill_large(d, c, n);
+    return str_table.fill[size_class(n)](d, c, n);
 }
 
 /* --------------------------------------------------------------- compare */
