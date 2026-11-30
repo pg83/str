@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Build the oracle (oracle.c): a table of every function libstr.a defines
-by its symbol (the configurations' <config>.<name> copies included, local
-in the library: a copy of it with them global), linked with it, static.
-
-    oracle.py --libstr .build/libstr.a --out .build/proof/oracle
-"""
 import argparse
 import os
 import subprocess
@@ -27,11 +21,10 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         gen = Path(d) / 'table.c'
         gen.write_text('\n'.join(table) + '\n')
-        # every function global in a copy: the library exports its API only, the table names them all
         (Path(d) / 'globalize').write_text(''.join(n + '\n' for n in names))
         lib = Path(d) / 'libstr.a'
         subprocess.run(['llvm-objcopy', '--globalize-symbols=' + str(Path(d) / 'globalize'), args.libstr, lib], check=True)
-        env = lambda k: os.environ.get(k, '').split()  # the toolchain's headers and libraries (ix passes them so)
+        env = lambda k: os.environ.get(k, '').split()
         subprocess.run(['clang', *env('CPPFLAGS'), '-O1', '-static', HERE / 'oracle.c', gen, lib, *env('LDFLAGS'), '-o', args.out], check=True)
 
 

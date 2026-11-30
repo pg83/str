@@ -1,13 +1,6 @@
-"""Inlining: a callee's body copied into the caller at the call.
-
-Callees are inlined bottom-up, each already optimized, so that a caller sees
-what its callees came to. always_inline functions always, noinline never;
-the rest by size: a function declared inline up to INLINE_COST ops, a static
-one up to STATIC_COST, the last call of a static function whatever its size,
-an exported one up to EXTERN_COST."""
 from .ir import Op
 
-INLINE_COST = 150      # declared inline (common.h's helpers)
+INLINE_COST = 150
 STATIC_COST = 60
 EXTERN_COST = 30
 
@@ -112,7 +105,6 @@ def inline_call(caller, callee, call):
 
 
 def inline_calls(module, fn, callers_left):
-    """Inline what the policy allows into fn; callers_left: {callee name: calls not yet inlined}."""
     changed = False
     while True:
         site = None
@@ -157,7 +149,6 @@ def call_graph(module):
 
 
 def bottom_up(module):
-    """Function names, every callee before its callers (cycles broken anywhere)."""
     calls = call_graph(module)
     order, state = [], {}
 

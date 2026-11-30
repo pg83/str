@@ -1,16 +1,3 @@
-/*
- * count: a command's cycles and instructions in user mode, its threads and
- * children included, for the measurement on pizdos's programs
- * (dev/lab/pizdos.py) on hosts without perf. The counters are opened for the
- * child before it execs, enabled by the exec and inherited, as perf stat
- * opens them; the child keeps count's standard streams.
- *
- *     count --json FILE -- COMMAND ARG...
- *
- * FILE gets one JSON object: cycles, instructions (scaled when the counters
- * took turns), wall, user and system seconds, the exit status. The exit code
- * is the command's.
- */
 #define _GNU_SOURCE
 #include <signal.h>
 #include <stdint.h>
@@ -22,13 +9,12 @@
 #include <time.h>
 #include <unistd.h>
 
-/* perf_event_open by its number, PERF_TYPE_HARDWARE: 0 cycles, 1 instructions */
 static int counter(pid_t pid, uint64_t config) {
     struct { uint32_t type, size; uint64_t config, period, sample_type, read_format, flags; uint32_t wakeup, bp_type; uint64_t config1; } at = {0};
-    at.size = sizeof at; /* PERF_ATTR_SIZE_VER0 */
+    at.size = sizeof at;
     at.config = config;
-    at.read_format = 1 | 2;                                  /* the time enabled and running */
-    at.flags = 1 | 1 << 1 | 1 << 5 | 1 << 6 | 1 << 12;      /* disabled, inherit, exclude_kernel, exclude_hv, enable_on_exec */
+    at.read_format = 1 | 2;
+    at.flags = 1 | 1 << 1 | 1 << 5 | 1 << 6 | 1 << 12;
     return (int)syscall(298, &at, pid, -1, -1, 0);
 }
 
@@ -70,7 +56,6 @@ int main(int argc, char **argv) {
         char c;
         close(go[1]);
 
-        /* exec only after the parent has the counters on this process */
         if (read(go[0], &c, 1) != 1) {
             _exit(127);
         }

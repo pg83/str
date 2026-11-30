@@ -1,4 +1,3 @@
-"""One translation unit: its AST, its functions in the IR, its static data."""
 from pathlib import Path
 
 from .data import emit_data
@@ -9,9 +8,6 @@ from .source import Preprocessor
 
 
 def configs(directory):
-    """configs.inc, which dispatch.c includes: the tables of operations, made by the dev/rules.py of
-    the tree it is in from what the fleet measured (dev/lab/fleet/). Made at each compilation, kept
-    nowhere."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('str_rules', directory / 'dev' / 'rules.py')
     rules = importlib.util.module_from_spec(spec)
@@ -52,8 +48,6 @@ class Module:
         return name
 
     def emitted(self):
-        """The functions that get code: exported ones, constructors, and the static
-        ones these still call or take the address of."""
         wanted = [f for f in self.functions.values()
                   if not f.attrs.get('static') or f.attrs.get('constructor') or f.attrs.get('address_taken')]
         names = {f.name for f in wanted}

@@ -1,4 +1,3 @@
-/* Minimal Linux ELF glue; donor algorithms are compiled without edits. */
 #ifndef IX_BENCH_ASM_H
 #define IX_BENCH_ASM_H
 #define CNAME(name) name

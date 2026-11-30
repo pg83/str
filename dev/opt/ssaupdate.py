@@ -1,14 +1,8 @@
-"""SSA repair after a pass gives a value more than one definition (a block
-cloned for a path, the copies of an unrolled loop): every use reads the
-definition that reaches it, with phis where definitions meet. The algorithm
-of Braun et al., "Simple and Efficient Construction of SSA Form" (2013)."""
-
-
 class SSAUpdater:
     def __init__(self, fn, ty, preds):
         self.fn, self.ty, self.preds = fn, ty, preds
-        self.defs = {}          # block -> the value at its end
-        self.replaced = {}      # trivial phi value -> what replaced it
+        self.defs = {}
+        self.replaced = {}
 
     def add(self, block, value):
         self.defs[block] = value
@@ -37,7 +31,6 @@ class SSAUpdater:
             for p in preds:
                 phi.add_incoming(p, self.at_end(p))
             v = self.trivial(phi)
-        # only blocks without a definition get here: the value at the start is the one at the end
         self.defs[block] = v
         return self.resolve(v)
 
@@ -64,7 +57,6 @@ class SSAUpdater:
         return same
 
     def rewrite(self, value, skip):
-        """Every use of value outside the blocks in skip reads the definition that reaches it."""
         for user in list(value.uses):
             if user.block is None:
                 continue
@@ -77,8 +69,6 @@ class SSAUpdater:
 
 
 def repair(fn, defs, preds=None):
-    """defs: {original value: [(block, value)]}, the original's own block among them.
-    The uses outside those blocks get the reaching definition."""
     preds = preds or fn.preds()
     for original, pairs in defs.items():
         up = SSAUpdater(fn, original.ty, preds)

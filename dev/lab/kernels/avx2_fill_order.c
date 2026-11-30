@@ -1,29 +1,3 @@
-/*
- * memset beyond 128 bytes on Broadwell, the order and the number of stores
- * (memcpy of 129..256 bytes: the same stores with the tail's written from
- * the end down ran 1.25x faster on the workload trace than up). Up to 128
- * bytes all are ours (memset_avx2), from 4096 the kernel of the length's class.
- *   gasc   four unaligned stores at the start, aligned 128-byte steps, four
- *          unaligned ending at n, up (ours, glibc)
- *   gdesc  the same, the last four down from n - 32
- *   ht     one unaligned store at each end first, then aligned 32-byte
- *          stores between, up (LLVM's few stores, the far line early)
- *   htd    the same, the aligned stores down from the end
- * Result (Broadwell, the clock held, 2026-11-04), ns a call on the memset
- * trace's calls of 129..256 / 257..512 / 513..1024 bytes, and on the mixed
- * trace with the kernel in ours' memset slot:
- *   few2 (LLVM's: one unaligned store at each end, 0..3 aligned 32-byte
- *        stores after the loop)   24.7 / 28.3 / 43.6   mixed 13.12 (its own
- *                                                       path to 128 bytes)
- *   gdesc                         26.3 / 29.8 / 44.5   mixed 12.50
- *   gasc (glibc's order)          33.8 / 36.8 / 48.6   mixed 12.51
- *   htd                           28.8 / 36.9 / 49.9
- *   ht                            34.3 / 44.2 / 55.9
- *   glibc                         33.7 / 37.3 / 49.7   mixed 12.61
- * Where the stores queue (the memset trace) the fewest stores win; in the
- * mix the queue drains between calls and few2's branches on the 0..3
- * mispredict (ours with its shape: 12.72). Ours took gdesc.
- */
 #include <immintrin.h>
 #include <stdint.h>
 

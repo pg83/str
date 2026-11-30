@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Whole libraries on the workload: the platform x library table, glibc = 1.
-
-    dev/lab/libs.py 'TAG*' [--hosts local,lab2,lab3]
-
-Reads the runs .lab/<TAG*>/<host>/ of kbench --libs (run.py --tag ... -- --libs
---no-matrix --prims none). Per run and trace a library's time is its minimum
-over the passes less noop's (the stand's own cost per call: the record, the
-switch, the call); a library's figure is the minimum over the runs, and the
-range is its ratio to glibc in each run on its own. "ours" is the
-configuration the host's dispatch installs, "base" the same configuration of
-another revision linked into the same binary (base.py), for an A/B of two
-revisions with the stand and the rest of the layout the same. A library runs a trace only with
-a function for every primitive in it (asmlib has no strcmp, strspn, strcspn
-or memchr that passes validation: no mixed trace).
-"""
 import argparse
 import collections
 import csv
@@ -75,7 +60,6 @@ def main():
         clock = meta.get('clock_ghz', [0, 0])
         head.append((cpu, meta['ours_config'], clock, len(runs), {lib: (ratio(lib, 'mixed'), spread(lib, 'mixed')) for lib in LIBS},
                      best.get(('glibc', 'mixed'))))
-        # the workload's traces, then any other a trace file had (pizdos.py trace: a program's calls)
         traces = [t for t in TRACES if ('glibc', t) in best] + sorted({t for (_, t) in best} - set(TRACES))
         lines = ['-- %s: ours = %s, %d runs, clock %.2f..%.2f GHz; ratio to glibc per trace' % (cpu, meta['ours_config'], len(runs), clock[0], clock[1]),
                  '   %-8s' % '' + ''.join('%13s' % t for t in traces)]

@@ -1,13 +1,5 @@
-/*
- * sse42.c: strspn and strcspn with SSE4.2, the only primitives that gain from
- * it. Compile with -march=x86-64-v2. Sets of up to 16 bytes are matched with
- * one pcmpistri per text block, sets of 17..32 with two pcmpistrm; longer
- * sets use the SSE2 table scan.
- */
 #include "common.h"
 #include "pcmpistri.h"
-
-/* --------------------------------------------------------- strspn/strcspn */
 
 static size_t strspn_pcmpistri(const u8 *s, __m128i set) {
     size_t valid;
@@ -93,7 +85,7 @@ size_t strspn_sse42(const char *str, const char *accept) {
         return strspn_pcmpistri(s, set1);
     }
 
-    set1 = load16(set); /* 16 non-NUL bytes: page-safe, see load_set16 */
+    set1 = load16(set);
 
     if (load_set_second16(set, &set2)) {
         return strspn_pcmpistrm32(s, set1, set2);

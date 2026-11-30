@@ -1,23 +1,4 @@
 #!/usr/bin/env python3
-"""The kernel lab's libraries but ours, each a part the build keeps (build.py's lab_* nodes):
-nothing of ours goes into them, so a change of ours rebuilds kbench's own code and the link,
-not them. lab.py links them into kbench and strbench and builds itself any it is not given.
-
-    parts.py NAME --deps DIR --out DIR [--musl ROOT]
-
-  freebsd   lib/libc/amd64/string and lib/libc/string, every variant: freebsd.a, its names
-            prefixed fbsd_ (on Debian's glibc headers, or with --musl on that musl's: strbench's)
-  musl      its string files on its own headers: musl.o, prefixed musl_
-  llvm      LLVM libc's string functions for x86-64-v2, -v3 and -v4: llvm-v2.o, ..., prefixed
-            llvm_v2_, ...
-  island    strbench's glibc: its string functions, IFUNC selectors and cpu-feature init out of
-            Debian's libc.a, glibc-raw.o with every name prefixed glibc_, and glibc-shim.c for
-            the names they refer to outside it
-  kl        dev/lab/kernels/*.c, new kernels (glibc's headers, or --musl's)
-  canary    dev/lab/canary/*.c, kernels broken on purpose: validation must reject every one
-
-Each writes DIR/part.json (its objects and what they are) and DIR/logs/. The compiles run
-BUILD_JOBS at a time (the build's -j; all cores without it)."""
 import argparse
 import io
 import json
@@ -34,7 +15,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PRIMS = ['memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strnlen']
-# derived.c's functions in the mix (kl.h's D_*, the same order): every library's own
 DERIVED = ['bcmp', 'bcopy', 'bzero', 'mempcpy', 'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep', 'strtok', 'strtok_r', 'memmem', 'strstr']
 ISA_FLAGS = {'sse2': ['-march=x86-64'], 'ssse3': ['-march=x86-64', '-mssse3'], 'sse42': ['-march=x86-64-v2'],
              'avx2': ['-march=x86-64-v3'], 'evex': ['-march=x86-64-v4', '-mprefer-vector-width=256'],
@@ -52,18 +32,12 @@ MUSL_UNITS = ['src/string/' + n for n in ('memcmp.c', 'strlen.c', 'strcpy.c', 's
                                           'strchrnul.c', 'memchr.c', 'x86_64/memcpy.s', 'x86_64/memmove.s', 'x86_64/memset.s',
                                           'bcmp.c', 'bcopy.c', 'bzero.c', 'mempcpy.c', 'strnlen.c', 'strncat.c', 'strlcpy.c', 'strlcat.c',
                                           'strpbrk.c', 'strsep.c', 'strtok.c', 'strtok_r.c', 'memmem.c', 'strstr.c', 'strchr.c')]
-# LLVM libc's sources: the primitives and the derived functions, bcmp, bcopy and bzero under strings/
 LLVM_SOURCES = [('string', f) for f in PRIMS] + [('strings' if d in ('bcmp', 'bcopy', 'bzero') else 'string', d) for d in DERIVED]
 BASE = ['clang', '--no-default-config', '-O3', '-fno-builtin', '-fno-lto', '-fno-stack-protector', '-fno-pic', '-fno-pie']
-# strbench's glibc: the objects of libc.a that define its string functions (every
-# variant, the IFUNC selectors, what they call) by name, plus libc-start.o, whose
-# init_cpu_features (static, inlined there for static binaries) reads cpuid into
-# _dl_x86_cpu_features and sets the thresholds the variants read (__x86_rep_movsb_threshold
-# and the rest), and dl-tunables.o, whose defaults init_cpu_features asks for.
 ISLAND_MEMBERS = re.compile(r'^(mem|str|stp|bcopy|bzero|bcmp|varshift|wmem|rawmem|wcs)|^(libc-start|dl-tunables)\.o$')
 ISLAND_INIT = 'init_cpu_features.constprop.0'
-ISLAND_STORAGE = {'_dl_x86_cpu_features': 4096}  # what init_cpu_features fills (528 bytes in 2.44); other storage 64 bytes
-ISLAND_KEEP = ('_GLOBAL_OFFSET_TABLE_',)          # the linker's own: not prefixed
+ISLAND_STORAGE = {'_dl_x86_cpu_features': 4096}
+ISLAND_KEEP = ('_GLOBAL_OFFSET_TABLE_',)
 
 
 def run(cmd, logs, name):
@@ -75,7 +49,6 @@ def run(cmd, logs, name):
 
 
 def run_all(chains, logs):
-    """Each chain's commands [(cmd, name), ...] in their order, the chains at once, BUILD_JOBS at a time."""
     def one(chain):
         for cmd, name in chain:
             run(cmd, logs, name)
@@ -91,16 +64,13 @@ def nm(path, *flags):
 
 
 def glibc_variant(sym):
-    """(primitive, its variant's suffix) when sym is one of glibc's variants of a primitive"""
     m = re.match(r'^__(%s)_(.+)$' % '|'.join(PRIMS), sym)
-    if m and not re.search(r'chk|explicit', m.group(2)):  # _rtm too: glibc runs them where the CPU has RTM
+    if m and not re.search(r'chk|explicit', m.group(2)):
         return m.group(1), m.group(2)
     return None
 
 
 def isolate(objects, prefix, logs, out):
-    """Link objects into one relocatable out, prefix every symbol: their calls to each other
-    resolve to the prefixed names; nothing may stay undefined."""
     combined = out.with_name(out.stem + '-combined.o')
     run(['clang', '--no-default-config', '-fuse-ld=lld', '-nostdlib', '-no-pie', '-Wl,-r', *objects, '-o', combined], logs, out.stem + '-link')
     run(['llvm-objcopy', '--prefix-symbols=' + prefix, combined, out], logs, out.stem + '-prefix')
@@ -113,8 +83,6 @@ def isolate(objects, prefix, logs, out):
 
 
 def builtin_headers():
-    """clang's own headers (stddef.h, immintrin.h): the resource directory, or share/include
-    of the toolchain, where ix keeps them (its clang has no default search path)"""
     resource = subprocess.run(['clang', '-print-resource-dir'], capture_output=True, text=True, check=True).stdout.strip()
     clang_bin = Path(shutil.which('clang')).resolve().parent
     headers = next(d for d in (Path(resource) / 'include', clang_bin.parent / 'share/include') if (d / 'immintrin.h').exists())
@@ -122,8 +90,6 @@ def builtin_headers():
 
 
 def sysroot(deps, into):
-    """Debian's glibc and gcc runtime under into: headers, startup objects, libc.a, libgcc.
-    Returns (glibc's lib directory, gcc's)."""
     for deb in ('libc6-dev.deb', 'libgcc-dev.deb'):
         members = subprocess.run(['llvm-ar', 't', str(deps / deb)], capture_output=True, text=True, check=True).stdout.split()
         data, = [m for m in members if m.startswith('data.tar')]
@@ -134,14 +100,12 @@ def sysroot(deps, into):
 
 
 def c_includes(builtin, root, musl):
-    """The C library the lab's own code is compiled for: glibc's headers, or strbench's musl's"""
     if musl is not None:
         return [*builtin, '-isystem', str(Path(musl).resolve() / 'include')]
     return [*builtin, '-isystem', str(root / 'usr/include'), '-isystem', str(root / 'usr/include/x86_64-linux-gnu')]
 
 
 def musl_tree(deps, into, logs):
-    """musl's sources under into, with the alltypes.h its build makes: (the tree, its flags)"""
     with tarfile.open(deps / 'musl.tar.gz') as tar:
         tar.extractall(into, filter='data')
     msrc = into / 'musl-1.2.5'
@@ -164,9 +128,6 @@ def build_freebsd(deps, out, tmp, logs, musl):
         name = Path(unit).name
         obj = tmp / ('fbsd-' + name + '.o')
         variant = ['-DBENCH_VARIANT=x86_64_v2'] if name in ('strspn.S', 'strcspn.S') else []
-        # __weak_reference: FreeBSD's cdefs' weak alias (strtok.c, strchr.c); the plain names are enough here.
-        # The C wrappers (bcopy.c, strncat.c, ...) #undef their own name against _FORTIFY_SOURCE, which undoes
-        # the rename: the object's symbols get it again.
         chains.append([([*BASE, '-march=x86-64', *cinc, '-I', HERE / 'freebsd', *(['-I', HERE / 'freebsd-musl'] if musl is not None else []),
                          *['-D%s=fbsd_%s' % (s, s) for s in FREEBSD_SYMBOLS], *variant, '-D__weak_reference(sym,alias)=', '-c', fsrc / 'lib/libc' / unit,
                          '-o', obj], 'fbsd-' + name),
@@ -194,7 +155,7 @@ def build_musl(deps, out, tmp, logs, musl):
 
 def build_llvm(deps, out, tmp, logs, musl):
     builtin = builtin_headers()
-    msrc = musl_tree(deps, tmp, logs)   # the C library's headers LLVM libc's sources take
+    msrc = musl_tree(deps, tmp, logs)
     lsrc = tmp / 'llvm'
     with tarfile.open(deps / 'llvm-libc.tar') as tar:
         tar.extractall(lsrc, filter='data')
@@ -224,18 +185,12 @@ def build_llvm(deps, out, tmp, logs, musl):
 
 
 def build_island(deps, out, tmp, logs, musl):
-    """glibc's string functions as one object, every name prefixed glibc_, and its stubs. The
-    names they refer to that the chosen objects lack are code that never runs here
-    (__libc_start_main's, the _chk variants' failure, the tunables' parser) or storage
-    init_cpu_features writes: a stub each, code that reports and aborts if it is ever called,
-    or zeroed storage for anything not called."""
     glibc, _ = sysroot(deps, tmp / 'sysroot')
     libc_a = glibc / 'libc.a'
     d = tmp / 'glibc-objs'
     d.mkdir()
     run(['llvm-ar', 'x', '--output', d, libc_a], logs, 'island-ar')
     members = sorted(p.name for p in d.iterdir())
-    # one nm of the archive for each listing (one a member, 4474 of them, took 17 of strbench's 31 s)
     owner, undefined = {}, {m: set() for m in members}
     listing = {m: [] for m in members}
     for flags, into in ((['--defined-only', '-g'], listing), (['--undefined-only'], None)):
@@ -266,11 +221,9 @@ def build_island(deps, out, tmp, logs, musl):
             todo.append(o)
     raw = out / 'glibc-raw.o'
     run(['clang', '--no-default-config', '-fuse-ld=lld', '-nostdlib', '-no-pie', '-Wl,-r', *[d / m for m in sorted(chosen)], '-o', raw], logs, 'island-link')
-    # the stubs that are called (a call or a jump to them) are code, the rest storage
     relocs = subprocess.run(['llvm-objdump', '-r', str(raw)], capture_output=True, text=True, check=True).stdout
     called = {m.group(1) for m in re.finditer(r'R_X86_64_PLT32\s+([^\s+-]+)', relocs)}
-    shim = ['/* generated by dev/lab/parts.py: what glibc\'s string functions refer to outside the island */',
-            'void kl_island_stub(const char *name) __attribute__((noreturn));']
+    shim = ['void kl_island_stub(const char *name) __attribute__((noreturn));']
     for sym in sorted(stubs):
         if sym in called:
             shim.append('__attribute__((used)) void glibc_%s(void) { kl_island_stub("%s"); }' % (sym, sym))
@@ -288,7 +241,6 @@ def build_island(deps, out, tmp, logs, musl):
 
 
 def build_kernels(sources, deps, out, tmp, logs, musl):
-    """The lab's own kernels, each file of one ISA (its name's first word)"""
     builtin = builtin_headers()
     if musl is None:
         sysroot(deps, tmp / 'sysroot')
@@ -310,8 +262,6 @@ PARTS = {'freebsd': build_freebsd, 'musl': build_musl, 'llvm': build_llvm, 'isla
 
 
 def build(name, deps, out, musl=None, sources=None):
-    """Part name into out (emptied first): its objects, part.json, logs/. sources: the kernels' own
-    list for kl (lab.py --only). Returns part.json's content."""
     shutil.rmtree(out, ignore_errors=True)
     logs = out / 'logs'
     logs.mkdir(parents=True)
@@ -323,7 +273,6 @@ def build(name, deps, out, musl=None, sources=None):
 
 
 def load(directory):
-    """A part as build left it: part.json's content with its files' paths made whole"""
     d = Path(directory).resolve()
     part = json.loads((d / 'part.json').read_text())
     for key in ('inputs', 'kernels'):

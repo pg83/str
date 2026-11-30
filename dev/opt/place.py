@@ -1,7 +1,3 @@
-"""Where pure ops go: out of loops into the preheader when their operands
-are all defined outside (loop-invariant code motion), and down into the one
-successor whose paths use them, so that a value needed only on one way is
-not computed on the other (sinking)."""
 from .ir import Dominators, find_loops
 
 

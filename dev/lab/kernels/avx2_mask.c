@@ -1,21 +1,3 @@
-/*
- * AVX2's masked moves for the short paths: vpmaskmovd loads and stores whole
- * dwords under a mask, and does not fault on the masked-off ones. 4..32 bytes
- * in one path: the dwords [0, n / 4) by a masked store, the last 4 bytes by a
- * store that ends at n (it overlaps the masked ones, after both loads). The
- * size tree of the vector memcpy and memset (>= 16, >= 8, >= 4, >= 2), whose
- * branches the workload's sizes mispredict, shrinks to n < 4 and n <= 32.
- * AVX-512's byte masks do this for 64 bytes in one instruction, and that is
- * where ours leads glibc by 2x on Zen 5 and Skylake-SP; Broadwell has AVX2.
- *   cmp     the mask by a compare of the dword index with n / 4
- *   table   the mask loaded from a sliding window of all-ones and zeros
- * Beyond 32 bytes: ours (two blocks to 64, the kernel of the length's class / the fill path).
- * Result (workload traces, clock held, three runs, -O3 builds, 2026-11-04):
- * Broadwell memcpy 29.5 ns a call against ours 24.1 and glibc 23.6, memset
- * 26.1 against 23.8 and 23.7: vpmaskmovd costs more there than the branches
- * it saves. Skylake-SP memset 20.2 against ours AVX2 21.4 (its configuration
- * takes the 64-byte entries anyway), memcpy 25.9 against 22.1.
- */
 #include <immintrin.h>
 #include <stdint.h>
 #include <string.h>

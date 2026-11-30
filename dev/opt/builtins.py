@@ -1,9 +1,3 @@
-"""Typed builtin operations. No intrinsic headers or compiler declarations.
-
-Memory operations name their access width, alignment and optional mask;
-selection must preserve their fault suppression. Immediate operands are
-checked by the frontend, before instruction selection.
-"""
 from dataclasses import dataclass
 
 from .ctype import VOID, CHAR, INT, UINT, ULONG, LLONG, ULLONG, V128, V256, V512, USHORT, pointer

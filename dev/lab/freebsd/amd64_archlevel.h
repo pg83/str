@@ -1,5 +1,3 @@
-/* Export all donor variants. The public alias selects this host's best
- * available donor level; SSE4.2 support is checked by the benchmark. */
 #include <machine/asm.h>
 #ifndef BENCH_VARIANT
 #define BENCH_VARIANT baseline

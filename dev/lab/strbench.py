@@ -1,39 +1,4 @@
 #!/usr/bin/env python3
-"""strbench's output, as it comes back: checked, read into the lab's form, summarized.
-
-    dev/lab/strbench.py check FILE...                      whole? the E line: its lines, bytes and CRC-32
-    dev/lab/strbench.py import FILE --tag T [--host NAME]  .lab/T/NAME/{out.csv.gz,meta.json}, as run.py leaves a run
-    dev/lab/strbench.py report FILE...                     the host, the libraries on the workload, the tuned table, the large blocks
-    dev/lab/strbench.py run --tag T [--hosts local,lab1,lab2,lab3]   the plan on the lab's hosts (run.py's), the clock held
-                                                           there; each output in .lab/T/HOST/strbench.txt, imported beside
-
-An output (kbench.c, "--auto") is lines of kinds, the kind first: STRBENCH (the
-plan's version and the binary's sources' digests), P (a phase and its second),
-F (a fact: key, value), C (a cpuid leaf: leaf, subleaf, eax, ebx, ecx, edx),
-K (a kernel: index, primitive, origin, name, needs, validation, why), the CSV
-of kbench's traces (its header's extra last field the CPU the rows below come
-from: main, or second on a hybrid), TS and T (the tuned table's evidence and
-its spec, then its rows on the mixed trace; from plan 2 every candidate on the
-mixed trace after it, a batch a phase), MK and M (the matrix: a primitive's
-kernels, then per cell their minimum ns a call in that order), SK and SW (the
-large copies and fills: the kernels, then per size their minimum ns a call),
-from plan 4 R and RT (the reach: for a primitive, a scenario and an alignment
-of the by-size phases the sizes run, slot *, and the sizes at which a call of
-the table that ran got to each slot; for a trace its records and the calls
-each slot took in a pass; from plan 5 a class of a copy or a fill is a slot
-there, copy.12) and the thresholds' grid on the mixed trace after the
-candidates (plan 5: the classes' grid), E (the end: the lines and bytes
-before it and their CRC-32).
-
-The outputs that come back are kept as they are in dev/lab/fleet/ (dev/lab/fleet.py add; .txt.xz,
-which Run reads too), and fleet.py decides from them.
-
-import writes what run.py would have (out.csv.gz with the matrix's and the
-sweeps' cells as rows of their own, meta.json with the facts and the cpuid
-leaves beside kbench's), so report.py, tune.py and libs.py read it as a run
-(libs.py's glibc is the island's, the same variants and thresholds). The
-second CPU's rows go to NAME-second.
-"""
 import argparse
 import collections
 import csv
@@ -52,26 +17,24 @@ MIX = {'memcpy': 25, 'memmove': 5, 'memset': 10, 'memcmp': 10, 'strlen': 20, 'st
        'memchr': 5, 'strnlen': 1}
 
 
-# the phases of the grid on the mixed trace: plan 4's thresholds, plan 5's classes
 GRID = ('the thresholds on the mixed trace', "the classes' grid on the mixed trace")
 
 
 class Run:
-    """One output, parsed."""
 
     def __init__(self, path):
         self.path = Path(path)
         data = self.path.read_bytes()
-        if self.path.suffix == '.xz':  # as dev/lab/fleet/ keeps them
+        if self.path.suffix == '.xz':
             data = lzma.decompress(data)
         self.text = data.decode('utf-8', 'replace')
         self.facts, self.cpuid, self.kernels, self.phases = {}, [], [], []
-        self.rows = {'main': [], 'second': []}  # the CSV rows, by CPU
-        self.tuned = {}                          # cpu -> (spec, [TS rows], [rows of its mixed trace])
-        self.mixed = {'main': [], 'second': []}  # the candidates on the mixed trace: the batches, {table: (min, med)} each (plan 2)
-        self.mixed_settings = {'main': [], 'second': []}  # the thresholds' grid there, the same (plan 4)
-        self.reach = {}        # (primitive, scenario, alignment, size) -> the slots a call got to (plan 4); a point not there was not counted
-        self.trace_reach = {}  # trace -> {slot: the calls it took in a pass}
+        self.rows = {'main': [], 'second': []}
+        self.tuned = {}
+        self.mixed = {'main': [], 'second': []}
+        self.mixed_settings = {'main': [], 'second': []}
+        self.reach = {}
+        self.trace_reach = {}
         self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
         where, phase, kernels_of, sweep_of = 'main', '', {}, {}
         body = data
@@ -142,7 +105,6 @@ class Run:
         self.body = body
 
     def check(self):
-        """None when the E line matches what precedes it, else what is wrong."""
         if self.end is None:
             return 'no E line: cut short (%d lines)' % self.text.count('\n')
         lines, size, crc = self.end
@@ -158,7 +120,6 @@ class Run:
         return re.sub(r'[^a-z0-9]+', '-', '-'.join(words[:3]).lower()).strip('-') or 'host'
 
     def cpu_id(self):
-        """vendor, family, model, stepping from leaf 0 and 1"""
         leaves = {(c[0], c[1]): c[2:] for c in self.cpuid}
         l0, l1 = leaves.get(('0', '0')), leaves.get(('1', '0'))
         if not l0 or not l1:
@@ -230,7 +191,6 @@ def cmd_import(args):
 
 
 def net(rows, trace):
-    """{table: ns a call net of the empty stand} on a trace's whole-table rows"""
     t = {r['kernel']: float(r['min_ns']) for r in rows if r['prim'] == 'lib' and r['scenario'] == 'trace:' + trace}
     stand = t.get('noop', 0)
     return {k: max(v - stand, 0.01) for k, v in t.items() if k != 'noop'}
@@ -298,10 +258,6 @@ def cmd_report(args):
 
 
 def cmd_run(args):
-    """The plan on each host at once, as run.py runs kbench: on the host's one core (run.HOSTS, the
-    same every run; the plan's own choice is the idlest core, for the hosts we only hear back from),
-    the clock held by freq.py (here through sudo, there in an ssh session kept open for the run: they
-    end a session's processes with it); then each output imported as a run of its own."""
     import shlex
     import shutil
     import subprocess
@@ -349,7 +305,7 @@ def cmd_run(args):
                     raise RuntimeError('strbench exited with %s, see %s' % (rc, out / 'err.log'))
             cmd_import(argparse.Namespace(file=str(out / 'strbench.txt'), tag=args.tag, host=name))
             print('%s: done -> %s' % (name, out), flush=True)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             failed[name] = repr(e)
             print('%s: FAILED %r' % (name, e), flush=True)
 

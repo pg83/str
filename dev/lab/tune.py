@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Propose each host's table from a lab run's traces, and what others still do better.
-
-    dev/lab/tune.py TAG [--hosts local,lab2,lab3] [--gain 0.03]
-
-For the configuration a host's dispatch installs (meta.json), every slot's
-implementations are compared on the workload traces of the primitives that
-go through the slot: the rows ours/<config>.t+<slot>=<fn> against
-ours/<config>.t, the same table with the slot as it is. A slot that several
-primitives share (copy_large: memcpy and memmove; strlen: strlen and strcat)
-is chosen by the sum over them weighted by their share of the workload's
-calls. A replacement must gain --gain (3%) on that sum. On the configuration
-with the JCC-erratum copies (evex, Skylake-SP) only *_jcc implementations are
-candidates, elsewhere only the plain ones.
-
-Prints, per host: the proposal as a kbench --table spec (verify it on the
-mixed trace: run.py ... -- --mixed --table SPEC), the evidence per slot, and
-per trace the best kernel from outside ours where it beats ours' best.
-"""
 import argparse
 import collections
 import csv
@@ -28,14 +10,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workload import MIX, PRIMITIVES  # noqa: E402  the mix's weights; the primitives are what the slots serve
+from workload import MIX, PRIMITIVES
 
 
 def load(path):
     traces = collections.defaultdict(dict)
     with gzip.open(path, 'rt') as f:
         for r in csv.DictReader(f):
-            if r['regime'] == 'trace' and r['prim'] != 'lib':  # the kernels' rows; a run with --libs has the whole tables' too
+            if r['regime'] == 'trace' and r['prim'] != 'lib':
                 traces[r['scenario'][6:]][r['kernel']] = float(r['med_ns'])
     return traces
 
@@ -54,8 +36,7 @@ def main():
         cfg = meta['ours_config']
         traces = load(d / 'out.csv.gz')
         base = 'ours/%s.t' % cfg
-        jcc = any(k.startswith(base + '+') and k.endswith('_jcc') for ks in traces.values() for k in ks)  # a configuration laid out for the JCC erratum
-        # slot -> impl -> {prim: ratio to the base table}
+        jcc = any(k.startswith(base + '+') and k.endswith('_jcc') for ks in traces.values() for k in ks)
         by_slot = collections.defaultdict(lambda: collections.defaultdict(dict))
         for prim in PRIMITIVES:
             ks = traces.get(prim, {})

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""The state of ./build proof: each function's node (dev/proof/targets.py)
-by its output under .build/proof/, proved how (one class, a split, another
-copy's proof) and in how long; then what is not proved yet. The build puts
-there the outputs of the nodes it was asked for (./build proof: every
-function's; a dependency's stays in its cache).
-
-    dev/proof/report.py [--build .build]
-"""
 import argparse
 import json
 import sys
@@ -14,7 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import targets  # noqa: E402
+import targets
 
 
 def result_of(path):

@@ -1,16 +1,3 @@
-/*
- * memset's size dispatch on the workload's sizes (log-normal, median 29):
- * on Broadwell LLVM libc's memset, slower than ours in every fixed-size cell
- * from 17 to 128 bytes, ran the memset trace 15% faster (r3). Variants:
- *   llvm    its order: == 0, == 1, == 2, == 3, <= 8, <= 16, <= 32, <= 64,
- *           <= 128, the value spread by a multiply below 16 bytes;
- *   gpr     ours (a split at 32, then >= 16, >= 8, >= 4, >= 2), the value
- *           spread by a multiply instead of moved out of a vector;
- *   flat    ours with 33..64 and 65..128 as paths of their own (glibc);
- *   jump    a table of the paths by the highest bit of n: one indirect
- *           branch instead of a tree.
- * Beyond 128 bytes all go to the kernel of the length's class.
- */
 #include <immintrin.h>
 #include <stdint.h>
 #include <string.h>
@@ -186,14 +173,12 @@ void *kl_memset_avx2_flat(void *dst, int c, size_t n) {
     return str_table.fill[size_class(n)](d, c, n);
 }
 
-/* n's highest bit picks the path: 0 (n == 0), 1, 2..3, 4..7, 8..15, 16..31,
-   32..63, 64..128 (128 with them: the classes' kernels take a fill past it), and the rest. */
 void *kl_memset_avx2_jump(void *dst, int c, size_t n) {
     static const void *const go[] = {&&z, &&b1, &&b2, &&b4, &&b8, &&b16, &&b32, &&b64};
     u8 *d = dst;
     uint64_t q = (u8)c * 0x0101010101010101ull;
     __m256i v;
-    unsigned k = n ? 64 - (unsigned)__builtin_clzll(n) : 0; /* 1 + the highest bit */
+    unsigned k = n ? 64 - (unsigned)__builtin_clzll(n) : 0;
 
     if (n > 128) {
         return str_table.fill[size_class(n)](d, c, n);
@@ -234,11 +219,6 @@ b64:
     return dst;
 }
 
-/* Ours up to 128 bytes, the path beyond with fewer stores: one unaligned
-   store at the start, aligned ones to the end, one unaligned at the end
-   (LLVM's shape). Ours writes four unaligned stores at each end around the
-   aligned loop: 8 stores, some across lines, for 129..256 bytes; Broadwell
-   has one store port, and in the trace the lines are not in L1. */
 static inline void *fill_few(u8 *d, __m256i v, size_t n) {
     u8 *end = d + n, *a = (u8 *)align_down(d + 32, 32);
     sy(d, v);
@@ -305,7 +285,6 @@ void *kl_memset_avx2_few(void *dst, int c, size_t n) {
     return fill_few(d, v, n);
 }
 
-/* The same with the 32-byte steps after the 128-byte ones as an unrolled tail. */
 void *kl_memset_avx2_few2(void *dst, int c, size_t n) {
     u8 *d = dst;
 
@@ -328,7 +307,6 @@ void *kl_memset_avx2_few2(void *dst, int c, size_t n) {
         _mm256_store_si256((__m256i *)(a + 96), v);
     }
 
-    /* 0..3 aligned blocks left, then the end */
     if (a + 32 <= end) {
         _mm256_store_si256((__m256i *)a, v);
 

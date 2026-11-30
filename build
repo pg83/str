@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-"""Small, stateless build graph runner with a content-addressed cache."""
 
 from __future__ import annotations
 
@@ -37,8 +36,6 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Iterable
 
-# sqlite backs only the strace input index; a build box whose python lacks
-# the module still runs every untraced build
 try:
     import sqlite3
 except ImportError:
@@ -71,8 +68,6 @@ class BuildError(RuntimeError):
 
 
 class AllowSpec(Exception):
-    """Raised by Flags.allow() in --help mode to hand the declared flag
-    spec back to main() for rendering; never seen during a real build."""
 
     def __init__(self, spec: dict[str, dict]):
         super().__init__("flag spec")
@@ -80,17 +75,6 @@ class AllowSpec(Exception):
 
 
 class Flags(types.ModuleType):
-    """`-D` build flags, exposed to build.py as `build.flags`.
-
-    An unset flag reads as the empty string, so `if f.A:` is a plain
-    truthiness test with no string comparison. `-DA=B` sets A to "B",
-    a bare `-DA` sets it to "yes".
-
-    `allow({name: {'descr': ..., 'default': ...}})` declares the accepted
-    flags: a `-D` outside the set is an error (an empty set forbids all -D),
-    and an unset declared flag reads as its default. Under `--help` allow()
-    instead raises AllowSpec so the flags can be listed in the help text.
-    """
 
     def __init__(self, values: dict[str, str], help_mode: bool = False):
         super().__init__("build.flags")
@@ -211,13 +195,8 @@ class Node:
     include_roots: list[str] = dataclasses.field(default_factory=list)
     scan_sources: bool = False
     source_inputs: set[str] = dataclasses.field(default_factory=set)
-    # A local node never leaves this machine under --dist: it needs the
-    # network, the real source root, or something else a remote lacks.
     local: bool = False
-    # A remote node runs only on the --dist hosts when there are any: too
-    # heavy for this machine (a proof of hours); here without --dist.
     remote: bool = False
-    # Of the ready nodes the higher first: the longest ones started early.
     priority: int = 0
     uid: str | None = None
 
@@ -303,9 +282,6 @@ class BuildContext:
         self.external_cppflags = shlex.split(os.environ.get("CPPFLAGS", ""))
         self.external_ldflags = shlex.split(os.environ.get("LDFLAGS", ""))
         self.external_ldflags += shlex.split(os.environ.get("CTRFLAGS", ""))
-        # Expose the external flags while build.py is evaluated. load() splits
-        # them back out afterwards so command-line flags can be emitted last
-        # and override project defaults (for example, -std=c++17 for Clang).
         self.cflags = self.external_cflags.copy()
         self.cxxflags = self.external_cxxflags.copy()
         self.cppflags = self.external_cppflags.copy()
@@ -326,12 +302,6 @@ class BuildContext:
             found = shutil.which(name)
             if found is None:
                 raise BuildError(f"command not found in PATH: {name}")
-            # Preserve the name selected through PATH. Multi-call binaries use
-            # argv[0] to select an applet (for example Alpine's /bin/sh ->
-            # busybox), so replacing the symlink with its real path changes
-            # the command's meaning. Nix PATH entries already contain their
-            # store hash, making the absolute invocation path a stable UID
-            # input without dereferencing the final symlink.
             cached = os.path.abspath(found)
             self.tool_paths[name] = cached
         return cached
@@ -596,7 +566,6 @@ class BuildContext:
         previous_build = sys.modules.get("build", missing)
         previous_flags = sys.modules.get("build.flags", missing)
         sys.modules["build"] = build_module
-        # so `import build.flags as f` resolves straight from sys.modules
         sys.modules["build.flags"] = self.flags
         try:
             spec.loader.exec_module(module)
@@ -614,9 +583,6 @@ class BuildContext:
             values = [str(flag) for flag in _items(getattr(build_module, name))]
             external_name = "external_" + name
             external = getattr(self, external_name)
-            # The ordinary `build.foo += [...]` form preserves the initial
-            # external prefix. Keep supporting build files that deliberately
-            # replace or reorder the whole list by treating their result as-is.
             if values[:len(external)] == external:
                 values = values[len(external):]
             else:
@@ -706,8 +672,6 @@ class BuildContext:
                 descr=str(record.get("descr", "GN")),
                 color=str(record.get("color", "" if version >= 2 else "yellow")),
             )
-            # a version 2 graph folded the scanned sources into the inputs;
-            # version 3 carries them apart
             for path in [*inputs, *source_inputs]:
                 if path.startswith(S + "/") or os.path.isabs(path):
                     node.source_inputs.add(path)
@@ -834,9 +798,6 @@ class BuildContext:
             return cached
 
         env = os.environ.copy()
-        # Each import appends its flags to the ordinary inherited environment.
-        # Nested imports therefore accumulate flags in parent-to-child order,
-        # and the imported build.py can inspect them through build.*flags.
         for variable, values in zip(("CFLAGS", "CXXFLAGS", "CPPFLAGS"), extras):
             if not values:
                 continue
@@ -907,8 +868,6 @@ class BuildContext:
         if source_namespace in ("", "."):
             raise BuildError("cannot import the root build file into itself")
 
-        # An explicit namespace gives the import its own build prefix, so the
-        # same build file can be imported more than once with different flags.
         source_prefix = f"{S}/{source_namespace}"
         build_prefix = f"{B}/{namespace or source_namespace}"
         graph = self._load_imported_graph(
@@ -923,10 +882,6 @@ class BuildContext:
         )
         root, kind, exported_name = self._select_graph_root(graph, output_name)
 
-        # Link importer-built targets into the imported root. The imported
-        # graph cannot reference this graph's outputs itself: its markers are
-        # namespaced during the import, so a path smuggled in through flags
-        # would be rewritten. Injecting after the rewrite keeps paths intact.
         dep_targets = _items(deps)
         if dep_targets and kind != "program":
             raise BuildError(
@@ -938,13 +893,7 @@ class BuildContext:
             if dep.output in root.inputs:
                 continue
             root.inputs.append(dep.output)
-            # Appended past the imported link line, after the archives it
-            # references; static resolution order stays correct.
             root.commands[-1].append(dep.output)
-            # The libraries the dep resolves against follow it for the same
-            # reason. The imported graph never saw this dependency, so it
-            # cannot have asked for them, and only CFLAGS, CXXFLAGS and
-            # CPPFLAGS reach an import through the environment.
             root.commands[-1].extend(self._link_flags([dep]))
             root.deps.append(dep.root)
 
@@ -952,8 +901,6 @@ class BuildContext:
 
         target = Target(
             kind,
-            # The exported name, so an imported target held in a local can
-            # skip the global-alias naming pass.
             name=exported_name,
             public_cppflags=["-I" + source_prefix],
             output=root.outputs[0],
@@ -967,9 +914,6 @@ class BuildContext:
     def serialize_graph(self) -> str:
         bases: dict[Node, dict[str, Any]] = {}
         for node in self.nodes:
-            # declared inputs and scanned sources apart, as the node holds
-            # them: an importer rebuilds the node in the same shape, so a
-            # graph imported from the same configuration shares its uids
             record: dict[str, Any] = {
                 "inputs": node.inputs,
                 "source_inputs": sorted(node.source_inputs),
@@ -1145,9 +1089,6 @@ class BuildContext:
                 closure.add(target)
                 todo.extend([*target.deps, *target.host_deps])
             produced = {p for target in closure for p in target.outputs}
-            # A command-only build needs no C/C++ toolchain. Preserve the
-            # complete graph path for compiled targets and for implicit
-            # generated inputs whose producer is outside the declared deps.
             if all(target.kind in ("command", "interface") for target in closure) and not any(
                     p.startswith(B + "/") and p not in produced
                     for target in closure for p in target.inputs):
@@ -1225,9 +1166,6 @@ class BuildContext:
             common.extend(target.cflags)
             if cxx:
                 common.extend(target.cxxflags)
-            # Environment flags are user overrides, so keep them after flags
-            # supplied by build.py and by the target itself. CFLAGS applies to
-            # both C and C++ compilation, matching conventional build tools.
             common.extend(self.external_cppflags)
             common.extend(self.external_cflags)
             if cxx:
@@ -1266,10 +1204,6 @@ class BuildContext:
                 ]],
                 deps=_uniq(deps),
                 descr="CC", color="green", include_roots=source_include_roots,
-                # Generated sources cannot be scanned (they may not exist at
-                # graph time), but their declared source-tree inputs can: a
-                # generated .cpp that includes a source header lists it via
-                # the srcs dict and gets the header's include closure here.
                 scan_sources=any(
                     path.startswith(S + "/") or os.path.isabs(path)
                     for path in inputs
@@ -1317,7 +1251,6 @@ class BuildContext:
         target.nodes = [*objects, root]
 
     def _compile_link_flags(self, uses_cxx: bool) -> list[str]:
-        """Forward compiler-driver flags that select link-time runtimes."""
         flags = [*self.external_cflags]
         if uses_cxx:
             flags.extend(self.external_cxxflags)
@@ -1442,8 +1375,6 @@ class BuildContext:
                 pass
             else:
                 if not stat.S_ISLNK(info.st_mode):
-                    # A real file/dir shares this target's name: skip the
-                    # convenience symlink rather than clobbering source data.
                     print(f"build: not publishing {target.name}: {link} exists",
                           file=sys.stderr)
                     continue
@@ -1470,9 +1401,6 @@ class BuildContext:
         return digest
 
     def calculate_uids(self, roots: Iterable[Node], *, resolve_tools: bool = True) -> None:
-        """With resolve_tools a command's tool becomes the path PATH gives it
-        here, which pins the toolchain into the uid.  A distributed build
-        keeps the bare name: every host looks it up in its own PATH."""
         active: set[Node] = set()
         def calc(node: Node) -> str:
             if node.uid is not None:
@@ -2053,17 +1981,6 @@ def strace_main(argv: list[str]) -> int:
             pass
 
 
-# --- distributed execution -------------------------------------------------
-#
-# `build --dist=HOST,...` runs nodes on remote hosts over ssh.  Each host gets
-# one ssh session whose stdin/stdout carry a framed protocol: a JSON line per
-# frame, and a `blob` frame is followed by exactly `size` raw bytes.  The
-# remote side is this same script, sent as the first stdin line and started
-# as `build exec SESSION`; it keeps a per-session content-addressed cache in
-# its working directory so every dependency crosses the link at most once.
-# The local side is the single source of truth about what a host holds
-# (`RemoteHost.sent`); a `missing` reply is the safety net, not the fast path.
-
 DIST_BOOTSTRAP = (
     'import sys,base64;'
     'exec(compile(base64.b64decode(sys.stdin.buffer.readline()),"build","exec"))'
@@ -2073,11 +1990,11 @@ DIST_CHUNK = 1024 * 1024
 
 
 class HostLost(Exception):
-    """The ssh session to a host went away while a node was in flight."""
+    pass
 
 
 class Requeue(Exception):
-    """The node did not run; put it back on the ready queue."""
+    pass
 
 
 def _dist_write(stream, frame: dict[str, Any], payload: Path | None = None) -> None:
@@ -2089,8 +2006,6 @@ def _dist_write(stream, frame: dict[str, Any], payload: Path | None = None) -> N
 
 
 def _dist_read(stream) -> dict[str, Any] | None:
-    """Next frame, or None at end of stream.  Non-JSON lines are skipped: a
-    login shell may print before the service takes over stdout."""
     while True:
         line = stream.readline()
         if not line:
@@ -2104,8 +2019,6 @@ def _dist_read(stream) -> dict[str, Any] | None:
 
 
 def _dist_receive(stream, size: int, destination: Path, mode: int) -> None:
-    """Read `size` payload bytes into `destination` (skipping the write if it
-    already exists; the payload is consumed either way)."""
     keep = not destination.exists()
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name("." + destination.name + "." + uuid.uuid4().hex)
@@ -2149,9 +2062,6 @@ def _cas_digest(path: Path, mode: int) -> str:
 
 
 def _drop_privileges(base: Path) -> None:
-    """As root, hand `base` to `nobody` and become nobody before touching
-    anything else.  The working directory itself is left alone: if nobody
-    cannot traverse it, the service says so instead of changing its mode."""
     if os.geteuid() != 0:
         return
     import pwd
@@ -2170,7 +2080,6 @@ def _drop_privileges(base: Path) -> None:
 
 
 class ExecService:
-    """The remote half of --dist: `build exec SESSION`, driven over stdin/stdout."""
 
     def __init__(self, session: Path, stdin, stdout):
         self.session = session
@@ -2181,8 +2090,6 @@ class ExecService:
         self.out_lock = threading.Lock()
         self.cores = os.cpu_count() or 1
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.cores)
-        # A worker hands its finished job to the sender and takes the next
-        # one; the link is written by this one thread, never by a worker.
         self.outbox: queue.Queue[list[tuple[dict[str, Any], Path | None]] | None] = queue.Queue()
         self.sender = threading.Thread(target=self._send_loop, daemon=True)
         self.sender.start()
@@ -2226,8 +2133,6 @@ class ExecService:
         except OSError:
             return
         for sibling in siblings:
-            # sessions' directories only: the base is also the nodes' HOME,
-            # what they keep there across sessions (dev/proof's answer cache)
             if sibling == self.session or not re.fullmatch(r"[0-9a-f]{32}", sibling.name):
                 continue
             try:
@@ -2245,8 +2150,6 @@ class ExecService:
         while True:
             frame = _dist_read(self.stdin)
             if frame is None:
-                # The controller went away: keep the cache for a reconnect,
-                # kill what is running, leave.
                 self._stop()
                 return 0
             kind = frame["t"]
@@ -2290,9 +2193,6 @@ class ExecService:
     def _job(self, frame: dict[str, Any], received: float) -> None:
         uid = frame["uid"]
         started = time.monotonic()
-        # How long the job waited for a worker here, and how long it ran:
-        # the controller reports both, so a slow host and a slow link are
-        # told apart.
         timing = {"queued": started - received}
         work = self.tmp / uid
         shutil.rmtree(work, ignore_errors=True)
@@ -2327,8 +2227,6 @@ class ExecService:
             env.update({key: mount(value) for key, value in frame["env"].items()})
             env["BUILD_JOBS"] = str(self.cores)
             env["TMPDIR"] = str(work / "B")
-            # The build's PATH is the controller's: tools are looked up in the
-            # same places on every host, and this host's own PATH follows.
             if frame.get("path"):
                 env["PATH"] = frame["path"] + ":" + env.get("PATH", "")
             (work / "B").mkdir(exist_ok=True)
@@ -2368,9 +2266,6 @@ class ExecService:
                 self._send({"t": "result", "uid": uid, "rc": 1, "stdout": stdout_text,
                             "stderr": str(exc), "manifest": {}})
                 return
-            # Outputs are in the cache already: the batch reads them from
-            # there, so the work directory can go while the batch is in the
-            # outbox and this worker is on to the next job.
             batch: list[tuple[dict[str, Any], Path | None]] = []
             for entry in manifest.values():
                 if "cas" in entry:
@@ -2425,8 +2320,6 @@ def exec_main(argv: list[str]) -> int:
     if not re.fullmatch(r"[0-9a-f]{32}", session_id):
         print("build exec: session id must be 32 hex digits", file=sys.stderr)
         return 2
-    # The service lives under the host's TMPDIR (the login directory only
-    # when there is none) and creates one directory of its own there.
     base = Path(os.environ.get("TMPDIR") or os.getcwd()) / ".build-exec"
     try:
         base.mkdir(parents=True, exist_ok=True)
@@ -2436,8 +2329,6 @@ def exec_main(argv: list[str]) -> int:
         return 1
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
-    # stdout is the protocol channel: everything else that would print goes
-    # to stderr, which ssh carries to the controller's terminal.
     sys.stdout = sys.stderr
     return ExecService(base / session_id, stdin, stdout).run()
 
@@ -2450,11 +2341,6 @@ class DistReply:
 
 
 class RemoteHost:
-    """One ssh session to a --dist host, reconnecting on loss.
-
-    `cores` is 0 while the host is down; the executor schedules nothing
-    there.  `sent` is the set of CAS digests the host's session cache holds,
-    kept locally so a job's dependencies are shipped without a round trip."""
 
     def __init__(self, executor: "Executor", spec: str, session: str, script: bytes):
         self.executor = executor
@@ -2581,15 +2467,11 @@ class RemoteHost:
             self.reconnector.start()
 
     def free_slots(self, used: int) -> int:
-        """Jobs the host can take: one per core running, and as many again
-        waiting in its queue, so a result in transit never leaves a core
-        idle.  The host's own pool is still one worker per core."""
         with self.state_lock:
             return 2 * self.cores - used
 
     def execute(self, uid: str, job: dict[str, Any],
                 blobs: dict[str, tuple[Path, int, int]]) -> dict[str, Any]:
-        """Run one job; returns its `result` frame.  Raises HostLost."""
         while True:
             reply = DistReply()
             with self.state_lock:
@@ -2601,9 +2483,6 @@ class RemoteHost:
             needed: list[str] = []
             try:
                 with self.write_lock:
-                    # Claim the blobs under the write lock: every write to the
-                    # host goes through it, so a job that finds a digest here
-                    # writes its frame only after that blob has gone over.
                     with self.state_lock:
                         needed = [d for d in blobs if d not in self.sent]
                         self.sent.update(needed)
@@ -2623,7 +2502,6 @@ class RemoteHost:
                 raise HostLost(self.name)
             frame = reply.frame
             if frame["t"] == "missing":
-                # The safety net: the host lost blobs the ledger says it has.
                 self.executor._report(
                     f"dist {self.name}: resending {len(frame['digests'])} blob(s) for {uid}")
                 with self.state_lock:
@@ -2634,15 +2512,12 @@ class RemoteHost:
                     if "cas" in entry:
                         self.sent.add(entry["cas"])
             if "timing" in frame:
-                # Round trip minus the host's own accounting: link and queues.
                 timing = frame["timing"]
                 timing["transit"] = time.monotonic() - sent_at - timing["queued"] - timing["ran"]
             return frame
 
     def close(self) -> None:
         self.closing = True
-        # A connect still in flight would otherwise complete after we leave,
-        # and the remote would take the EOF path and keep its session.
         self.reconnector.join(timeout=60)
         with self.state_lock:
             process = self.process
@@ -2728,9 +2603,6 @@ class Executor:
         self.progress_total = len(executed)
         errors: dict[Node, BaseException] = {}
         blocked: set[Node] = set()
-        # A worker is None (this machine) or a RemoteHost; each runs at most
-        # its slot count at once.  Remote slot counts change as hosts come
-        # and go, so the wait below polls instead of blocking indefinitely.
         running: dict[concurrent.futures.Future[None], tuple[Node, RemoteHost | None]] = {}
         used: dict[RemoteHost | None, int] = defaultdict(int)
         completed = 0
@@ -2813,13 +2685,11 @@ class Executor:
 
     def _pick(self, ready: deque[Node],
               used: dict[RemoteHost | None, int]) -> tuple[Node, RemoteHost | None] | None:
-        """The first ready node some worker has a slot for, with the worker
-        that has the most free slots.  Local nodes only run here."""
         local_free = self.jobs - used[None]
         remote = [(host.free_slots(used[host]), host) for host in self.hosts]
         best_remote = max(remote, key=lambda item: item[0], default=(0, None))
         for index, node in sorted(enumerate(ready), key=lambda item: -item[1].priority):
-            if node.remote and self.hosts:  # the hosts only
+            if node.remote and self.hosts:
                 if best_remote[0] <= 0:
                     continue
                 worker = best_remote[1]
@@ -2890,8 +2760,6 @@ class Executor:
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode()).decode("ascii")
-            # Through the interpreter, not the shebang: the nix sandbox has
-            # no /usr/bin/env.
             args = [sys.executable, str(Path(__file__).resolve()), "strace", payload, "--", *args]
         result = subprocess.run(
             args,
@@ -2949,8 +2817,6 @@ class Executor:
             job = {
                 "t": "job", "uid": node.uid, "name": self._node_name(node),
                 "cmd": node.commands, "cwd": node.cwd,
-                # The toolchain the build was configured with, for commands
-                # that spawn a compiler themselves, and its PATH.
                 "env": {
                     "CC": self.context.cc, "CXX": self.context.cxx, "AR": self.context.ar,
                     **node.env,
@@ -2996,8 +2862,6 @@ class Executor:
     def _describe_source(self, physical: Path, symbolic: str,
                          files: dict[str, dict[str, Any]],
                          blobs: dict[str, tuple[Path, int, int]]) -> None:
-        """Manifest entries for a declared source input, following symlinks
-        so the remote gets the content the local build would read."""
         try:
             info = physical.stat()
         except OSError as exc:
@@ -3302,8 +3166,6 @@ class Executor:
 
 
 def make_parser() -> argparse.ArgumentParser:
-    # add_help=False so we can load build.py and list its -D flags before
-    # printing help, instead of argparse exiting immediately
     parser = argparse.ArgumentParser(prog="build", add_help=False)
     parser.add_argument("-h", "--help", action="store_true",
                         help="show this help (including the build's -D flags)")
@@ -3351,8 +3213,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def flag_help(build_file: Path, source_root: Path, build_dir: str,
               target: str | None = None) -> str:
-    # load build.py in help mode: allow() raises AllowSpec with the declared
-    # flags. A build that never calls allow() has no declared -D flags.
     flags = Flags({}, help_mode=True)
     context = BuildContext(
         source_root,
@@ -3365,7 +3225,7 @@ def flag_help(build_file: Path, source_root: Path, build_dir: str,
     except AllowSpec as spec:
         rows = spec.spec
     except Exception:
-        return ""  # build.py failed before declaring flags
+        return ""
     else:
         rows = {}
     if not rows:
@@ -3432,8 +3292,6 @@ def main(argv: list[str] | None = None) -> int:
             selected = context.groups.get("install", [])
             if not selected:
                 raise BuildError("no targets requested and build.py defined no install group")
-            # A bare build publishes its deliverables: the install group
-            # holds real binaries, unlike test groups full of stamps.
             publish.extend(selected)
         selected = _uniq(selected)
         context.build_graph(selected)
@@ -3473,7 +3331,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def supervised_main(argv: list[str] | None = None) -> int:
-    """Keep signal handling outside the process group that does the work."""
     watched = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
     pid = os.fork()

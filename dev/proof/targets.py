@@ -1,21 +1,5 @@
-"""What ./build proof proves: every configuration's copy of every function,
-by its spec, and how (build.py makes one node per entry, dev/proof/node.py
-runs it).
-
-A node is <spec>_<config> (strspn_sse2). It proves the function in one
-class (every pointer in one proof) unless SPLIT gives it a number of
-classes: then each class is a node of its own, <spec>_<config>_<k>, and the
-function's node stands for all of them. SAME names the copies whose code is
-another's (the post pass gives each configuration its own): their node
-checks that, by the prover's fingerprint, and takes that one's proof.
-DEPS: the specs a spec's proof takes its callees from (strcat: strlen's,
-strcpy's and strcpy_long's contracts, each proved on its own; strspn's and
-strcspn's the shuffle scan's, in the units that have it). A function not
-every configuration has (truffle_scan) has no entry for the others."""
-
 CONFIGS = ('sse2', 'sse42', 'avx2', 'evex', 'evex512')
 
-# spec -> the symbol of each configuration's copy
 FUNCS = {
     'strlen': {'sse2': 'sse2.strlen_sse2', 'sse42': 'sse42.strlen_sse2', 'avx2': 'avx2.strlen_avx2', 'evex': 'evex.strlen_evex512',
                'evex512': 'evex512.strlen_evex512'},
@@ -44,41 +28,31 @@ FUNCS = {
     'strcspn': {'sse2': 'sse2.strcspn_sse2', 'sse42': 'sse42.strcspn_sse42', 'avx2': 'avx2.strcspn_avx2', 'evex': 'evex.strcspn_avx2',
                 'evex512': 'evex512.strcspn_avx2'},
 }
-# the long sets (more than 32 bytes) of the same functions, a spec of their own
 FUNCS['strspn_long'] = dict(FUNCS['strspn'])
 FUNCS['strcspn_long'] = dict(FUNCS['strcspn'])
 
-# the kernels the public functions hand their long cases to (str_table's), each proved apart under its contract's
-# precondition, the caller taking it by that contract
 _K = {'strlen_tail': ('strlen_tail_sse2', 'strlen_tail_avx2', 'strlen_tail_evex512'), 'memchr_large': ('memchr_large_sse2', 'memchr_large_avx2'),
       'strnlen_large': ('strnlen_large_sse2', 'strnlen_large_avx2'),
       'fill_large': ('fill_large_sse2', 'fill_large_avx2', 'fill_large_evex512'), 'copy_large': ('copy_large_sse2', 'copy_large_avx2'),
       'memcmp_large': ('memcmp_large_sse2', 'memcmp_large_avx2')}
-_KCONF = {'sse2': 0, 'sse42': 0, 'avx2': 1, 'evex': 1, 'evex512': -1}  # which of a kernel's copies each configuration names
+_KCONF = {'sse2': 0, 'sse42': 0, 'avx2': 1, 'evex': 1, 'evex512': -1}
 for _spec, _fns in _K.items():
     FUNCS[_spec] = {c: '%s.%s' % (c, _fns[i] if i >= 0 else _fns[-1]) for c, i in _KCONF.items()}
 FUNCS['copy_large']['evex512'] = 'evex512.copy_large_avx2'
 FUNCS['memchr_large']['evex512'] = 'evex512.memchr_large_avx2'
 FUNCS['memcmp_large']['evex512'] = 'evex512.memcmp_large_avx2'
 
-# strcmp's kernel past its first blocks, any pointers: strcmp itself, proved apart (strcmp takes it by its contract)
 FUNCS['strcmp_tail'] = {'sse2': 'sse2.strcmp_tail_sse2', 'sse42': 'sse42.strcmp_tail_sse2', 'avx2': 'avx2.strcmp_tail_avx2', 'evex': 'evex.strcmp_tail_evex',
                         'evex512': 'evex512.strcmp_tail_evex512'}
 
-# the shuffle scan of the avx2 family's strspn and strcspn, proved apart: the tables' build, the scan for any tables
 TRUFFLE = ('avx2', 'evex', 'evex512')
 for _fn in ('truffle_scan', 'truffle_scan32'):
     FUNCS[_fn] = {c: '%s.%s' % (c, _fn) for c in TRUFFLE}
 
-# (spec, config) -> classes: those not proved in one class (it did not end
-# in hours, or failed where the classes do not: a shuffle by s & 15)
 SPLIT = {
-    # the head block shuffled by s & 15 near a page end, the blocks after it at 16 - (s & 15): a constant in
-    # each class, the spec's offsets the loads' own terms (one class: the solver matched them, an hour and more)
     **{(s, c): 16 for s in ('strspn', 'strcspn') for c in ('sse42', 'avx2', 'evex', 'evex512')},
 }
 
-# (spec, config) -> the configuration whose copy has the same code
 SAME = {
     **{(s, 'sse42'): 'sse2' for s in ('strlen', 'memchr', 'strnlen', 'memset', 'memcpy', 'memmove', 'memcmp', 'strcmp', 'strcmp_tail', 'strcpy', 'strcpy_long',
                                       'strcat')},
@@ -88,23 +62,16 @@ SAME = {
     ('memchr_large', 'evex512'): 'avx2', ('strnlen_large', 'evex512'): 'avx2', ('memcmp_large', 'evex512'): 'avx2',
 }
 
-# (spec, config) -> the set length strspn's and strcspn's short spec ends at, the long one taking the longer
-# sets (both specs of a function the same: together every set). sse2's table scan is one code for every set
-# from 2 bytes on: proved once by the long spec's invariant of the table, not once per length by the short
-# one (its table loop run out 31 times, each a scan loop of its own: hours).
 SETMAX = {(s, 'sse2'): 1 for s in ('strspn', 'strcspn', 'strspn_long', 'strcspn_long')}
 
-# derived.c: one copy for every configuration (it calls the entry points, so the table), its spec ->
-# its symbol; the slots' specs it takes by their contracts, each slot's implementation in every
-# configuration proved by them (strspn's and strcspn's: their short and their long sets)
 DERIVED = {s: 'str_' + s for s in ('bcmp', 'bcopy', 'bzero', 'explicit_bzero', 'mempcpy', 'strncat', 'strlcpy', 'strlcat',
                                    'strpbrk', 'strsep', 'strtok_r', 'strtok')}
 DERIVED_DEPS = {'bcmp': ('memcmp',), 'bcopy': ('memmove',), 'bzero': ('memset',), 'explicit_bzero': ('memset',), 'mempcpy': ('memcpy',),
                 'strncat': ('strlen', 'strnlen', 'memcpy'), 'strlcpy': ('strlen', 'memcpy'),
                 'strlcat': ('strnlen', 'strlen', 'memcpy'), 'strpbrk': ('strcspn', 'strcspn_long'), 'strsep': ('strcspn', 'strcspn_long'),
                 'strtok_r': ('strspn', 'strspn_long', 'strcspn', 'strcspn_long'), 'strtok': ('strspn', 'strspn_long', 'strcspn', 'strcspn_long')}
-DERIVED_CASES = {'strtok_r': 2, 'strtok': 2}  # the classes: s a string, or s null and the saved pointer's
-SLOT_SPECS = {'strspn': ('strspn', 'strspn_long'), 'strcspn': ('strcspn', 'strcspn_long')}  # a slot's specs, all of them its implementations'
+DERIVED_CASES = {'strtok_r': 2, 'strtok': 2}
+SLOT_SPECS = {'strspn': ('strspn', 'strspn_long'), 'strcspn': ('strcspn', 'strcspn_long')}
 
 DEPS = {'strcat': ('strlen', 'strcpy', 'strcpy_long'), 'strcmp': ('strcmp_tail',), 'strcpy': ('strcpy_long',), 'truffle_scan32': ('truffle_scan',),
         'strlen': ('strlen_tail',), 'memchr': ('memchr_large',), 'strnlen': ('strnlen_large',), 'memset': ('fill_large',), 'memcpy': ('copy_large',),
@@ -112,22 +79,18 @@ DEPS = {'strcat': ('strlen', 'strcpy', 'strcpy_long'), 'strcmp': ('strcmp_tail',
         'memcmp': ('memcmp_large',)}
 TRUFFLE_DEPS = {'strspn': ('truffle_scan32',), 'strcspn': ('truffle_scan32', 'strlen')}
 
-# the order the ready proofs start in, the longest first (hours to tens of
-# hours on the lab, the classes of a split each a part of their function's)
 SLOW = ('strspn', 'strcspn', 'strcpy_long', 'strcmp_tail', 'strcmp', 'strcpy', 'memchr', 'strnlen', 'memcmp', 'strspn_long', 'strcspn_long', 'strcat',
         'memmove', 'memcpy', 'memset', 'strlen', 'truffle_scan', 'truffle_scan32', 'memchr_large', 'strnlen_large', 'memcmp_large', 'copy_large',
         'strlen_tail', 'fill_large')
 
 
 def deps(spec, config):
-    """The specs whose proofs this configuration's copy of spec takes its callees from."""
     if config in TRUFFLE and spec in TRUFFLE_DEPS:
         return TRUFFLE_DEPS[spec]
     return DEPS.get(spec, ())
 
 
 def order():
-    """The specs, each after those its proofs take contracts from."""
     out, todo = [], list(FUNCS)
     while todo:
         spec = next(x for x in todo if all(d in out for c in configs(x) for d in deps(x, c)))
@@ -137,13 +100,10 @@ def order():
 
 
 def configs(spec):
-    """The configurations that have the function."""
     return [c for c in CONFIGS if c in FUNCS[spec]]
 
 
 def priority(spec, config):
-    """Higher first: by spec, the wider configurations (more lanes, more
-    paths) ahead within one."""
     return 10 * (len(SLOW) - SLOW.index(spec)) + CONFIGS.index(config)
 
 

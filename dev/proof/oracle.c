@@ -1,9 +1,3 @@
-/* The prover's oracle: the library's functions run natively on inputs
-   replay.py sends, to check the prover's machine (the instruction
-   semantics) against the hardware. Two data pages between two PROT_NONE
-   pages; per line: a function's symbol, its arguments (pN: the data's
-   address plus N, iN: the number N) and the two pages' bytes in hex; the
-   answer: the result (rax) in hex and the two pages after the call. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

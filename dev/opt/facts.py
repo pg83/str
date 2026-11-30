@@ -1,11 +1,7 @@
-"""What is known of a value without running the code: its known zero and one
-bits, and its unsigned range. Computed on demand per value and memoized for
-one pass; a phi that depends on itself is taken as unknown on that path."""
 from .ir import PTR
 
 
 def trailing_zeros(mask, bits):
-    """How many low bits the known-zero mask covers."""
     n = 0
     while n < bits and mask >> n & 1:
         n += 1
@@ -15,13 +11,11 @@ def trailing_zeros(mask, bits):
 class Facts:
     def __init__(self, fn, assumptions=None):
         self.fn = fn
-        self.assume = assumptions or {}      # value -> (lo, hi) known on the path considered
+        self.assume = assumptions or {}
         self.memo_bits, self.memo_range = {}, {}
 
-    # ------------------------------------------------------------- bits
 
     def bits(self, v):
-        """(known zero, known one) masks of v's bits."""
         r = self.memo_bits.get(v)
         if r is None:
             self.memo_bits[v] = (0, 0)
@@ -59,7 +53,6 @@ class Facts:
             z, o = self.bits(op.args[0])
             if c is None or c >= n:
                 if k == 'shl':
-                    # x << s: as many low zeros as x has, at least
                     return (1 << trailing_zeros(z, n)) - 1, 0
                 return 0, 0
             if k == 'shl':
@@ -120,10 +113,8 @@ class Facts:
             return mask ^ ((1 << hi.bit_length()) - 1), 0
         return 0, 0
 
-    # ------------------------------------------------------------ range
 
     def range(self, v):
-        """(lo, hi), unsigned, inclusive."""
         r = self.memo_range.get(v)
         if r is None:
             ty = v.ty
@@ -207,6 +198,5 @@ class Facts:
         return self.range(v)[0] > 0 or self.bits(v)[1] != 0
 
     def align(self, v):
-        """The largest power of two v is known to be a multiple of (pointers)."""
         z, _ = self.bits(v)
         return 1 << trailing_zeros(z, v.ty.bits if v.ty is not PTR else 64)

@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""The term layer's simplifications against z3: random expressions built
-twice, through smt.py's folding constructors and as raw nodes with nothing
-folded, then z3 asked for an input on which the two differ. A proof is only
-as sound as these rewrites; any difference found is a bug in them.
-
-    ix run bin/z3 -- python3 dev/proof/check_smt.py [--n 3000] [--seed 1]
-
-Each expression's interval (smt.interval: what select's peeling past
-stores and the loops' stack windows rest on) is checked the same way: z3
-asked for an input that puts the value outside it.
-
-A query z3 can not settle in 20 s (two 64-bit products told apart by bit
-blasting: distributivity is hard for it) counts as undecided, not as a
-difference.
-"""
 import argparse
 import os
 import random
@@ -21,8 +6,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import smt as S  # noqa: E402
-from smt import const, var  # noqa: E402
+import smt as S
+from smt import const, var
 
 RAW = {'add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'ashr', 'neg', 'not', 'extract', 'concat', 'zext', 'sext', 'ite', 'eq', 'ult',
        'ule', 'slt', 'sle'}
@@ -33,7 +18,6 @@ def raw(op, w, *args):
 
 
 def gen(rng, w, depth, leaves):
-    """(folded, raw) of a random w-bit expression."""
     if depth == 0 or rng.random() < 0.25:
         k = rng.random()
         if k < 0.35 and w in leaves:
@@ -50,7 +34,7 @@ def gen(rng, w, depth, leaves):
             rb = b
         f = {'add': S.add, 'sub': S.sub, 'mul': S.mul, 'and': S.band, 'or': S.bor, 'xor': S.bxor, 'shl': S.shl, 'lshr': S.lshr}[op]
         return f(a, b), raw(op, w, ra, rb)
-    if op == 'and_mask':  # the rounding the code does: and with -2^j or 2^j - 1
+    if op == 'and_mask':
         a, ra = gen(rng, w, depth - 1, leaves)
         j = rng.randrange(1, min(w, 13))
         m = const(w, -(1 << j) if rng.random() < 0.5 else (1 << j) - 1)
@@ -88,7 +72,7 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     args = ap.parse_args()
     rng = random.Random(args.seed)
-    base = S.concat(var('b_hi', 58), const(6, 0))  # an aligned base, as the proofs make pointers
+    base = S.concat(var('b_hi', 58), const(6, 0))
     leaves = {64: [var('x', 64), var('y', 64), base, S.add(base, const(64, 37)), S.add(base, var('k', 64))], 32: [var('u', 32)], 8: [var('c', 8)]}
     os.environ.setdefault('PROVE_TIMEOUT', '20')
     S.TIMEOUT = int(os.environ['PROVE_TIMEOUT'])

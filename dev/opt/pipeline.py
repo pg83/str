@@ -1,9 +1,3 @@
-"""The IR passes, in the order they run over a unit.
-
-Every function first gets its locals into SSA and a cleanup (early); then,
-bottom-up over the calls, each function inlines its callees and runs the
-rest: cleanup to a fixed point, full unrolling, if-conversion, loop-invariant
-motion and sinking."""
 import os
 
 from .cfgsimp import simplify_cfg, split_returns
@@ -80,9 +74,7 @@ def late(fn):
 
 
 def param_ranges(module):
-    """A static function called with constants alone in some argument position
-    knows that parameter's range (truffle_scan's members, 0 or 1)."""
-    known = {}       # (function, parameter index) -> (lo, hi), False when some call passes anything
+    known = {}
     for _ in range(8):
         seen = {}
         for fn in module.functions.values():
@@ -99,9 +91,9 @@ def param_ranges(module):
                     if a.const is not None:
                         r = (a.const, a.const)
                     elif a.op.kind == 'param' and known.get((fn.name, a.op.attrs['index'])):
-                        r = known[(fn.name, a.op.attrs['index'])]      # a parameter passed on, its range known so far
+                        r = known[(fn.name, a.op.attrs['index'])]
                     elif a.op.kind == 'param' and known.get((fn.name, a.op.attrs['index'])) is None and fn.attrs.get('static'):
-                        continue                                        # not known yet: another round may tell
+                        continue
                     else:
                         ranges[i] = False
                         continue
@@ -140,8 +132,6 @@ def optimize(module):
         inline_calls(module, fn, calls)
         check(fn, 'inline')
         late(fn)
-    # the loops' shape last, once nothing is inlined or unrolled any more
-    # (the unrollers read the header-tested form)
     for fn in module.emitted():
         if rotate_loops(fn):
             check(fn, 'rotate_loops')

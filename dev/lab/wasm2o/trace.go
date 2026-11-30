@@ -7,12 +7,6 @@ import (
 	"unsafe"
 )
 
-// Measurement only (str's dev/lab/pizdos.py trace): with W2O_STR_TRACE=FILE
-// the GOT's str.memcpy, str.memmove and str.memset are wrappers that append a
-// record of each call and jump to the function; the records go to FILE at
-// exit. A record, 32 bytes: the function (0 memcpy, 1 memmove, 2 memset) in
-// a word, the length in a word, the destination's offset in the memory, the
-// source's offset (memset: the byte), the return address.
 var (
 	traceBuf     []byte
 	traceNext    uintptr

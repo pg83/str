@@ -1,4 +1,3 @@
-"""Relocatable ELF64 objects and GNU ar archives from the object model."""
 import struct
 
 from .objmodel import Symbol
@@ -8,7 +7,6 @@ SECTION_TYPES = {'SHT_PROGBITS': 1, 'SHT_NOBITS': 8, 'SHT_NOTE': 7, 'SHT_INIT_AR
 
 
 def write_object(obj):
-    """The bytes of obj as an ELF relocatable file; the global symbols it defines are returned too."""
     sections = list(obj.sections.values())
     names = ['']
     contents = [b'']
@@ -20,7 +18,6 @@ def write_object(obj):
         contents.append(s.data if s.type != 'SHT_NOBITS' else b'')
         headers.append(dict(type=SECTION_TYPES[s.type], flags=s.flags, link=0, info=0, align=s.align, entsize=s.entsize,
                             nobits=s.nobits_size if s.type == 'SHT_NOBITS' else None))
-    # symbols: the null one, the locals (a section symbol for every section with relocations against it), the globals
     symbols = [Symbol('', 0, 0, 'STT_NOTYPE', 'STB_LOCAL', 'UND')]
     locals_ = [s for s in obj.symbols if s.bind == 'STB_LOCAL']
     globals_ = [s for s in obj.symbols if s.bind != 'STB_LOCAL']
@@ -104,7 +101,6 @@ def write_object(obj):
 
 
 def write_archive(path, members):
-    """GNU ar with a symbol index; members: [(name, bytes, [defined global symbols])]."""
     symbols = [(symbol, n) for n, (_, _, defined) in enumerate(members) for symbol in defined]
     long_names = bytearray()
     member_names = []

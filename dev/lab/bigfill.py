@@ -1,24 +1,9 @@
 #!/usr/bin/env python3
-"""Large fills by size, cold and warm, as a kbench workload: where stores
-around the caches (non-temporal ones) start to pay against rep stosb.
-
-    dev/lab/bigfill.py OUT [--sizes 262144,...] [--pool 256]
-
-A trace fill/cold/S fills S bytes at the next place of a pool of POOL MiB,
-larger than any L3 here, so that every fill finds its lines in memory;
-fill/warm/S fills the same S bytes again and again, which stay in the
-caches as far as they fit. workload.py's format, version 2 (the pools zeros,
-not stored). kbench runs them with --libs, the fills to compare as tables:
-
-    dev/lab/run.py --tag T --trace OUT -- --prims none --no-matrix --libs \\
-        --table rep=avx2:memset=kl_memset_avx2_ntnever,fill_huge=fill_huge_rep \\
-        --table nt=avx2:memset=kl_memset_avx2_ntall,fill_huge=fill_huge_rep
-"""
 import argparse
 import struct
 from pathlib import Path
 
-W_MEMSET = 3   # workload.py's OPS
+W_MEMSET = 3
 SIZES = [256 << 10, 512 << 10, 1 << 20, 2 << 20, 4 << 20, 8 << 20, 16 << 20, 32 << 20, 64 << 20]
 
 

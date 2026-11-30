@@ -1,24 +1,3 @@
-/*
- * kbench: the kernel lab's driver. Every implementation of every primitive
- * in the binary is a kernel (kernels-gen.c lists them, written by lab.py
- * from nm of the link inputs); ours are built here from the configurations
- * and the slot implementations: each configuration whole, then the host's
- * configuration with one slot of the primitive (its entry or a kernel behind
- * it) replaced by every other implementation of that slot.
- *
- * Every kernel the host can run is validated first, in a child process of
- * its own (a crash or a wrong answer drops the kernel, not the run): sizes,
- * alignments, contents, overlap, guard pages on both sides. Then the matrix:
- * per primitive, scenario, size and alignment pair all kernels of the
- * primitive in a shuffled order per round, a batch of calls each, the minimum
- * and median ns per call over the rounds. Regimes: thr (independent calls)
- * and lat (each call's pointers depend on the previous result). Then the
- * workload traces (workload.py) per primitive with every kernel.
- *
- * Output: CSV on stdout (prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu),
- * progress on stderr, facts (host, features, kernels, validation, the glibc
- * and our dispatch) as JSON in --meta FILE.
- */
 #define _GNU_SOURCE
 #include <inttypes.h>
 #include <stdarg.h>
@@ -40,8 +19,6 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "kbench: %s:%d: %s\n", __FILE__, __LINE__, #x); exit(2); } } while (0)
 
-/* Every line of results goes out here: counted and summed (CRC-32), so that the
-   plan's last line (--auto) tells whether what comes back is what was written. */
 static uint32_t out_crc = 0xffffffffu;
 static uint64_t out_lines, out_bytes;
 
@@ -73,7 +50,7 @@ static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                               "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "copy_back", "copy_nt",
                               "fill_nt"};
 #define SLOT(f) ((int)(offsetof(struct str_table, f) / sizeof(void *)))
-#define NSLOTS SLOT(copy) /* the slots before the classes': a copy's and a fill's classes are the table's last, str_kernels has their kernels */
+#define NSLOTS SLOT(copy)
 #define NPOINTERS ((int)(sizeof(struct str_table) / sizeof(void *)))
 
 typedef void *(*f_cpy)(void *, const void *, size_t);
@@ -84,7 +61,6 @@ typedef char *(*f_scpy)(char *, const char *);
 typedef int (*f_scmp)(const char *, const char *);
 typedef size_t (*f_spn)(const char *, const char *);
 typedef void *(*f_chr)(const void *, int, size_t);
-/* derived.c's functions (kl.h D_*), in the mix */
 typedef void (*f_bcopy)(const void *, void *, size_t);
 typedef void (*f_bzero)(void *, size_t);
 typedef size_t (*f_nlen)(const char *, size_t);
@@ -98,27 +74,20 @@ typedef void *(*f_memmem)(const void *, size_t, const void *, size_t);
 static const char *DN[D_N] = {"bcmp", "bcopy", "bzero", "mempcpy", "strncat", "strlcpy", "strlcat", "strpbrk", "strsep", "strtok", "strtok_r", "memmem",
                               "strstr"};
 
-/* ------------------------------------------------------------------ host */
-
 static unsigned host;
 static char brand[49];
-/* --as FACTS: the run as a host of these facts would have it (str_host's bits, as dispatch tells them): its kind's
-   configuration and thresholds, and no code past them. To try the plan on the kinds of machine the lab has none of:
-   the times are this machine's, not such a host's. */
 static unsigned as_facts = ~0u;
 
 static unsigned ours_host(void) {
     return as_facts == ~0u ? str_host() : as_facts;
 }
 
-static struct str_config as_config; /* that kind's, its classes as this machine's L3 has them */
+static struct str_config as_config;
 
 static const struct str_config *ours_config(void) {
     return as_facts == ~0u ? str_choose() : &as_config;
 }
 
-/* sched_setaffinity by its number: <sched.h> with _GNU_SOURCE wants the kernel's
-   headers, which Debian's libc6-dev does not carry */
 static int pin(int cpu) {
     unsigned long mask[16] = {0};
     long r;
@@ -201,8 +170,6 @@ static unsigned detect(void) {
     return f;
 }
 
-/* ---------------------------------------------------------------- kernels */
-
 typedef struct {
     char name[200];
     const char *origin;
@@ -211,25 +178,25 @@ typedef struct {
     unsigned needs;
     int ours;
     struct str_table table;
-    struct str_table *tgt; /* where installing it writes: str_table, or a variant's of ours (0: str_table) */
-    const void *base;      /* the base revision's table, its own struct (kl_base_table_bytes of it): installed as its bytes */
-    int status; /* 0 untested, 1 valid, -1 failed, -2 not for this host */
+    struct str_table *tgt;
+    const void *base;
+    int status;
     char why[160];
-    double est;   /* ns per call, for the batch size */
-    size_t iters; /* this cell's batch */
-    double s[64]; /* this cell's samples */
-    uint64_t sum; /* a trace's checksum */
-    double ghz[64]; /* the core's average clock in each trace pass, when the MSRs can be read */
-    double own;     /* the median ns a call on its primitive's own trace (0: not run) */
-    int params;     /* the sweeps' variants of ours: pv the copies' and fills' thresholds while it runs */
+    double est;
+    size_t iters;
+    double s[64];
+    uint64_t sum;
+    double ghz[64];
+    double own;
+    int params;
     struct str_params pv;
-    int trusted; /* not validated here: at the validation's sizes (to 12289 bytes) it runs what another kernel does, validated as that */
+    int trusted;
 } Kernel;
 
 static Kernel *K;
 static int NK, CAPK;
 static const struct str_config *base_config;
-static struct str_params host_params; /* str_dispatch's for this host: ours run with them but the sweeps' variants */
+static struct str_params host_params;
 
 static Kernel *add_kernel(void) {
     if (NK == CAPK) {
@@ -243,7 +210,6 @@ static Kernel *add_kernel(void) {
     return k;
 }
 
-/* str_params.scan_tables as the plan tries it, and a table's name with one: ours/CONFIG.t+scan_tables=N */
 static const size_t SHARES[] = {0, 256, 512, 1024, 2048, 4096, SIZE_MAX};
 #define NSHARES ((int)(sizeof SHARES / sizeof *SHARES))
 
@@ -255,8 +221,6 @@ static void share_name(char *name, size_t cap, size_t share) {
     }
 }
 
-/* The base revision's configurations (lab.py --base): as many as it says, each as long as it is there. The name, the
-   needs and the table lie as ours do; what follows the table is that revision's own. */
 static unsigned base_nconfigs(void) {
     return kl_base_count ? *kl_base_count : 0;
 }
@@ -285,12 +249,8 @@ static unsigned slot_fn_needs(int slot, void *fn) {
     return 0;
 }
 
-/* A configuration's table with every slot's plain implementation in place of
-   the post pass's copy for the configuration: the copies call each other
-   directly, the plain ones through str_table, so a kernel replaced in the
-   table is the one the public functions reach. */
 static void through_table(struct str_table *t, const char *config) {
-    int jcc = 0; /* the post pass laid this configuration out with the JCC padding: its copies are the *_jcc code */
+    int jcc = 0;
 
     for (int i = 0; kl_jcc_configs[i]; i++) {
         jcc |= !strcmp(kl_jcc_configs[i], config);
@@ -310,13 +270,12 @@ static void through_table(struct str_table *t, const char *config) {
     }
 }
 
-/* The slots a primitive's calls go through: its own, then the kernels behind it. */
 static int prim_slots(int p, int *out) {
     int n = 0;
     out[n++] = p;
 
     switch (p) {
-    case P_MEMCPY: case P_MEMMOVE: out[n++] = SLOT(copy_back); break; /* and the classes of a copy, of a fill for memset: class_slots() */
+    case P_MEMCPY: case P_MEMMOVE: out[n++] = SLOT(copy_back); break;
     case P_MEMCMP: out[n++] = SLOT(memcmp_large); break;
     case P_STRLEN: out[n++] = SLOT(strlen_tail); break;
     case P_STRCPY: out[n++] = SLOT(strcpy_long); break;
@@ -330,13 +289,10 @@ static int prim_slots(int p, int *out) {
     return n;
 }
 
-/* The classes a primitive's calls go through: the table's copy[] or fill[], null for the others */
 static void *const *class_slots(const struct str_table *t, int p) {
     return p == P_MEMCPY || p == P_MEMMOVE ? (void *const *)t->copy : p == P_MEMSET ? (void *const *)t->fill : 0;
 }
 
-/* A class's kernel by its function: common.h's list (str_kernels), or the padded twin of one of it (lab.py's
-   kl_twins: a JCC configuration's table has those); null for none */
 static const struct str_kernel *kernel_of(void *fn, int *twin) {
     *twin = 0;
 
@@ -358,8 +314,6 @@ static const struct str_kernel *kernel_of(void *fn, int *twin) {
     return 0;
 }
 
-/* A kernel of the classes as a table laid out as cfg takes it: its padded twin where the configuration is a JCC one
-   and the library has the twin */
 static void *kernel_fn(const struct str_kernel *k, int jcc) {
     for (unsigned j = 0; jcc && j < kl_ntwins; j++) {
         if (!strcmp(kl_twins[j].name, k->name)) {
@@ -412,17 +366,6 @@ static unsigned table_needs(const struct str_table *t, int p) {
     return needs;
 }
 
-/* The classes' kernels against each other, and the classes they take over at (plan 5):
-   - every kernel of common.h's list the host executes, in the classes below 4 KiB it may hold and in those from it:
-     ours/CONFIG.t+copy.mid=KERNEL and +copy.huge=KERNEL (fill.), the padded twin for a JCC configuration where the
-     library has it; its time at a size is that kernel's in the size's class, whichever the table has there; and
-     ours/CONFIG.t+copy.mid=split, a kernel of its own in each class below 4 KiB;
-   - the grid, ours/CONFIG.t+copy.huge=LOOP+rep=CLASS+nt=N/256l3: from the class past 4 KiB on a loop (the host's widest
-     two), from a class on rep movsb or rep stosb (never: no class), from a share of the L3 cpuid tells the stores
-     around the caches (never, an eighth, a half, all of it; no lower than 1 MiB), the classes below 4 KiB the
-     table's own. The sweeps have a method at one size and in one state of the caches, and those states disagree (a
-     Skylake-SP's rep stosb to its loop at 8 KiB..1 MiB: 15..24% ahead with the lines in L3, 10..30% behind with them
-     in no cache); a function's trace and the mixed one are what a program's calls are. */
 static void **classes_in(struct str_table *t, int fill) {
     return fill ? (void **)t->fill : (void **)t->copy;
 }
@@ -438,10 +381,6 @@ static void class_variants(int p, const struct str_table *plain) {
     struct str_cpuid id;
     str_cpuid_read(&id);
     size_t l3 = (size_t)id.l3_kib << 10;
-
-    /* a kernel in the classes below 4 KiB it may hold (.mid) and in those from it (.huge), apart: what a class's
-       kernel does is its sizes', and the two halves are different questions (the vectors of a length against a
-       loop; a loop against rep and the stores) */
 
     for (unsigned i = 0; i < str_nkernels; i++) {
         const struct str_kernel *kn = &str_kernels[i];
@@ -464,7 +403,7 @@ static void class_variants(int p, const struct str_table *plain) {
             }
 
             if (have_ours(p, &t)) {
-                continue; /* the table that ran has it in every class of those, or it has none of them */
+                continue;
             }
 
             Kernel *k = add_kernel();
@@ -478,10 +417,6 @@ static void class_variants(int p, const struct str_table *plain) {
         }
     }
 
-    /* the classes below 4 KiB each its own kernel, ours/CONFIG.t+copy.mid=split: the widest unit's vectors of the
-       class where it has them, its loop where not. The table may hold one kernel for them all (mid), one target for
-       the entry's jump; this is a target a class, each without the compares of the length in front */
-
     if (!fill) {
         struct str_table t = *plain;
 
@@ -494,7 +429,7 @@ static void class_variants(int p, const struct str_table *plain) {
 
                 if (kn->copy && !(kernel_needs(kn) & ~host) && c >= kn->from && c <= kn->to && (ends || !strcmp(kn->method, "loop")) &&
                     (!best || ends >= !strcmp(best->method, "ends"))) {
-                    best = kn; /* common.h lists the units the narrowest first: the last of a method is the widest's */
+                    best = kn;
                 }
             }
 
@@ -513,10 +448,9 @@ static void class_variants(int p, const struct str_table *plain) {
         }
     }
 
-    for (int q = nloops > 2 ? nloops - 2 : 0; q < nloops; q++) { /* common.h lists the units the narrowest first */
-
+    for (int q = nloops > 2 ? nloops - 2 : 0; q < nloops; q++) {
         for (unsigned a = 0; a < sizeof reps / sizeof *reps; a++) {
-            if ((reps[a] >= 0 && !rep) || (reps[a] == 11 && !fill)) { /* a copy's classes below 4 KiB are no loop's or rep's question: their own vectors */
+            if ((reps[a] >= 0 && !rep) || (reps[a] == 11 && !fill)) {
                 continue;
             }
 
@@ -551,8 +485,6 @@ static void class_variants(int p, const struct str_table *plain) {
                 k->prim = p;
                 k->ours = 1;
                 k->table = t;
-                /* the validation's sizes end at 12289 bytes, the class 13: the tables of the grid whose rep begins
-                   there or below it run it; in the others every kernel is one a table above was validated with */
                 k->trusted = reps[a] < 0 || reps[a] > 13 || shares[b];
                 k->status = k->trusted;
                 k->fn = ((void **)&k->table)[p];
@@ -566,7 +498,7 @@ static void build_kernels(void) {
     CHECK(NSLOTS == (int)(sizeof SLOTN / sizeof *SLOTN));
 
     for (unsigned i = 0; i < kl_ndefs; i++) {
-        int dup = 0; /* an alias of a variant already listed (FreeBSD's resolved names) */
+        int dup = 0;
 
         for (int j = 0; j < NK; j++) {
             if (K[j].prim == kl_defs[i].prim && K[j].fn == kl_defs[i].fn) {
@@ -586,11 +518,6 @@ static void build_kernels(void) {
         k->needs = kl_defs[i].needs;
     }
 
-    /* ours: every configuration whole, as dispatch installs it (the post pass's
-       copies for that configuration, their calls to each other direct); then the
-       host's configuration through the table (every slot's plain implementation,
-       whose calls go through str_table), and that with one slot of the primitive
-       replaced by every other implementation of the slot */
     base_config = ours_config();
     struct str_table plain = base_config->table;
     through_table(&plain, base_config->name);
@@ -614,7 +541,6 @@ static void build_kernels(void) {
             k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
         }
 
-        /* the base revision's configurations whole (lab.py --base) */
         for (unsigned c = 0; c < base_nconfigs(); c++) {
             Kernel *k = add_kernel();
             snprintf(k->name, sizeof k->name, "base/%s", base_cfg(c)->name);
@@ -622,13 +548,10 @@ static void build_kernels(void) {
             k->prim = p;
             k->ours = 1;
             k->base = &base_cfg(c)->table;
-            k->fn = ((void *const *)k->base)[p]; /* the public slots are the first of every revision's table */
+            k->fn = ((void *const *)k->base)[p];
             unsigned n = base_cfg(c)->needs;
             k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
         }
-
-        /* strbench's variants (lab.py --alt): the host's configuration of each, the
-           same code with every entry at one place in its line */
 
         for (unsigned a = 0; a < kl_nalts; a++) {
             for (unsigned c = 0; c < kl_alts[a].nconfigs; c++) {
@@ -661,7 +584,7 @@ static void build_kernels(void) {
         }
 
         int sl[8], n = prim_slots(p, sl);
-        int vary = n; /* strcat too: its strlen and strcpy slots change it as much as its entry */
+        int vary = n;
 
         for (int j = 0; j < vary; j++) {
             for (unsigned i = 0; i < kl_nslots; i++) {
@@ -687,11 +610,8 @@ static void build_kernels(void) {
             }
         }
 
-        /* the set scans' threshold (str_params.scan_tables): the table that ran with pcmpistri over none of the text (the
-           shuffle scan's tables at once), over its first 256 bytes .. 4 KiB, over all of it, where what scans there reads
-           the threshold: which share a host wants, from one run of it */
         const char *scans = slot_fn_name(p, ((void **)&plain)[p]);
-        scans = strrchr(scans, '.') ? strrchr(scans, '.') + 1 : scans; /* a JCC configuration's entry is its own copy: evex.strspn_avx2 */
+        scans = strrchr(scans, '.') ? strrchr(scans, '.') + 1 : scans;
 
         for (int i = 0; i < NSHARES && (!strncmp(scans, "strspn_avx2", 11) || !strncmp(scans, "strcspn_avx2", 12)); i++) {
             Kernel *k = add_kernel();
@@ -721,8 +641,6 @@ static void install(const Kernel *k) {
         str_params = k->params ? k->pv : host_params;
     }
 }
-
-/* ------------------------------------------------------------- references */
 
 typedef unsigned char u8x;
 
@@ -786,18 +704,15 @@ static int sgn(int x) {
     return (x > 0) - (x < 0);
 }
 
-/* -------------------------------------------------------------- validation */
-
 static char vwhy[160];
 #define VFAIL(...) do { snprintf(vwhy, sizeof vwhy, __VA_ARGS__); return 0; } while (0)
 
 static void fill_pattern(u8x *p, size_t n, unsigned seed) {
     for (size_t i = 0; i < n; i++) {
-        p[i] = (u8x)(1 + (i * 7 + seed) % 251); /* never 0, 0xfc..0xff absent */
+        p[i] = (u8x)(1 + (i * 7 + seed) % 251);
     }
 }
 
-/* One region with an inaccessible page before and after it. */
 typedef struct { u8x *lo, *hi; } Area;
 static Area area_new(size_t pages) {
     u8x *m = mmap(0, (pages + 2) * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -825,10 +740,8 @@ static void make_vsizes(void) {
     }
 }
 
-/* One case of a kernel: objects at s and d (d may be unused), n bytes;
-   sroom and droom are the bytes accessible from s and from d on. */
 static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, size_t n) {
-    size_t dend = k->prim == P_STRCPY ? n + 1 : n; /* the bytes the call may write */
+    size_t dend = k->prim == P_STRCPY ? n + 1 : n;
     const size_t G = droom > dend ? (droom - dend < 16 ? droom - dend : 16) : 0;
 
     switch (k->prim) {
@@ -889,7 +802,7 @@ static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, si
             VFAIL("equal blocks compare unequal");
         }
 
-        size_t pl = page_left(s); /* and positions around the page boundary */
+        size_t pl = page_left(s);
         size_t ps[] = {0, 1, 7, 8, 15, 16, 31, 32, 63, 64, n / 2, n - 1, pl - 1, pl, pl + 1, pl + 15, pl + 16, pl + 31, pl + 32, pl + 63};
 
         for (size_t i = 0; i < sizeof ps / sizeof *ps && n; i++) {
@@ -1021,7 +934,7 @@ static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, si
             VFAIL("equal strings compare unequal");
         }
 
-        size_t pl = page_left(s); /* and positions around the page boundary */
+        size_t pl = page_left(s);
         size_t ps[] = {0, 1, 15, 16, 31, 32, 63, 64, n / 2, n - 1, pl - 1, pl, pl + 1, pl + 15, pl + 16, pl + 31, pl + 32, pl + 63};
 
         for (size_t i = 0; i < sizeof ps / sizeof *ps && n; i++) {
@@ -1047,7 +960,6 @@ static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, si
             }
         }
 
-        /* the bytes after the NUL differ: still equal */
         if (n + 2 <= sroom && n + 2 <= droom) {
             s[n + 1] = 1;
             d[n + 1] = 2;
@@ -1067,7 +979,7 @@ static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, si
             VFAIL("finds an absent byte");
         }
 
-        size_t pl = page_left(s); /* and positions around the page boundary */
+        size_t pl = page_left(s);
         size_t ps[] = {0, 1, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, n / 2, n - 1, pl - 1, pl, pl + 1, pl + 15, pl + 16, pl + 17, pl + 31, pl + 32, pl + 33, pl + 63, pl + 64};
 
         for (size_t i = 0; i < sizeof ps / sizeof *ps && n; i++) {
@@ -1087,7 +999,7 @@ static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, si
             }
         }
 
-        if (n + 1 <= sroom) { /* a match just past the end is not found */
+        if (n + 1 <= sroom) {
             s[n] = 0xfe;
             const void *r = ((f_chr)k->fn)(s, 0xfe, n);
             s[n] = 1;
@@ -1104,7 +1016,6 @@ static int vcase(const Kernel *k, u8x *s, size_t sroom, u8x *d, size_t droom, si
     }
 }
 
-/* strspn/strcspn: sets of many sizes; strings that stop at position p. */
 static const char *vsets[] = {"a", "ab", " \t", "abc", " \t\r\n", "abcdefghijklmno", "abcdefghijklmnop", "abcdefghijklmnopq",
                               "abcdefghijklmnopqrstuvwxyz01234", "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz0123456",
                               "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/",
@@ -1174,7 +1085,6 @@ static int validate_kernel(Kernel *k) {
         static const size_t ps[] = {0, 1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 95, 96, 127, 128, 129, 255, 256, 511, 1000, 4096, 6000};
 
         for (size_t si = 0; si < NVSETS; si++) {
-            /* the set at an ordinary place and at the very end of its page */
             size_t sl = strlen(vsets[si]) + 1;
             u8x *set1 = B.lo + 100, *set2 = B.hi - sl;
             memcpy(set1, vsets[si], sl);
@@ -1192,14 +1102,13 @@ static int validate_kernel(Kernel *k) {
                 }
             }
 
-            for (size_t p = 0; p < 300; p++) /* the string's NUL at the page end */
-
+            for (size_t p = 0; p < 300; p++) {
                 if (!vspan(k, A.hi - p - 3, p, set1, p + 3)) {
                     return 0;
                 }
+            }
         }
 
-        /* the empty set */
         memcpy(A.lo, "abc", 4);
         size_t r = ((f_spn)k->fn)((char *)A.lo, "");
 
@@ -1271,9 +1180,6 @@ static int validate_kernel(Kernel *k) {
         }
     }
 
-    /* across a page boundary inside the area: the object starts k bytes before
-       a page end and goes on into the next page, readable; the page-end paths
-       of the entries hand over to kernels there */
     {
         static const size_t ks[] = {1, 2, 3, 7, 8, 13, 15, 16, 17, 24, 31, 32, 33, 47, 48, 63, 64, 65, 96, 127};
         static const size_t kd[] = {1, 7, 16, 31, 33, 63, 200};
@@ -1292,12 +1198,9 @@ static int validate_kernel(Kernel *k) {
         }
     }
 
-    /* guard pages: the objects' last bytes against the inaccessible page after
-       them, their first bytes against the one before them */
-
     for (size_t n = 0; n <= 8192; n += (n < 300 ? 1 : n < 1100 ? 37 : 511)) {
         if (k->prim == P_STRCAT) {
-            break; /* below */
+            break;
         }
 
         int str = k->prim == P_STRLEN || k->prim == P_STRNLEN || k->prim == P_STRCPY || k->prim == P_STRCMP;
@@ -1313,7 +1216,6 @@ static int validate_kernel(Kernel *k) {
         }
     }
 
-    /* strcat: the appended string's NUL at the end of its page; the result at the end of its */
     if (k->prim == P_STRCAT) {
         for (size_t n = 0; n <= 300; n++) {
             u8x *s = A.hi - n - 1;
@@ -1360,7 +1262,7 @@ static void validate_all(int jobs) {
 
             if (!pid) {
                 close(fd[0]);
-                alarm(120); /* a kernel that loops forever is a failure too */
+                alarm(120);
                 install(k);
                 int ok = validate_kernel(k);
 
@@ -1422,15 +1324,13 @@ static void validate_all(int jobs) {
     free(pipes);
 }
 
-/* ------------------------------------------------------------------ timing */
-
 typedef struct {
     int prim;
     const char *scenario;
     size_t n, ao, bo;
     char aname[16];
-    u8x *s, *d; /* the objects */
-    int c;      /* memset value, memchr byte */
+    u8x *s, *d;
+    int c;
     const char *set;
     size_t strcat_len;
 } Cell;
@@ -1475,7 +1375,6 @@ static double measure(Kernel *k, const Cell *c, size_t iters, int lat) {
     return (double)(t1 - t0) / (double)iters;
 }
 
-/* The core clock: a chain of dependent adds retires one add per cycle. */
 static double clock_ghz(void) {
     uint64_t x = 0, t0 = now();
 
@@ -1488,10 +1387,6 @@ static double clock_ghz(void) {
 
 static double ghz_start, ghz_end;
 
-/* The core's real clock over a stretch of code: IA32_APERF counts its cycles,
-   IA32_MPERF counts at the TSC's rate, both only while it runs; the TSC rate
-   times their ratio is the average clock, AVX-512 licenses and turbo in it.
-   Needs /dev/cpu/N/msr (root): the lab hosts have it. */
 static int msr_fd = -1;
 static double tsc_ghz;
 
@@ -1509,7 +1404,7 @@ static uint64_t rdtsc(void) {
 static void msr_open(int cpu) {
     char path[64];
     snprintf(path, sizeof path, "/dev/cpu/%d/msr", cpu);
-    FILE *f = fopen(path, "r"); /* <fcntl.h> wants the kernel's headers; pread on the stream's descriptor */
+    FILE *f = fopen(path, "r");
     msr_fd = f ? fileno(f) : -1;
 
     if (msr_fd < 0 || !rdmsr(0xe7)) {
@@ -1528,13 +1423,6 @@ static void msr_open(int cpu) {
     tsc_ghz = (double)(rdtsc() - c0) / (double)((t1.tv_sec - t0.tv_sec) * 1000000000l + (t1.tv_nsec - t0.tv_nsec));
 }
 
-/* --pmu EV,...: the core's counters over one more pass of each trace per
-   kernel or table, after the timed passes, per call in the column pmu
-   (EV=count;...). perf_event_open and ioctl by their numbers (the kernel's
-   headers again), for this thread in user mode. EV: cycles, instructions,
-   branches, branch-misses, or rHEX, a raw event of the CPU (Intel: umask << 8
-   | event, cmask << 24; r20c4 the taken branches retired, Broadwell to Ice
-   Lake). More events than the core has counters take turns, each scaled. */
 static int pmu_n, pmu_fd[8];
 static const char *pmu_ev[8];
 
@@ -1544,19 +1432,19 @@ static void pmu_open(char *spec) {
 
     for (char *e = strtok_r(spec, ",", &sv); e; e = strtok_r(0, ",", &sv)) {
         struct { uint32_t type, size; uint64_t config, period, sample_type, read_format, flags; uint32_t wakeup, bp_type; uint64_t config1; } at = {0};
-        at.size = sizeof at; /* PERF_ATTR_SIZE_VER0 */
+        at.size = sizeof at;
         at.config = ~0ull;
-        at.flags = 1 | 1 << 5 | 1 << 6; /* disabled, exclude_kernel, exclude_hv */
-        at.read_format = 1 | 2;          /* the time enabled and running: more events than counters share them */
+        at.flags = 1 | 1 << 5 | 1 << 6;
+        at.read_format = 1 | 2;
 
         for (unsigned i = 0; i < sizeof hw / sizeof *hw; i++) {
             if (!strcmp(e, hw[i])) {
-                at.config = i; /* PERF_TYPE_HARDWARE */
+                at.config = i;
             }
         }
 
         if (e[0] == 'r' && e[1]) {
-            at.type = 4; /* PERF_TYPE_RAW */
+            at.type = 4;
             at.config = strtoull(e + 1, 0, 16);
         }
 
@@ -1575,11 +1463,11 @@ static void pmu_open(char *spec) {
 
 static void pmu_start(void) {
     for (int i = 0; i < pmu_n; i++) {
-        syscall(16, pmu_fd[i], 0x2403, 0); /* PERF_EVENT_IOC_RESET */
+        syscall(16, pmu_fd[i], 0x2403, 0);
     }
 
     for (int i = 0; i < pmu_n; i++) {
-        syscall(16, pmu_fd[i], 0x2400, 0); /* PERF_EVENT_IOC_ENABLE */
+        syscall(16, pmu_fd[i], 0x2400, 0);
     }
 }
 
@@ -1588,13 +1476,13 @@ static void pmu_stop(char *out, size_t cap, double calls) {
     out[0] = 0;
 
     for (int i = 0; i < pmu_n; i++) {
-        syscall(16, pmu_fd[i], 0x2401, 0); /* PERF_EVENT_IOC_DISABLE */
+        syscall(16, pmu_fd[i], 0x2401, 0);
     }
 
     for (int i = 0; i < pmu_n && w < cap; i++) {
         uint64_t v[3] = {0};
         CHECK(read(pmu_fd[i], v, sizeof v) == sizeof v);
-        double n = v[2] ? (double)v[0] * (double)v[1] / (double)v[2] : 0; /* the count over the time it ran, scaled to the time enabled */
+        double n = v[2] ? (double)v[0] * (double)v[1] / (double)v[2] : 0;
         w += (size_t)snprintf(out + w, cap - w, "%s%s=%.3f", i ? ";" : "", pmu_ev[i], n / calls);
     }
 }
@@ -1614,10 +1502,8 @@ static int cmp_double(const void *a, const void *b) {
 
 static int samples = 5;
 static double target_ns = 40000;
-/* --auto's matrix: a line a cell, the kernels' minima in the order of the primitive's MK line */
 static int compact;
 
-/* ns a call in three digits or so: the matrix's figures, short */
 static const char *num(double v, char *buf, size_t cap) {
     snprintf(buf, cap, v < 10 ? "%.2f" : v < 100 ? "%.1f" : "%.0f", v);
     return buf;
@@ -1626,15 +1512,12 @@ static const char *num(double v, char *buf, size_t cap) {
 static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
     int lat = !strcmp(regime, "lat");
 
-    /* calibrate: a batch of about target_ns per kernel, from the last estimate */
     for (int i = 0; i < nk; i++) {
         Kernel *k = ks[i];
         install(k);
         run(k, c, 2, lat);
 
         if (k->est <= 0) {
-            /* a scenario's first cell: the batch from two calls timed, not sized for the fastest call there is (a
-               third of a ns: 133 thousand calls, seconds a kernel where the cell is a text of 32 KiB) */
             k->est = measure(k, c, 2, lat);
         }
 
@@ -1705,11 +1588,9 @@ static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
     }
 }
 
-/* ---------------------------------------------------------------- the matrix */
-
 static size_t *sizes;
 static int nsizes;
-typedef struct { int ao, bo; char name[16]; } Align; /* -1: the object ends at a page end */
+typedef struct { int ao, bo; char name[16]; } Align;
 static Align al2[64], al1[64];
 static int nal2, nal1;
 static u8x *bufA, *bufB;
@@ -1729,10 +1610,6 @@ static const char *spn_sets[] = {"a", " \t\r\n", "abcdefghijklmnop", "abcdefghij
 static const char *cspn_sets[] = {",", ",;=\t", "!\"#$%&'()*+,-./:", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
                                   "!\"#$%&'()*+,-./:;<=>?@[\\", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ 0123456",
                                   ",;", ",;=\t :|&", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ 0123456789ABCDEFGHIJKLMNOPQRSTU"};
-/* The lengths of a set, the powers of two from 1 to 64: 1..16 (pcmpistri, then the shuffle scan's tables, for a byte
-   the compare with it), 32 (a pair of pcmpistrm, then the tables), 64 (the tables built from the string); and 24 and
-   40, inside the two paths past pcmpistri's. In the order they were added: the first six are the earlier plans'
-   (whose strcspn set_32 was of 33 bytes, a space more: the tables' path, as set_40, and not the pair's). */
 static const char *set_names[] = {"set_1", "set_4", "set_16", "set_32", "set_24", "set_40", "set_2", "set_8", "set_64"};
 #define NSETS ((int)(sizeof set_names / sizeof *set_names))
 
@@ -1743,7 +1620,7 @@ static int scenarios(int p, const char **out) {
     case P_MEMCMP: case P_STRCMP: out[0] = "equal"; out[1] = "diff_first"; out[2] = "diff_last"; return 3;
     case P_STRSPN: case P_STRCSPN: for (int i = 0; i < NSETS; i++) out[i] = set_names[i]; return NSETS;
     case P_MEMCHR: out[0] = "absent"; out[1] = "last"; return 2;
-    case P_STRNLEN: out[0] = "nul"; out[1] = "cut"; return 2; /* the NUL at n within the limit; the limit n cutting a longer string */
+    case P_STRNLEN: out[0] = "nul"; out[1] = "cut"; return 2;
     default: out[0] = "full"; return 1;
     }
 }
@@ -1756,7 +1633,6 @@ static int two_pointer(int p, const char *sc) {
     }
 }
 
-/* Lay out the cell's objects in the buffers and fill them. */
 static void setup(Cell *c, const Align *al) {
     size_t n = c->n;
     int p = c->prim;
@@ -1784,7 +1660,7 @@ static void setup(Cell *c, const Align *al) {
         if (strcmp(c->scenario, "disjoint")) {
             long delta = !strcmp(c->scenario, "ovl_dst+1") ? 1 : !strcmp(c->scenario, "ovl_dst-1") ? -1
                        : !strcmp(c->scenario, "ovl_dst+half") ? (long)(n / 2 ? n / 2 : 1) : -(long)(n / 2 ? n / 2 : 1);
-            c->s = a + ((n / 2 + 4095) & ~(size_t)4095) + ao; /* room for the negative shift */
+            c->s = a + ((n / 2 + 4095) & ~(size_t)4095) + ao;
             c->d = c->s + delta;
         }
 
@@ -1849,7 +1725,7 @@ static void setup(Cell *c, const Align *al) {
     case P_STRNLEN:
         fill_pattern(c->s, n, 5);
         c->s[n] = 0;
-        c->c = !strcmp(c->scenario, "cut"); /* the limit n, else n + 64 */
+        c->c = !strcmp(c->scenario, "cut");
         break;
     }
 }
@@ -1892,16 +1768,6 @@ static int kernel_wanted(const Kernel *k) {
     return 0;
 }
 
-/* ---------------------------------------------------------------- the reach */
-
-/* Which slots' code a call gets to: the table that ran, called through the table, every slot of it a stub that counts
-   and jumps on to what the slot held. An entry does a call of up to some length itself and passes a longer one on, a
-   kernel passes on to another: a one-slot table differs from the table that ran only where the call gets to that
-   slot, and everywhere else the two are one code measured twice, their difference the noise's. Without this that is
-   a solver's hand knowledge (fleet.py, works(): no kernel where the first bytes differ); here it is counted. R: for
-   a function, a scenario and an alignment of the by-size phases the sizes run (slot *) and the sizes at which a call
-   reached each slot (copy, fill: a class of them, the size's). RT: for a trace the records of a pass and the calls
-   each slot took, a class of a copy or a fill a slot (copy.12): which classes a program's calls are in. */
 #define REACH_STUBS 160
 __attribute__((used)) uint64_t kb_reach_count[REACH_STUBS];
 __attribute__((used)) void *kb_reach_real[REACH_STUBS];
@@ -1919,12 +1785,12 @@ __asm__(".pushsection .text\n"
         ".endr\n"
         ".endr\n"
         ".popsection\n");
-#define REACH_COPY 30 /* the bits of a cell's mask past the slots': some class of a copy, of a fill */
+#define REACH_COPY 30
 #define REACH_FILL 31
 
-static int reach_probe;                 /* the matrix: R lines for its cells */
-static int reach_traces;                /* the traces: RT lines */
-static unsigned reach_masks[64][1024];  /* alignment, size -> the slots reached */
+static int reach_probe;
+static int reach_traces;
+static unsigned reach_masks[64][1024];
 static char reach_seen[64][1024];
 
 static void reach_table(struct str_table *t) {
@@ -1935,7 +1801,7 @@ static void reach_table(struct str_table *t) {
     for (int s = 0; s < NPOINTERS; s++) {
         kb_reach_real[s] = ((void **)t)[s];
 
-        if (kb_reach_real[s]) { /* a class no length has stays null */
+        if (kb_reach_real[s]) {
             ((void **)t)[s] = (void *)(uintptr_t)(kb_reach_stubs + 16 * s);
         }
     }
@@ -2070,7 +1936,7 @@ static void matrix(const char *regimes) {
 
                     for (int ai = 0; ai < nal; ai++) {
                         if (ovl && ai >= 3) {
-                            break; /* overlap: the first three source offsets */
+                            break;
                         }
 
                         Cell c = {.prim = p, .scenario = sc[j], .n = n};
@@ -2098,17 +1964,7 @@ static void matrix(const char *regimes) {
     free(ks);
 }
 
-/* -------------------------------------------------------------- the traces */
-
-typedef WRec Rec; /* workload.h: {u8 op, pad[3]; u32 n; u64 a, b} */
-/* W_MEMCPY_DST: a memcpy with both objects in dst (pizdos.py trace: a program's
-   memory is one), as W_MEMMOVE_OVL is a memmove's. From W_BCMP on derived.c's
-   functions (workload.py OPS, the same order), in the mixed trace and their own
-   traces, run by whole tables only (tables_trace): strncat, strlcat and memmem
-   pack two lengths into n (the limit or the needle's in the high half); strsep,
-   strtok and strtok_r write a NUL over the delimiter, which the stand puts back
-   before each call (dst[a + n] = the set's byte), as it re-terminates strcat's
-   destination. */
+typedef WRec Rec;
 enum { W_MEMCPY, W_MEMMOVE, W_MEMMOVE_OVL, W_MEMSET, W_MEMCMP, W_STRLEN, W_STRCPY, W_STRCAT, W_STRCMP, W_STRSPN, W_STRCSPN, W_MEMCHR, W_MEMCPY_DST,
        W_BCMP, W_BCOPY, W_BZERO, W_MEMPCPY, W_STRNLEN, W_STRNCAT, W_STRLCPY, W_STRLCAT, W_STRPBRK, W_STRSEP, W_STRTOK, W_STRTOK_R, W_MEMMEM, W_STRSTR };
 
@@ -2136,23 +1992,17 @@ static inline __attribute__((always_inline)) uint64_t trace_body(const Kernel *k
     return sum;
 }
 
-/* Whole tables on the mixed trace: every function in the workload's
-   proportions, as a program calls them. A clock license one function takes
-   (AVX-512 on Skylake-SP) slows the others too, which the per-function
-   traces cannot show. A table: each configuration of ours the host runs,
-   glibc as its IFUNCs chose, and --table NAME=CONFIG:SLOT=FN,... */
 typedef struct {
-    char name[128]; /* ours/CONFIG.t+SLOT=FN: a configuration's name is its kinds' facts */
-    struct str_table t; /* public slots only for the other libraries; a null one: the library has no such function */
-    void *d[D_N];       /* derived.c's functions: ours through the table, a library's own; null: it has none */
+    char name[128];
+    struct str_table t;
+    void *d[D_N];
     int ours;
-    struct str_table *tgt; /* as Kernel's */
-    const void *base;      /* the base revision's table, installed as its bytes: a table of it whole (t its public slots alone), or
-                              --hybrid's, the base revision's configuration beside ours (its functions call through it) */
-    int whole;             /* the table is the base revision's: nothing of ours installed */
-    int params;                   /* ours with a threshold another than the host's: pv while it runs */
+    struct str_table *tgt;
+    const void *base;
+    int whole;
+    int params;
     struct str_params pv;
-    int on; /* runs the current trace: has every function it calls */
+    int on;
     double s[64], ghz[64];
     size_t iters;
     uint64_t sum;
@@ -2178,13 +2028,6 @@ static int ntables;
 static const char *table_specs[16];
 static int ntable_specs;
 
-/* --libs: whole libraries on the workload (the stand bench.c --workload had):
-   each library's own function for every primitive, as its dispatch or alias
-   resolves it here (FreeBSD's names are the variants its archlevel picks, LLVM
-   libc the build for the host's level, asmlib its dispatchers); a function it
-   lacks, or one validation rejected, leaves the traces calling it out. noop,
-   functions that return at once, measures the stand's own cost per call: the
-   summary subtracts it. */
 static void *noop_cpy(void *d, const void *s, size_t n) {
     (void)s;
     (void)n;
@@ -2293,7 +2136,6 @@ static void *noop_memmem(const void *h, size_t hl, const void *n, size_t nl) {
     return 0;
 }
 
-/* A library's derived function by its prefixed name (FreeBSD's __strlcpy, __strtok_r too). */
 static void *lib_derived(const char *prefix, int d) {
     char want[2][96];
     snprintf(want[0], sizeof want[0], "%s%s", prefix, DN[d]);
@@ -2308,7 +2150,6 @@ static void *lib_derived(const char *prefix, int d) {
     return 0;
 }
 
-/* Ours (str_*, through str_table) or the base revision's (base_str_*, through its table). */
 static void derived_of(const char *origin, void *out[D_N]) {
     for (int d = 0; d < D_N; d++) {
         out[d] = 0;
@@ -2321,13 +2162,10 @@ static void derived_of(const char *origin, void *out[D_N]) {
     }
 }
 
-/* A library's public function by its prefixed name, if it runs here; *absent
-   set when the library has the function and it does not (the host lacks its
-   instructions, or it failed validation) */
 static void *lib_fn(const char *prefix, int p, int *absent) {
     char want[2][96];
     snprintf(want[0], sizeof want[0], "%s%s", prefix, PN[p]);
-    snprintf(want[1], sizeof want[1], "%s__%s", prefix, PN[p]); /* FreeBSD's __strcspn, __memchr */
+    snprintf(want[1], sizeof want[1], "%s__%s", prefix, PN[p]);
 
     for (unsigned i = 0; i < kl_ndefs; i++) {
         if (kl_defs[i].prim == p && (!strcmp(kl_defs[i].name, want[0]) || !strcmp(kl_defs[i].name, want[1]))) {
@@ -2368,11 +2206,6 @@ static void library(const char *name, const char *prefix, int noop) {
         ((void **)&x->t)[p] = lib_fn(prefix, p, &absent);
     }
 
-    /* its derived functions call its public ones directly, not through the
-       slots: FreeBSD's strpbrk, strsep and strtok its strcspn and strspn, the
-       SSE4.2 variants (a Core 2 took SIGILL in strpbrk's trace), LLVM's v2 its
-       own; with one of those not running here, none of them */
-
     for (int d = 0; d < D_N; d++) {
         x->d[d] = absent ? 0 : lib_derived(prefix, d);
     }
@@ -2403,15 +2236,11 @@ static void build_tables(void) {
 
         Table *x = &tables[ntables++];
         snprintf(x->name, sizeof x->name, "base/%s", base_cfg(c)->name);
-        memcpy(&x->t, &base_cfg(c)->table, P_N * sizeof(void *)); /* its public slots: the calls; the rest of it is its own struct */
+        memcpy(&x->t, &base_cfg(c)->table, P_N * sizeof(void *));
         x->ours = 1;
         x->base = &base_cfg(c)->table;
         x->whole = 1;
         derived_of("base", x->d);
-
-        /* --hybrid: the host's configuration of ours with one public function the
-           base revision's, for each: which of them a difference of the two on
-           the mixed trace comes from */
 
         for (int p = 0; want_hybrid && strcmp(base_cfg(c)->name, base_config->name) == 0 && p < P_N; p++) {
             Table *h = &tables[ntables++];
@@ -2440,9 +2269,6 @@ static void build_tables(void) {
     memcpy(&g->t, pub, sizeof pub);
     memcpy(g->d, der, sizeof der);
 
-    /* --hybrid: the host's configuration of ours with one public function
-       glibc's, for each: which of ours lose to glibc's in the mix */
-
     for (int p = 0; want_hybrid && p < P_N; p++) {
         Table *h = &tables[ntables++];
         CHECK(ntables <= (int)(sizeof tables / sizeof *tables));
@@ -2465,7 +2291,7 @@ static void build_tables(void) {
         char buf[512], *sv;
         snprintf(buf, sizeof buf, "%s", table_specs[i]);
         char *eq = strchr(buf, '='), *colon = eq ? strchr(eq, ':') : 0;
-        CHECK(eq && colon); /* NAME=CONFIG:SLOT=FN,... */
+        CHECK(eq && colon);
         *eq = *colon = 0;
         Table *x = &tables[ntables++];
         snprintf(x->name, sizeof x->name, "ours/%s", buf);
@@ -2481,10 +2307,6 @@ static void build_tables(void) {
         }
 
         CHECK(found);
-        /* through the table, as ours/CONFIG.t: a kernel slot replaced in the
-           configuration's own copies would not be reached (they call their
-           kernels directly); NAME=CONFIG: with nothing replaced is the
-           reference with the same calls */
         through_table(&x->t, eq + 1);
 
         for (char *a = strtok_r(colon + 1, ",", &sv); a; a = strtok_r(0, ",", &sv)) {
@@ -2507,9 +2329,6 @@ static void build_tables(void) {
                     done = 1;
                 }
             }
-
-            /* a public slot: any kernel of the primitive (dev/lab/kernels, the
-               other libraries), by its symbol */
 
             for (unsigned j = 0; !done && slot < P_N && j < kl_ndefs; j++) {
                 if (kl_defs[j].prim == slot && !strcmp(kl_defs[j].name, e + 1)) {
@@ -2545,7 +2364,7 @@ static inline __attribute__((always_inline)) uint64_t mixed_body(const struct st
         case W_STRCMP: sum += (uint64_t)(sgn(t->strcmp((const char *)src + q->a, (const char *)src + q->b)) + 1); break;
         case W_STRSPN: sum += t->strspn((const char *)src + q->a, (const char *)src + q->b); break;
         case W_STRCSPN: sum += t->strcspn((const char *)src + q->a, (const char *)src + q->b); break;
-        case W_MEMCHR: { const u8x *r = (t->memchr)(src + q->a, (int)q->b, q->n); /* glibc's string.h has a memchr macro */ sum += r ? (uint64_t)(r - (src + q->a)) : q->n; break; }
+        case W_MEMCHR: { const u8x *r = (t->memchr)(src + q->a, (int)q->b, q->n);  sum += r ? (uint64_t)(r - (src + q->a)) : q->n; break; }
         case W_BCMP: sum += (uint64_t)(((f_cmp)d[D_BCMP])(src + q->a, src + q->b, q->n) != 0); break;
         case W_BCOPY: ((f_bcopy)d[D_BCOPY])(src + q->a, dst + q->b, q->n); sum += q->n; break;
         case W_BZERO: ((f_bzero)d[D_BZERO])(dst + q->b, q->n); sum += q->n; break;
@@ -2566,13 +2385,6 @@ static inline __attribute__((always_inline)) uint64_t mixed_body(const struct st
     return sum;
 }
 
-/* The stand: the loops over a trace, four copies 64-aligned with 0, 16, 32 or
-   48 bytes of nops (run once a replay) before the loop, --stand K picks one.
-   The loop's place against the 32- and 64-byte boundaries is the stand's own
-   share of a measurement: its compare-and-branch pairs and the indirect call
-   are cut by a 32-byte boundary or not (Skylake's JCC erratum: such a branch
-   is not kept in the decoded-uop cache), and its uops share the frontend with
-   the function's. */
 #define STAND(K)                                                                                                                                    \
     __attribute__((noinline, aligned(64))) static uint64_t trace_run_##K(const Kernel *k, const Rec *recs, uint64_t count, u8x *src, u8x *dst) {  \
         __asm__ volatile(".skip " #K " * 16, 0x90");                                                                                            \
@@ -2601,7 +2413,6 @@ static uint64_t mixed_run(const Table *x, const Rec *recs, uint64_t count, u8x *
     return mixed_runs[stand](&x->t, x->d, recs, count, src, dst);
 }
 
-/* The functions a record calls: a public slot of a table, or P_N + a derived one. */
 static int rec_slot(int op) {
     static const int slot[] = {[W_MEMCPY] = P_MEMCPY, [W_MEMMOVE] = P_MEMMOVE, [W_MEMMOVE_OVL] = P_MEMMOVE, [W_MEMSET] = P_MEMSET, [W_MEMCMP] = P_MEMCMP,
                                [W_STRLEN] = P_STRLEN, [W_STRCPY] = P_STRCPY, [W_STRCAT] = P_STRCAT, [W_STRCMP] = P_STRCMP, [W_STRSPN] = P_STRSPN,
@@ -2613,7 +2424,6 @@ static int rec_slot(int op) {
     return slot[op];
 }
 
-/* Has the table a function for every call of the trace? */
 static int table_runs(const Table *x, uint64_t used) {
     for (int p = 0; p < P_N; p++) {
         if ((used >> p & 1) && !((void *const *)&x->t)[p]) {
@@ -2639,7 +2449,7 @@ static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x 
         used |= 1ull << rec_slot(recs[i].op);
     }
 
-    if (reach_traces && !strcmp(name, "mixed")) { /* the mix's: derived.c's functions through the table too */
+    if (reach_traces && !strcmp(name, "mixed")) {
         static Table rx;
         memset(&rx, 0, sizeof rx);
         reach_table(&rx.t);
@@ -2755,8 +2565,6 @@ static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x 
     fprintf(stderr, "trace %s: %d tables, %ld s\n", name, non, (long)(time(0) - t0));
 }
 
-/* --traces: the traces to run, by name (default every one); --tables-only: of each, the
-   whole tables alone (--auto's tuned table on the mixed trace) */
 static const char *tfilter;
 static int tables_only;
 
@@ -2777,8 +2585,6 @@ static int trace_wanted(const char *name) {
     return 0;
 }
 
-/* The primitive a trace calls, by its name: NAME, or NAME/... for a part of
-   NAME's trace (split.py's buckets of sizes). */
 static int trace_prim(const char *full) {
     char name[64];
     snprintf(name, sizeof name, "%s", full);
@@ -2801,8 +2607,6 @@ static int trace_prim(const char *full) {
     return -1;
 }
 
-/* The end of what a trace's records write in dst, or read there (an
-   overlapping memmove's source), rounded up to a line. */
 static size_t written(const Rec *recs, uint64_t count, size_t dsz) {
     size_t end = 0;
 
@@ -2813,7 +2617,7 @@ static size_t written(const Rec *recs, uint64_t count, size_t dsz) {
         switch (q->op) {
         case W_MEMCPY: case W_MEMMOVE: case W_MEMSET: e = q->b + q->n; break;
         case W_MEMMOVE_OVL: case W_MEMCPY_DST: e = (q->a > q->b ? q->a : q->b) + q->n; break;
-        case W_STRCPY: case W_STRCAT: e = dsz; break; /* their lengths are in the bytes */
+        case W_STRCPY: case W_STRCAT: e = dsz; break;
         }
 
         if (e > end) {
@@ -2825,9 +2629,6 @@ static size_t written(const Rec *recs, uint64_t count, size_t dsz) {
     return end < dsz ? end : dsz;
 }
 
-/* A workload file (workload.py's format, version 1 to 3: the pools, then the traces) into
-   memory; *zero for version 2 (pizdos.py trace, bigfill.py): the pools zeros, not in the
-   file, a run resetting only what its trace writes. */
 static void load_workload(const char *path, Workload *w, int *zero) {
     FILE *f = fopen(path, "rb");
     CHECK(f);
@@ -2838,7 +2639,6 @@ static void load_workload(const char *path, Workload *w, int *zero) {
     CHECK(fread(&version, 4, 1, f) == 1 && fread(&w->src_size, 8, 1, f) == 1 && fread(&w->dst_size, 8, 1, f) == 1 && fread(&ntraces, 4, 1, f) == 1 &&
           version >= 1 && version <= 3 && ntraces <= sizeof w->traces / sizeof *w->traces);
 
-    /* version 3: each pool continues in zeros, not in the file (the workload's tail of large blocks) */
     if (version == 3) {
         CHECK(fread(&w->src_zeros, 8, 1, f) == 1 && fread(&w->dst_zeros, 8, 1, f) == 1);
     }
@@ -2904,7 +2704,7 @@ static void traces(const Workload *w, int zero, int passes) {
             }
         }
 
-        if (reach_traces) { /* the calls each slot takes in a pass, the table that ran through the table */
+        if (reach_traces) {
             static Kernel rk;
             memset(&rk, 0, sizeof rk);
             reach_table(&rk.table);
@@ -2917,7 +2717,6 @@ static void traces(const Workload *w, int zero, int passes) {
             reach_trace_line(name, count);
         }
 
-        /* the reference checksum: glibc's dispatched implementation */
         uint64_t want = 0;
         int have_want = 0;
         time_t t0 = time(0);
@@ -2928,7 +2727,7 @@ static void traces(const Workload *w, int zero, int passes) {
             memcpy(dst, image, reset);
             uint64_t a = now(), sum = trace_run(k, recs, count, src, dst), b = now();
             k->est = (double)(b - a) / (double)count;
-            k->iters = k->est * count > 1e7 ? 1 : (size_t)(1e7 / (k->est * count)) + 1; /* about 10 ms a pass */
+            k->iters = k->est * count > 1e7 ? 1 : (size_t)(1e7 / (k->est * count)) + 1;
 
             if (!have_want && !strcmp(k->origin, "glibc")) {
                 want = sum, have_want = 1;
@@ -2998,7 +2797,7 @@ static void traces(const Workload *w, int zero, int passes) {
             out("%s,trace:%s,trace,%" PRIu64 ",-,%s,%.4f,%.4f,%zu,%.3f,%s\n", PN[p], name, count, ks[i]->name, v[0], v[np / 2], ks[i]->iters, g[np / 2], pm);
 
             if (!strcmp(name, PN[p])) {
-                ks[i]->own = v[np / 2]; /* its primitive's own trace: what --auto's tuning weighs */
+                ks[i]->own = v[np / 2];
             }
         }
 
@@ -3011,8 +2810,6 @@ static void traces(const Workload *w, int zero, int passes) {
     free(dst);
     free(image);
 }
-
-/* -------------------------------------------------------------------- main */
 
 static void parse_sizes(const char *spec) {
     static const size_t quick[] = {0, 1, 2, 3, 4, 5, 7, 8, 12, 15, 16, 17, 24, 31, 32, 33, 48, 63, 64, 65, 96, 127, 128, 129, 192, 256, 384, 512,
@@ -3114,26 +2911,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-/* ------------------------------------------------------------------ --auto */
-
-/* The plan (strbench's default, kbench --auto): what a host's table and its
-   thresholds are chosen from, in one run that comes back as its output alone
-   (dev/lab/README.md, "strbench"). What the host is; every kernel validated; on
-   the idlest core (and, on Intel's hybrids, on one of the other kind) the
-   workload's traces with every kernel and every whole library, and the table
-   those propose checked on the mixed trace; then the matrix of sizes, the long
-   inputs through every kernel of ours, and the large copies and fills by size,
-   cold and warm. Results on stdout, a line each, its kind first (F a fact, C a
-   cpuid leaf, K a kernel, the CSV rows of the traces, MK and M the matrix, T the
-   tuned table, SK and SW the sweeps, P the phases, E the end: lines, bytes and
-   CRC-32 of everything before it); progress on stderr. dev/lab/strbench.py
-   reads it. Nothing else is written, nothing is sent anywhere, no privilege is
-   needed. */
-
-#define PLAN_VERSION 5 /* 2: every candidate on the mixed trace too; 3: the set scans' threshold, by the length of the text;
-                          4: the copies' and the fills' thresholds on the traces and on the mixed one, every table of ours by
-                          size from 0 bytes, twice, and the reach; 5: a copy and a fill keyed by the length's class, the classes'
-                          kernels one against another and the grid of the classes they take over at */
+#define PLAN_VERSION 5
 
 static time_t plan_t0;
 
@@ -3150,7 +2928,6 @@ static void phase(const char *fmt, ...) {
     fflush(stdout);
 }
 
-/* F,key,value: a fact, the value to the end of the line (newlines and commas kept out) */
 static void fact(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void fact(const char *key, const char *fmt, ...) {
     char v[4096];
@@ -3168,7 +2945,6 @@ static void fact(const char *key, const char *fmt, ...) {
     out("F,%s,%s\n", key, v);
 }
 
-/* Every cpuid leaf, and the subleaves of those that have them. */
 static void cpuid_leaf(unsigned leaf) {
     static const unsigned multi[] = {4, 7, 0xb, 0xd, 0xf, 0x10, 0x12, 0x14, 0x17, 0x18, 0x1b, 0x1d, 0x1e, 0x1f, 0x20, 0x23, 0x24, 0x8000001du,
                                      0x80000020u, 0x80000026u};
@@ -3199,7 +2975,7 @@ static void cpuid_dump(void) {
     unsigned r[4];
     cpuid(0, 0, r);
     unsigned max = r[0];
-    int centaur = r[1] == 0x746e6543 || r[1] == 0x68532020; /* CentaurHauls, "  Shanghai  " */
+    int centaur = r[1] == 0x746e6543 || r[1] == 0x68532020;
     cpuid(1, 0, r);
     int hv = (r[2] >> 31) & 1, osxsave = (r[2] >> 27) & 1;
 
@@ -3236,7 +3012,6 @@ static void cpuid_dump(void) {
     }
 }
 
-/* A file's first line, or its line that starts with key (to the colon), trimmed. */
 static int read_line(const char *path, const char *key, char *out_, size_t cap) {
     FILE *f = fopen(path, "r");
     char line[8192];
@@ -3272,7 +3047,6 @@ static int read_line(const char *path, const char *key, char *out_, size_t cap) 
     return found;
 }
 
-/* The CPUs this process may run on (sched_getaffinity by its number). */
 static int allowed_cpus(int *cpus, int cap) {
     unsigned long mask[16] = {0};
     long r;
@@ -3300,7 +3074,6 @@ static void restore_affinity(const int *cpus, int n) {
     (void)r;
 }
 
-/* /proc/stat's idle and total time per CPU: 0 where it cannot be read */
 static int cpu_times(unsigned long long *idle, unsigned long long *total, int cap) {
     FILE *f = fopen("/proc/stat", "r");
     char line[1024];
@@ -3329,7 +3102,6 @@ static int cpu_times(unsigned long long *idle, unsigned long long *total, int ca
     return n;
 }
 
-/* The CPUs a sysfs list names ("0-3,12-15"), marked in in[]: how many; 0 where it cannot be read */
 static int sysfs_cpus(const char *path, unsigned char *in, int cap) {
     FILE *f = fopen(path, "r");
     char text[4096];
@@ -3356,9 +3128,6 @@ static int sysfs_cpus(const char *path, unsigned char *in, int cap) {
     return n;
 }
 
-/* What else ran beside the measuring core while it measured: the busy share of its SMT
-   siblings' time and of the other CPUs of its L3, from neighbours_start to neighbours_busy
-   (a validation's jobs before it do not count); -1 where there are none or /proc/stat is shut. */
 static unsigned long long nb_idle[1024], nb_total[1024];
 static int nb_cpu = -1;
 
@@ -3395,8 +3164,6 @@ static void neighbours_busy(double busy[2]) {
     }
 }
 
-/* The core type of a CPU on a hybrid (cpuid 0x1a: 0x40 the big cores, 0x20 the
-   small), 0 elsewhere; the process runs there after. */
 static unsigned core_type(int cpu) {
     unsigned r[4];
     cpuid(0, 0, r);
@@ -3415,8 +3182,6 @@ static unsigned core_type(int cpu) {
     return r[0] >> 24;
 }
 
-/* The CPUs to measure on: the idlest one (CPU 0 last: it takes the interrupts), and
-   on a hybrid the idlest of the small cores as well. */
 static int choose_cpus(int *chosen, unsigned *types) {
     static int cpus[1024];
     static unsigned long long i0[1024], t0[1024], i1[1024], t1[1024];
@@ -3469,7 +3234,7 @@ static void host_facts(int cpu, unsigned type, int allowed) {
     struct utsname u;
     char v[8192];
 
-    if (!uname(&u)) { /* everything but the host's name */
+    if (!uname(&u)) {
         fact("uname", "%s %s %s %s", u.sysname, u.release, u.version, u.machine);
     }
 
@@ -3482,7 +3247,6 @@ static void host_facts(int cpu, unsigned type, int allowed) {
         fact("cpus.online", "%s", v);
     }
 
-    /* /proc/cpuinfo's lines of the CPU measured */
     FILE *f = fopen("/proc/cpuinfo", "r");
     int mine = 0;
     char line[8192];
@@ -3538,9 +3302,9 @@ static void host_facts(int cpu, unsigned type, int allowed) {
         }
     }
 
-    fact("features", "%#x", host); /* kl.h F_*: what the kernels' needs are matched against */
+    fact("features", "%#x", host);
 
-    for (int sl = 0; sl < NSLOTS; sl++) { /* the dispatched configuration's functions, dev/phases.json's names */
+    for (int sl = 0; sl < NSLOTS; sl++) {
         char key[64];
         snprintf(key, sizeof key, "ours.slot.%s", SLOTN[sl]);
         fact(key, "%s", slot_fn_name(sl, ((void *const *)&base_config->table)[sl]));
@@ -3550,15 +3314,15 @@ static void host_facts(int cpu, unsigned type, int allowed) {
     fact("ours.config", "%s", ours_config()->name);
 
     if (as_facts != ~0u) {
-        fact("ours.as", "%#x", as_facts); /* not this machine's kind: a trial of the plan, no evidence of anything */
+        fact("ours.as", "%#x", as_facts);
     }
 
     struct str_cpuid id;
     str_cpuid_read(&id);
-    fact("ours.l3_kib", "%u", id.l3_kib); /* the L3 cpuid tells, which str_select's thresholds come of */
-    fact("ours.params", "scan_tables=%zu", str_params.scan_tables); /* the host's, as str_dispatch set them */
+    fact("ours.l3_kib", "%u", id.l3_kib);
+    fact("ours.params", "scan_tables=%zu", str_params.scan_tables);
 
-    for (int fill = 0; fill < 2; fill++) { /* the classes of a copy and of a fill as the host has them: KERNEL:FROM-TO;... */
+    for (int fill = 0; fill < 2; fill++) {
         void *const *cl = fill ? (void *const *)base_config->table.fill : (void *const *)base_config->table.copy;
         char line[1024];
         size_t w = 0;
@@ -3576,7 +3340,7 @@ static void host_facts(int cpu, unsigned type, int allowed) {
         fact(fill ? "ours.fill" : "ours.copy", "%s", line);
     }
 
-    fact("ours.nt_l3", "copy=%u;fill=%u", base_config->copy_nt_l3, base_config->fill_nt_l3); /* the shares of the L3 the stores around the caches start from, in 256ths */
+    fact("ours.nt_l3", "copy=%u;fill=%u", base_config->copy_nt_l3, base_config->fill_nt_l3);
 
     for (int p = 0; p < P_N; p++) {
         char key[64];
@@ -3588,16 +3352,8 @@ static void host_facts(int cpu, unsigned type, int allowed) {
     fact("glibc.facts", "{%s}", v);
 }
 
-/* ------------------------------------------------------------ the tuned table */
-
-/* The table the traces propose, dev/lab/tune.py's rule: for every slot of the
-   host's configuration, its implementation whose time on the traces of the
-   primitives through the slot, each to the configuration's own table (through
-   the table: ours/CONFIG.t) and weighted by the primitive's share of the mix,
-   is the lowest, where that gains TUNE_GAIN. Then the mixed trace decides: that
-   table beside the configuration's, the same through the table, and glibc's. */
 #define TUNE_GAIN 0.03
-static const double MIXW[P_N] = {25, 5, 10, 10, 20, 8, 2, 12, 3, 5, 5, 1}; /* workload.py MIX in P_* order */
+static const double MIXW[P_N] = {25, 5, 10, 10, 20, 8, 2, 12, 3, 5, 5, 1};
 
 static int jcc_config(const char *name) {
     for (int i = 0; kl_jcc_configs[i]; i++) {
@@ -3626,7 +3382,6 @@ static int tune(char *spec, size_t cap) {
     spec[0] = 0;
 
     for (int slot = 0; slot < NSLOTS; slot++) {
-        /* the candidates: implementation -> its ratio on each primitive's trace */
         struct { char fn[96]; double r[P_N]; unsigned have; } c[32];
         int nc = 0;
         unsigned prims = 0;
@@ -3643,7 +3398,7 @@ static int tune(char *spec, size_t cap) {
             const char *fn = k->name + strlen(pre);
             size_t fl = strlen(fn);
 
-            if (strchr(fn, '+')) { /* an implementation with its thresholds set otherwise: the generator's (fleet.py, choose_thresholds()) */
+            if (strchr(fn, '+')) {
                 continue;
             }
 
@@ -3716,8 +3471,6 @@ static int tune(char *spec, size_t cap) {
     return changes;
 }
 
-/* The mixed trace with the tuned table beside the configuration's own (its copies;
-   through the table), glibc's and the empty stand's. */
 static void tuned_on_mixed(const Workload *w, const char *spec, int passes) {
     static Table saved[64];
     int nsaved = ntables;
@@ -3774,16 +3527,6 @@ static void tuned_on_mixed(const Workload *w, const char *spec, int passes) {
     ntables = nsaved;
 }
 
-/* Every candidate on the mixed trace: the configuration's table, called through the table, with
-   one slot another implementation (ours/CONFIG.t+SLOT=FN, as its functions' traces had it), a
-   batch of them at a time beside the empty stand and that table itself, twice (the same code:
-   the mix's noise in this run). A candidate's own trace has what it does for its function; what
-   it costs the others (the vector state it leaves them, a clock license, the lines its code takes
-   from theirs) only the mix has: tables chosen on the functions' traces alone ran it 1.5% to 7%
-   longer (dev/lab/fleet.py, choose()).
-   grid: the classes' grid instead (class_variants(): ours/CONFIG.t+copy=LOOP+rep=CLASS+nt=SHARE),
-   the same way: between a function's large copies the mix has the other functions' calls, and
-   what a copy finds in the caches there is not what its own trace has. */
 #define MIX_BATCH 12
 
 static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid) {
@@ -3803,7 +3546,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid
         }
     }
 
-    for (int i = 0; i < NK; i++) { /* a table is a kernel of each function through it (a copy's of memcpy and of memmove): once */
+    for (int i = 0; i < NK; i++) {
         int j = 0;
 
         while (j < n && strcmp(K[at_k[j]].name, K[i].name)) {
@@ -3842,7 +3585,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid
             }
 
             const Kernel *k = &K[at_k[at + j]];
-            x->t = k->table; /* that table: one slot another implementation, a kernel in its classes, a threshold another */
+            x->t = k->table;
             x->params = k->params;
             x->pv = k->pv;
             snprintf(x->name, sizeof x->name, "%s", k->name);
@@ -3860,18 +3603,11 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid
     free(at_k);
 }
 
-/* ------------------------------------------------------------------ sweeps */
-
-/* Large copies and fills by size (bigfill.py's question, every copy and fill kernel):
-   warm, the same bytes again and again; cold, each call at the next place of a pool
-   four times the last level of cache, never in it; for copies also warm with the two
-   objects at different offsets in their lines (rep movsb's slow case). SK: the kernels
-   in order, SW: their minimum ns a call over the passes. */
 static size_t llc_bytes(void) {
     unsigned r[4], best = 0;
     cpuid(0, 0, r);
     unsigned max = r[0];
-    int amd = r[1] == 0x68747541 || r[1] == 0x6f677948; /* AuthenticAMD, HygonGenuine */
+    int amd = r[1] == 0x68747541 || r[1] == 0x6f677948;
 
     for (unsigned sub = 0; !amd && max >= 4 && sub < 16; sub++) {
         cpuid(4, sub, r);
@@ -3950,18 +3686,9 @@ static void sweeps(int passes, int quick) {
     memset(d, 2, pool + 4096);
     fact("sweeps.pool", "%zu", pool);
     fact("sweeps.llc", "%zu", llc_bytes());
-    /* warm: the same lines again and again, in L1 or L2 as far as they fit; cold: from place to place
-       over the pool, four times the LLC, lines in none of the caches; l3: from place to place over half
-       the LLC, lines in L3 but not in L2 (the memset trace's fills past 4 KiB, into a 16 MB region,
-       went rep stosb's way where the sweeps without it went the loop's, 2026-11-28), sizes up to a
-       quarter of it; warm_skew: warm with the destination 33 bytes off the source's offset in its line */
     static const struct { int prim; const char *mode; int cold, skew; } modes[] = {
         {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "l3", 2, 0}, {P_MEMCPY, "warm_skew", 0, 33},
         {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "l3", 2, 0}};
-    /* the kernels: whole tables and every slot of ours (and of the base revision, when linked), every
-       library's, the lab's rep and non-temporal ones. A method of ours at a size is a table of the classes'
-       kernels (ours/CONFIG.t+copy.huge=KERNEL: that kernel in every class of its from 4 KiB): the loops, rep, the
-       stores */
     static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
                                  "kl/kl_memset_sse2_rep"};
     Kernel **ks = malloc((NK + 16) * sizeof *ks);
@@ -3976,7 +3703,7 @@ static void sweeps(int passes, int quick) {
                 keepit |= !strncmp(K[i].name, keep[j], strlen(keep[j]));
             }
 
-            if (K[i].prim == p && K[i].status == 1 && keepit && !strstr(K[i].name, "+rep=")) { /* the traces' grid: a setting at a size is one of the methods below */
+            if (K[i].prim == p && K[i].status == 1 && keepit && !strstr(K[i].name, "+rep=")) {
                 ks[nk++] = &K[i];
             }
         }
@@ -3999,8 +3726,8 @@ static void sweeps(int passes, int quick) {
             size_t calls[1024];
 
             for (int i = 0; i < nk; i++) {
-                double one = sweep_once(ks[i], dd, s, n, span, modes[m].cold, 1); /* the first call faults nothing in: the pools are touched */
-                calls[i] = (size_t)(5e6 / (one > 1 ? one : 1)) + 1; /* some 5 ms a measurement */
+                double one = sweep_once(ks[i], dd, s, n, span, modes[m].cold, 1);
+                calls[i] = (size_t)(5e6 / (one > 1 ? one : 1)) + 1;
                 calls[i] = calls[i] > 100000 ? 100000 : calls[i];
                 best[i] = 1e300;
             }
@@ -4042,10 +3769,6 @@ static void sweeps(int passes, int quick) {
     free(d);
 }
 
-/* --------------------------------------------------------------- the plan */
-
-/* The counters --pmu would open, those of them perf_event_open allows here (a
-   paranoid kernel, a VM without them: none). */
 static void pmu_try(char *list, size_t cap) {
     static const struct { const char *name; uint64_t config; } ev[] = {{"cycles", 0}, {"instructions", 1}, {"branch-misses", 5}};
     size_t w = 0;
@@ -4069,7 +3792,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     plan_t0 = time(0);
     out("STRBENCH,%d,%s\n", PLAN_VERSION, kl_build_id);
     phase("host");
-    int all[1024], nall = allowed_cpus(all, 1024); /* before any pin: validation runs on all of them */
+    int all[1024], nall = allowed_cpus(all, 1024);
     int cpus[2];
     unsigned types[2] = {0, 0};
     int ncpu = forced_cpu >= 0 ? (cpus[0] = forced_cpu, 1) : choose_cpus(cpus, types);
@@ -4081,7 +3804,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         CHECK(!pin(cpus[1]));
         fact("cpu.second", "%d", cpus[1]);
         fact("core_type.second", "0x%x", types[1]);
-        out("C,second,0,0,0,0,0\n"); /* the leaves on the other kind of core follow */
+        out("C,second,0,0,0,0,0\n");
         cpuid_dump();
     }
 
@@ -4114,7 +3837,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     pmu_try(ev, sizeof ev);
 
     if (ev[0]) {
-        pmu_open(ev); /* strtok_r writes the list: its own copy */
+        pmu_open(ev);
     }
 
     fact("pmu", "%s", pmu_n ? "cycles,instructions,branch-misses (those that opened)" : "none");
@@ -4137,14 +3860,14 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu,%s\n", where);
         phase("traces on cpu %d (%s)", cpus[c], where);
         kfilter = kexclude = 0;
-        reach_traces = !c; /* what a slot is reached by is the table's and the trace's, not the core's */
+        reach_traces = !c;
         traces(&w, 0, passes);
         reach_traces = 0;
         phase("the tuned table on cpu %d", cpus[c]);
         char spec[2048];
         tune(spec, sizeof spec);
         tuned_on_mixed(&w, spec, 2 * passes);
-        candidates_on_mixed(&w, 4 * passes, cpus[c], 0); /* a candidate's cost to the other functions is a per cent or two of the mix: more passes than a trace's */
+        candidates_on_mixed(&w, 4 * passes, cpus[c], 0);
         candidates_on_mixed(&w, 2 * passes, cpus[c], 1);
 
         if (!c) {
@@ -4152,15 +3875,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
             compact = 1;
             kexclude = ".t+,kl/,alt/";
             matrix("thr");
-            /* every table of ours, the one-slot ones too, by size: to 16 KiB the powers of two with the sizes one
-               byte to each side of them (where an entry changes its path and passes the call on, where a kernel
-               starts) and the half octaves between, at three alignments; from there an octave a step to 1 MiB at two
-               (the kernels' loops). The hosts we only hear from run this once: what a candidate does at a size nobody
-               asked of it then is not known later. And twice over, the second round after the whole of the first: a
-               call of some ten cycles comes out a cycle or three apart with the same code (a third of its time), and
-               one number a point cannot say which it is; two of them minutes apart can (fleet.py takes the least, and
-               has their difference for the noise at that very point). */
-            kexclude = "alt/,+rep="; /* the thresholds' variants are the traces' */
+            kexclude = "alt/,+rep=";
             kfilter = "ours/";
 
             for (int round = 0; round < (quick ? 1 : 2); round++) {
@@ -4182,7 +3897,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
             reach_probe = 0;
             phase("the set scans by the share of the text pcmpistri has");
             kfilter = "+scan_tables=";
-            parse_sizes(quick ? "256,1024" : "64,128,256,1024,4096"); /* with the long inputs' 512, 2048 and 8192: where the tables overtake */
+            parse_sizes(quick ? "256,1024" : "64,128,256,1024,4096");
             matrix("thr");
             kfilter = 0;
             compact = 0;
@@ -4193,7 +3908,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         fact(c ? "clock_ghz.second.end" : "clock_ghz.end", "%.3f", clock_ghz());
         double busy[2];
         neighbours_busy(busy);
-        fact(c ? "neighbours.second" : "neighbours", "%.1f,%.1f", busy[0], busy[1]); /* % busy: the SMT siblings, the rest of the L3 */
+        fact(c ? "neighbours.second" : "neighbours", "%.1f,%.1f", busy[0], busy[1]);
     }
 
     phase("end");
@@ -4217,7 +3932,6 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     "    ./strbench --cpu N > s.txt    the whole plan on CPU N, not the idlest\n" \
     "    ./strbench --licenses         what it is made of, and under which terms\n"
 
-/* strbench: the plan, without arguments or with no more than --cpu N, --jobs J and --tty */
 static int plan_args(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cpu") || !strcmp(argv[i], "--jobs") || !strcmp(argv[i], "--as")) {
@@ -4241,10 +3955,10 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
-    kl_glibc_init(); /* strbench: before any call of glibc's functions */
+    kl_glibc_init();
     host_params = str_params;
     int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && plan_args(argc, argv), quick = 0, tty = 0, facts_only = 0;
-    int sweeps_only = 0; /* --sweeps: the plan's large copies and fills alone (SK/SW rows), --passes of them */
+    int sweeps_only = 0;
     const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
     const char *a2 = "0:0,1:1,0:1,1:0,3:3,7:7,8:8,15:15,16:16,17:17,31:31,32:32,33:33,48:48,63:63,0:32,32:0,1:63,63:1,0:63,pe:pe,pe:0";
     const char *a1 = "0,1,3,7,8,15,16,17,31,32,33,48,63,pe";
@@ -4342,7 +4056,6 @@ int main(int argc, char **argv) {
     }
 
     if (write_workload) {
-        /* workload.py's file, made here: check_workload compares the two */
         Workload w;
         FILE *f = fopen(write_workload, "wb");
         CHECK(f && !workload_generate(&w) && !workload_write(&w, f) && !fclose(f));
@@ -4374,8 +4087,7 @@ int main(int argc, char **argv) {
         want_prim[p] = !prims || strstr(prims, PN[p]) != 0;
     }
 
-    if (prims) /* exact names: "memcpy" must not select memmove's rows by substring luck, nor strspn strcspn's */
-
+    if (prims) {
         for (int p = 0; p < P_N; p++) {
             char buf[256];
             snprintf(buf, sizeof buf, "%s", prims);
@@ -4388,9 +4100,9 @@ int main(int argc, char **argv) {
                 }
             }
         }
+    }
 
     build_kernels();
-    /* asmlib's entries read the cache limits its dispatcher sets on the first call */
     {
         static u8x x[64], y[64];
 
@@ -4413,7 +4125,7 @@ int main(int argc, char **argv) {
 
     fprintf(stderr, "host: %s features %#x; ours: %s; %d kernels\n", brand, host, base_config->name, NK);
 
-    if (facts_only) { /* --facts: the plan's first part, what the host is */
+    if (facts_only) {
         int all[1024], n = allowed_cpus(all, 1024);
         host_facts(cpu >= 0 ? cpu : n ? all[0] : 0, 0, n);
         cpuid_dump();
@@ -4467,7 +4179,7 @@ int main(int argc, char **argv) {
     memset(bufB, 1, bufcap);
     out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu\n");
 
-    if (sweeps_only) { /* after the clock and the pin, as the plan's, with its tables; then the end of any run */
+    if (sweeps_only) {
         want_libs = 1;
         build_tables();
         sweeps(passes, quick);
@@ -4483,7 +4195,7 @@ int main(int argc, char **argv) {
         int zero = 0;
 
         if (!strcmp(trace, "builtin")) {
-            CHECK(!workload_generate(&w)); /* workload.py's, made here */
+            CHECK(!workload_generate(&w));
         } else {
             load_workload(trace, &w, &zero);
         }

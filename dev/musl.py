@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""musl from its release tarball, and the compiler driven against it: the C
-library of the test binaries (tst/test.c, the stand), so that what they take
-from a C library, the reference functions the test compares ours with among
-it, is this musl on every host and never the host's own (ix's carries an
-older str in place of musl's string functions; Ubuntu's is glibc).
-
-    musl.py build --tarball musl.tar.gz --cc CC --out DIR      DIR/include, DIR/lib
-    musl.py cc --root DIR --cc CC ARGS...                       compile: DIR's headers, the compiler's own
-    musl.py link --root DIR --cc CC -o OUT OBJECTS...           a static executable on DIR's startup and libc.a
-
-The tarball is dev/lab/deps.py's musl.tar.gz (pinned by sha256). The build
-is musl's own configure and make, static only, with nothing of the calling
-environment's CFLAGS, CPPFLAGS or LDFLAGS. A compile sees DIR/include first,
-then the compiler's builtin headers (immintrin.h and the like: clang's
-resource directory, or share/include of ix's toolchain, or gcc's), no
-other; a link takes musl's crt1.o, crti.o and crtn.o, libc.a and the
-compiler's runtime (libgcc.a or compiler-rt's builtins, where it has one).
-"""
 import argparse
 import os
 import shutil
@@ -40,8 +22,6 @@ def capture(cmd):
 
 
 def builtin_headers(cc):
-    """The compiler's own headers (immintrin.h, stddef.h): clang's resource directory,
-    ix's share/include beside its binary, or gcc's include directory."""
     candidates = []
     resource = capture([cc, '-print-resource-dir'])
     if resource:
@@ -59,7 +39,6 @@ def builtin_headers(cc):
 
 
 def runtime(cc):
-    """The compiler's runtime library, if it names one that exists."""
     name = capture([cc, '-print-libgcc-file-name'])
     return [name] if name and os.path.isabs(name) and os.path.exists(name) else []
 
@@ -73,7 +52,6 @@ def build(args):
         env = clean_env()
         env['CC'] = args.cc
         env['CFLAGS'] = '-O2'
-        # configure's ar and ranlib by default; a toolchain with LLVM's alone (ix's) has those
         for tool, llvm in (('AR', 'llvm-ar'), ('RANLIB', 'llvm-ranlib')):
             if tool not in env and not shutil.which(tool.lower()) and shutil.which(llvm):
                 env[tool] = llvm
@@ -101,8 +79,6 @@ def is_clang(cc):
 
 def link(args, rest):
     root = args.root.resolve() / 'lib'
-    # clang links non-PIE by -static here and warns of -no-pie; gcc built for PIE wants it; a
-    # toolchain with no ld of its own (ix's) has lld
     flags = [] if is_clang(args.cc) else ['-no-pie']
     if not shutil.which('ld') and shutil.which('ld.lld'):
         flags.append('-fuse-ld=lld')
@@ -119,7 +95,7 @@ def main():
     b.add_argument('--cc', required=True)
     b.add_argument('--out', required=True, type=Path)
     for name in ('cc', 'link'):
-        p = sub.add_parser(name, allow_abbrev=False)  # the compiler's options pass through: none may read as an abbreviation of ours
+        p = sub.add_parser(name, allow_abbrev=False)
         p.add_argument('--root', required=True, type=Path)
         p.add_argument('--cc', required=True)
         if name == 'link':

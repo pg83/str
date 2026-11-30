@@ -1,4 +1,3 @@
-"""C static initializers to bytes, symbols and relocations."""
 from .objmodel import Reloc, Section, Symbol
 
 from .front import const

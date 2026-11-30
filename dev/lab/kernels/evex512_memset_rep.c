@@ -1,8 +1,3 @@
-/*
- * memset: a masked 64-byte store up to a threshold, rep stosb beyond. The
- * masked store has no size branch below 64 bytes; rep stosb has none at all
- * above, and on Zen 5 its start is short (see sse2_memset_rep.c).
- */
 #include <immintrin.h>
 #include <stddef.h>
 #include <stdint.h>

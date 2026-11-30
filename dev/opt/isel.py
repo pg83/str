@@ -1,26 +1,9 @@
-"""Instruction selection: the IR of a function to x86 instructions on
-virtual registers (mir.py).
-
-Each block's ops are selected in order; an op whose only uses can absorb it
-is folded into them instead: a comparison into the branch, select or setcc
-that reads it (the flags live only between the two), address arithmetic
-into the memory operands that use it, a load with one use into that
-instruction's memory operand when nothing writes memory in between, a
-zero-extension of a 32-bit value into the write that produced it. Phis
-become copies at the ends of the predecessors (critical edges with phis are
-split first); the register allocator removes most of them.
-
-Mask-register values (AVX-512 compares) live in k registers; a copy to a
-general register is made where one is needed (kmov) and dropped when it is
-not. The ISA of the unit decides the forms: legacy SSE, VEX or EVEX, tzcnt
-or bsf, shlx or shifts by cl."""
 from . import ir, mir
 from .ir import I1, I8, I16, I32, I64, PTR, INVERT, SWAP
 from .mir import (MFunction, Ins, Reg, Imm, Mem, Label, Sym, VReg, FLAGS, VEC, MASK, FLAG_WRITERS, ZERO_FLAG)
 
 CC_OF = {'eq': 'e', 'ne': 'ne', 'ult': 'b', 'ule': 'be', 'ugt': 'a', 'uge': 'ae', 'slt': 'l', 'sle': 'le', 'sgt': 'g', 'sge': 'ge'}
 ARITH = {'add': 'add', 'sub': 'sub', 'and': 'and', 'or': 'or', 'xor': 'xor'}
-# two-input vector ops: (legacy, vex) mnemonics
 VOP2 = {'cmpeq_epi8': ('pcmpeqb', 'vpcmpeqb'), 'cmpgt_epi8': ('pcmpgtb', 'vpcmpgtb'), 'min_epu8': ('pminub', 'vpminub'),
         'add_epi8': ('paddb', 'vpaddb'), 'sub_epi8': ('psubb', 'vpsubb'), 'shuffle_epi8': ('pshufb', 'vpshufb'),
         'and': ('pand', 'vpand'), 'or': ('por', 'vpor'), 'xor': ('pxor', 'vpxor'), 'andnot': ('pandn', 'vpandn')}
@@ -57,7 +40,6 @@ def is_pow2(c):
 
 
 def cold_blocks(fn):
-    """The blocks every way into which is the unlikely side of a weighted branch (or comes from such a block)."""
     preds = fn.preds()
     cold = set()
     changed = True
@@ -81,10 +63,9 @@ def cold_blocks(fn):
 
 
 def permute_ternary(imm, perm):
-    """The imm8 of vpternlog with its operands reordered: new operand i is old operand perm[i]."""
     out = 0
     for i in range(8):
-        bits = [(i >> 2) & 1, (i >> 1) & 1, i & 1]      # the bits of the new operands 0, 1, 2
+        bits = [(i >> 2) & 1, (i >> 1) & 1, i & 1]
         old = [0, 0, 0]
         for n in range(3):
             old[perm[n]] = bits[n]
@@ -102,25 +83,24 @@ class ISel:
         self.mf = MFunction(fn.name, isa)
         self.mf.attrs = dict(fn.attrs)
         self.mf.ret_ty = fn.ret_ty
-        self.vregs = {}          # Value -> VReg
-        self.clean32 = set()     # VRegs whose 32-bit write zero-extended them
-        self.kview = {}          # Value -> VReg in a mask register (AVX-512 compares)
-        self.kcache = {}         # (Value, block) -> the mask register it was moved into there
-        self.const_here = {}     # (constant, block) -> the register it was put in there
-        self.zext_ok = set()     # VRegs whose narrow (8/16-bit) value is zero-extended in them (movzx, kmov)
-        self.pending_late = set()   # ops of the block held back to its end (they feed phis alone)
-        self.addr_here = {}         # (address value, block) -> the register a lea put it in there
-        self.cmp_ins, self.cmp_cc = {}, {}   # a compare kept as a value: the instruction that set the flags, its condition
+        self.vregs = {}
+        self.clean32 = set()
+        self.kview = {}
+        self.kcache = {}
+        self.const_here = {}
+        self.zext_ok = set()
+        self.pending_late = set()
+        self.addr_here = {}
+        self.cmp_ins, self.cmp_cc = {}, {}
         self.block_of = {}
-        self.skip = set()        # ops folded into their users
-        self.addr_only = set()   # ops that only feed memory operands
-        self.constants = {}      # bytes -> label
+        self.skip = set()
+        self.addr_only = set()
+        self.constants = {}
         self.block = None
-        self.slots = {}          # alloca op -> Slot
+        self.slots = {}
         self.preds = fn.preds()
         self.uses_at = {}
 
-    # ------------------------------------------------------------ helpers
 
     def emit(self, op, *ops, acc='', **kw):
         ins = Ins(op, ops, acc, **kw)
@@ -134,19 +114,15 @@ class ISel:
         return Reg(self.new('gpr'), bits)
 
     def vreg(self, v):
-        """The register holding v, materializing constants and mask views."""
         r = self.vregs.get(v)
         if r is not None:
             return r
         op = v.op
         if op.kind == 'const':
-            return self.materialize(v)      # at the use; vector constants were placed by place_constants
+            return self.materialize(v)
         elif op.kind == 'undef':
             r = self.new('vec' if v.ty.is_vec else 'gpr')
         elif op.kind == 'sym':
-            # an address wanted as a value: a lea where it is wanted, once per block (a function's
-            # one register for it was set in the first block selected, whose code another path to a
-            # later use may not run: str_choose's return of &chosen past the call and not)
             r = self.addr_here.get((v, self.block))
             if r is None:
                 r = self.addr_here[(v, self.block)] = self.new('gpr')
@@ -160,17 +136,14 @@ class ISel:
                 self.clean32.add(r)
                 self.zext_ok.add(r)
         elif op in self.skip and op.kind == 'load':
-            # a load folded somewhere but also needed as a value: reload
             r = self.select_load(op)
         elif op in self.addr_only:
-            # an address wanted as a value: a lea where it is wanted, once per block
             r = self.addr_here.get((v, self.block))
             if r is None:
                 r = self.addr_here[(v, self.block)] = self.new('gpr')
                 self.emit('lea', Reg(r, 64), self.mem_operand(v, 8), acc='w r')
             return r
         elif op in self.pending_late:
-            # wanted before the end of the block after all: selected here
             self.pending_late.discard(op)
             self.select(op)
             return self.vregs[v]
@@ -195,7 +168,6 @@ class ISel:
         return Reg(r, 8 if v.ty is I1 else v.ty.bits)
 
     def imm_ok(self, v, bits=32):
-        """An operand usable as a sign-extended imm32."""
         c = v.const
         return c is not None and not v.ty.is_vec and (v.ty.bits <= 32 or -(1 << 31) <= ir.signed(c, 64) < (1 << 31))
 
@@ -233,7 +205,6 @@ class ISel:
             return r
         pre = self.loop_entry(self.fn_block) if self.fn_block not in self.cold else None
         if pre is not None:
-            # inside a loop: the register is set once, before the loop
             r = self.const_here.get((v, pre))
             if r is None:
                 r = self.const_here[(v, pre)] = self.new('gpr')
@@ -254,7 +225,6 @@ class ISel:
         return r
 
     def loop_entry(self, b):
-        """The block before the outermost loop around b (its header's dominator), or None when b is in no loop."""
         loop = self.loops.of.get(b)
         pre = None
         while loop is not None:
@@ -265,7 +235,6 @@ class ISel:
         return pre
 
     def insert_before_end(self, b, ins):
-        """ins into the (already selected) block b, before its phi copies, compare and jump."""
         mb = self.block_of[b]
         at = len(mb.ins)
         while at > 0 and (mb.ins[at - 1].kind in ('jmp', 'jcc', 'cmp', 'copy', 'copy32', 'kmov', 'tail') or mb.ins[at - 1].op in ('set',)):
@@ -285,14 +254,12 @@ class ISel:
             return 'vmovdqa64' if aligned else 'vmovdqu64'
         return 'vmovdqa' if aligned else 'vmovdqu'
 
-    # ---------------------------------------------------------- analysis
 
     def analyze(self):
         fn = self.fn
         for b in fn.blocks:
             for i, op in enumerate(b.ops + [b.term]):
                 self.uses_at[op] = (b, i)
-        # address-only ops: every use is a memory operand (or another address-only op)
         changed = True
         candidates = set()
         for b in fn.blocks:
@@ -310,15 +277,13 @@ class ISel:
                           or u.kind == 'vop' and u.attrs.get('memory') and self.vop_address_index(u) is not None
                           and u.args[self.vop_address_index(u)] is op.result
                           or u in addr_only and u.kind != 'p2i'
-                          or u.kind == 'phi' and op.kind == 'ptradd')     # (a lea where the phi's edge is, not in the loop body)
+                          or u.kind == 'phi' and op.kind == 'ptradd')
                     if not ok:
                         addr_only.discard(op)
                         changed = True
                         break
-        # a p2i feeding adds that feed i2p: fine as address-only only in that chain
         self.addr_only = addr_only
         self.stack_escapes = self.find_stack_escapes()
-        # loads folded into their single user
         for b in fn.blocks:
             for i, op in enumerate(b.ops):
                 if op.kind != 'load' or op.attrs.get('volatile') or len(op.result.uses) != 1:
@@ -329,7 +294,6 @@ class ISel:
                     continue
                 if self.can_fold_load(op, user):
                     self.skip.add(op)
-        # store(p, op(load(p), x)): the operation on the memory itself
         self.rmw = {}
         for b in fn.blocks:
             for i, op in enumerate(b.ops):
@@ -348,7 +312,6 @@ class ISel:
                     continue
                 self.rmw[op] = (o, o.args[1 - which])
                 self.skip.add(o)
-        # a masked load feeding one masked compare under the same mask: the compare's memory operand
         for b in fn.blocks:
             for i, op in enumerate(b.ops):
                 if op.kind != 'vop' or op.attrs['name'] != 'masked_load' or len(op.result.uses) != 1:
@@ -360,20 +323,17 @@ class ISel:
                 if any(x.writes_memory or x.kind in ('call', 'asm') for x in b.ops[i + 1:ui]):
                     continue
                 if user.args[1] is op.result and user.args[2] is not op.result and not (user.args[2].op.kind == 'vop' and user.args[2].op in self.skip):
-                    user.args[1], user.args[2] = user.args[2], user.args[1]     # (symmetric compares)
+                    user.args[1], user.args[2] = user.args[2], user.args[1]
                 if user.args[2] is op.result and user.args[1] is not op.result:
                     self.skip.add(op)
-        # comparisons folded into their users
         for b in fn.blocks:
             for op in b.ops:
                 if op.kind == 'icmp' and op.result.uses and all(
                         u.kind in ('br', 'select') and self.uses_at[u][0] is b or u.kind == 'zext' and len(op.result.uses) == 1 and self.uses_at[u][0] is b
                         for u in op.result.uses):
                     self.skip.add(op)
-            # c1 && c2 under a branch: a branch per condition
             if b.term.kind == 'br':
                 self.logic_tree(b.term.args[0], b)
-        # 1 << n feeding one or/xor: bts/btc
         for b in fn.blocks:
             for op in b.ops:
                 if op.kind == 'shl' and op.args[0].const == 1 and op.ty.bits >= 32 and len(op.result.uses) == 1:
@@ -382,20 +342,15 @@ class ISel:
                         self.skip.add(op)
                 if op.kind == 'vop' and op.attrs['name'] in ('cmpistra', 'cmpistrc', 'cmpistrz', 'testz') and op.result.uses and all(
                         u.kind == 'icmp' and self.uses_at[u][0] is b and u.args[1].const is not None and u in self.skip for u in op.result.uses):
-                    self.skip.add(op)     # the flag is read where the comparison is
+                    self.skip.add(op)
 
     def logic_tree(self, v, b):
-        """v is an and/or of conditions (each used by it alone, in b) the branch
-        can take one at a time: mark the tree as folded, all of it or nothing (a
-        comparison folded under an and that is not would have no register for
-        it: str_select's c1 && c2 && c3 with c2 used again elsewhere). True when so."""
         if not self.logic_nodes(v, b, None):
             return False
         self.logic_nodes(v, b, self.skip)
         return True
 
     def logic_nodes(self, v, b, mark):
-        """Whether v's tree folds; its nodes added to mark when one is given."""
         op = v.op
         alone = len(v.uses) == 1 and self.uses_at.get(op, (None,))[0] is b
         if op.kind in ('and', 'or') and v.ty is I1 and alone:
@@ -405,18 +360,17 @@ class ISel:
         elif op.kind == 'icmp' and alone:
             inner = True
         else:
-            return op.kind != 'icmp'      # any other i1 value: a register to test
+            return op.kind != 'icmp'
         if inner and mark is not None:
             mark.add(op)
         return inner
 
     def can_fold_load(self, load, user):
-        """Whether the load's value may be the user's memory operand."""
         v = load.result
         ty = v.ty
         if ty.is_vec:
             if not self.vex and load.attrs.get('align', 1) < ty.size:
-                return False      # legacy SSE: a memory operand must be aligned
+                return False
             if user.kind in ('and', 'or', 'xor'):
                 if user.args[0] is v and user.args[1] is not v:
                     user.args.reverse()
@@ -454,7 +408,7 @@ class ISel:
         if user.kind in ('cttz', 'bsr', 'zext', 'sext'):
             return True
         if user.kind == 'call':
-            return user.args[0] is v and len(v.uses) == 1   # jmp/call *mem
+            return user.args[0] is v and len(v.uses) == 1
         return False
 
     def vop_address_index(self, op):
@@ -465,10 +419,8 @@ class ISel:
             return 0
         return None
 
-    # ----------------------------------------------------------- addresses
 
     def mem_operand(self, v, size, index_ok=True):
-        """A memory operand for the address v."""
         base = None
         index = None
         scale = 1
@@ -490,7 +442,6 @@ class ISel:
                 return
             if op.kind in ('ptradd', 'add') and op.args[1].const is not None and x.ty.bits == 64 and op not in self.skip and x not in self.vregs \
                     and (op in self.addr_only or op.args[0] in self.vregs or op.args[0].op.kind == 'param'):
-                # p + c: the displacement takes c even when p + c itself is wanted elsewhere
                 add_part(op.args[0])
                 add_part(op.args[1])
                 return
@@ -560,14 +511,12 @@ class ISel:
         return s
 
     def operand(self, v, bits=None, allow_imm=True, allow_mem=True):
-        """A read operand: an immediate, a folded load, or a register."""
         if allow_imm and self.imm_ok(v):
             return self.imm(v) if bits is None else Imm(ir.signed(v.const, min(bits, 32)) if bits <= 32 else ir.signed(v.const, 64), 32)
         if allow_mem and v.op in self.skip and v.op.kind == 'load' and v not in self.vregs:
             return self.mem_operand(v.op.args[0], v.ty.size)
         return self.reg(v, bits)
 
-    # ------------------------------------------------------------- blocks
 
     def run(self):
         fn = self.fn
@@ -611,7 +560,7 @@ class ISel:
             for op in late:
                 if op in self.pending_late:
                     self.pending_late.discard(op)
-                    self.select(op)      # (a loop's next pointer after the last use of this one: one register, no copy)
+                    self.select(op)
             self.phi_copies(b)
             self.terminator(b.term)
         self.mf.constants = self.constants
@@ -619,7 +568,6 @@ class ISel:
         return self.mf
 
     def foldable_constant_use(self, v, u):
-        """The constant v can be u's memory operand (so needs no register there)."""
         if u.kind in ('and', 'or', 'xor') and u.ty.is_vec:
             return u.args[1] is v and u.args[0] is not v
         if u.kind != 'vop':
@@ -632,11 +580,6 @@ class ISel:
         return False
 
     def place_constants(self):
-        """Where each vector constant is materialized: a use outside any loop
-        that can take it as a memory operand does; the others get a register
-        in their block, or before the outermost loop around it. Several
-        regions of uses get several registers, each where it dominates its
-        uses (const_reg finds the one in force)."""
         fn = self.fn
         dom = self.dom = ir.Dominators(fn)
         loops = self.loops = ir.find_loops(fn, dom)
@@ -665,9 +608,6 @@ class ISel:
                         at.append(v)
 
     def find_stack_escapes(self):
-        """Whether the address of a stack object goes beyond the function's own accesses: a
-        call gets it, memory or the result keeps it. A tail call would leave the callee such
-        a pointer into a frame given up before the jump (str_host's &c to str_host_of)."""
         derive = ('ptradd', 'i2p', 'p2i', 'add', 'sub', 'and', 'or', 'phi', 'select')
         derived = {op.result for b in self.fn.blocks for op in b.ops if op.kind == 'alloca'}
         changed = True
@@ -691,7 +631,6 @@ class ISel:
         return False
 
     def const_reg(self, v):
-        """The register holding the vector constant v where the block being selected is, or None."""
         targets = self.const_targets.get(v)
         if not targets:
             return None
@@ -722,7 +661,6 @@ class ISel:
                 gi += 1
 
     def phi_copies(self, b):
-        """Copies for the phis of b's successors, as a parallel assignment."""
         moves = []
         for s in b.succs:
             for phi in s.phis():
@@ -744,7 +682,6 @@ class ISel:
             srcs = {s[1] for _, s, _ in pending if s[0] == 'reg'}
             ready = [m for m in pending if m[0] not in srcs]
             if not ready:
-                # a cycle: break it through a temporary
                 dst, src, ty = pending[0]
                 tmp = self.new('vec' if ty.is_vec else 'gpr')
                 self.copy(tmp, src, ty)
@@ -767,8 +704,6 @@ class ISel:
                 self.clean32.add(dst)
 
     def materialize_into(self, dst, v):
-        """A constant into the register dst: a 32-bit move zero-extends, a
-        negative one sign-extends an imm32, the rest take movabs."""
         c, bits = v.const, v.ty.bits
         if bits <= 32 or c < (1 << 32):
             self.emit('mov', Reg(dst, 32), Imm(c & 0xffffffff, 32), acc='w r')
@@ -778,7 +713,6 @@ class ISel:
         else:
             self.emit('movabs', Reg(dst, 64), Imm(ir.signed(c, 64), 64), acc='w r')
 
-    # ---------------------------------------------------------- terminators
 
     def terminator(self, t):
         k = t.kind
@@ -807,7 +741,6 @@ class ISel:
             raise Unsupported('terminator ' + k)
 
     def branch(self, v, yes, no, weights):
-        """A branch on v to yes or no: one jump per condition of an and/or tree."""
         op = v.op
         if op in self.skip and op.kind == 'xor' and v.ty is I1:
             self.branch(op.args[0], no, yes, weights[::-1] if weights else None)
@@ -829,7 +762,6 @@ class ISel:
         self.block.weights = weights
 
     def condition(self, v):
-        """Emit what sets the flags for the i1 v; returns the condition code for v true."""
         op = v.op
         if op.kind == 'icmp' and op.args[1].const is not None and op.args[0].op.kind == 'vop' and op.args[0].op in self.skip:
             cc = self.string_flags(op.args[0].op)
@@ -843,10 +775,10 @@ class ISel:
             ins = self.cmp_ins[op]
             for later in reversed(self.block.ins):
                 if later is ins:
-                    return self.cmp_cc[op]        # the flags are still the compare's
+                    return self.cmp_cc[op]
                 if later.op in FLAG_WRITERS or FLAGS in later.imp_def or later.kind in ('call', 'cmp'):
                     break
-            return self.compare(op)               # cheaper than testing the byte
+            return self.compare(op)
         if op.kind == 'vop' and op in self.skip:
             return self.string_flags(op)
         r = self.reg(v, 8)
@@ -859,7 +791,6 @@ class ISel:
         bits = max(a.ty.bits, 8)
         if a.op.kind == 'vop' and a.op.attrs['name'] == 'cmpistri' and b.const == 16 and pred in ('ult', 'uge') \
                 and a.op in self.cmp_ins and a.op.block is self.fn_block:
-            # the index below 16: pcmpistri's carry, when nothing has touched the flags since
             ins = self.cmp_ins[a.op]
             for later in reversed(self.block.ins):
                 if later is ins:
@@ -871,7 +802,6 @@ class ISel:
             self.emit('test', r, r, acc='r r', kind='cmp')
             return 'e' if pred == 'eq' else 'ne'
         if a in self.kview and pred in ('eq', 'ne') and b.const in (0, a.ty.mask):
-            # kortest: ZF for an all-zero mask, CF for an all-one one
             k = Reg(self.kview[a], a.ty.bits)
             self.emit('kortest' + KSUFFIX[a.ty.bits], k, k, acc='r r', kind='cmp')
             if b.const == 0:
@@ -883,7 +813,6 @@ class ISel:
             a, b, pred = b, a, SWAP[pred]
         if pred in ('eq', 'ne') and a.op.kind == 'and' and len(a.uses) == 1 and a.op.block is not None and a.op not in self.skip \
                 and b.const is not None and b.const == a.op.args[1].const and self.imm_ok(b) and a.op.args[1].const != 0:
-            # (x & m) == m: no bit of m clear in x
             x = a.op.args[0]
             t = Reg(self.new('gpr'), bits)
             self.emit('mov', t, self.reg(x, bits), acc='w r', kind='copy')
@@ -893,7 +822,6 @@ class ISel:
         if b.const == 0 and pred in ('eq', 'ne'):
             inner = a.op
             if inner.kind == 'and' and len(a.uses) == 1 and inner.block is not None and inner not in self.skip:
-                # the and feeds only this compare: test
                 x, y = inner.args
                 if self.imm_ok(x) and not self.imm_ok(y):
                     x, y = y, x
@@ -902,12 +830,11 @@ class ISel:
                 else:
                     other = self.operand(y, bits, allow_imm=False)
                     if isinstance(other, Mem):
-                        self.emit('test', other, self.reg(x, bits), acc='r r', kind='cmp')   # test's memory operand comes first
+                        self.emit('test', other, self.reg(x, bits), acc='r r', kind='cmp')
                     else:
                         self.emit('test', self.reg(x, bits), other, acc='r r', kind='cmp')
                 return 'e' if pred == 'eq' else 'ne'
             if a.op in self.skip and a.op.kind == 'load' and a not in self.vregs:
-                # the loaded value against zero: the compare reads the memory
                 self.emit('cmp', self.mem_operand(a.op.args[0], a.ty.size), Imm(0, min(bits, 32)), acc='r r', kind='cmp')
                 return 'e' if pred == 'eq' else 'ne'
             r = self.operand(a, bits, allow_imm=False, allow_mem=False)
@@ -915,14 +842,13 @@ class ISel:
             return 'e' if pred == 'eq' else 'ne'
         if self.imm_ok(b):
             if bits == 64 and 0 <= b.const < (1 << 31) and a in self.vregs and self.vregs[a] in self.clean32 and pred in ('eq', 'ne', 'ult', 'ule', 'ugt', 'uge'):
-                bits = 32      # the upper half is zero: the shorter compare
+                bits = 32
             self.emit('cmp', self.operand(a, bits, allow_imm=False), self.imm(b) if bits == 64 else Imm(b.const, 32), acc='r r', kind='cmp')
         else:
             self.emit('cmp', self.operand(a, bits, allow_imm=False, allow_mem=False), self.operand(b, bits, allow_imm=False), acc='r r', kind='cmp')
         return CC_OF[pred]
 
     def zero_flag_set(self, v):
-        """The flags still hold the result of the instruction that computed v (in this block)."""
         r = self.vregs.get(v)
         if r is None or v.op.block is not self.fn_block:
             return False
@@ -934,12 +860,10 @@ class ISel:
         return False
 
     def dies_at(self, v, op):
-        """Every use of v is op or comes before it in op's block."""
         at = self.uses_at[op]
         return all(u is op or self.uses_at.get(u, (None, 0))[0] is at[0] and self.uses_at[u][1] < at[1] for u in v.uses)
 
     def string_flags(self, op):
-        """pcmpistri/vptest for a flag the branch reads."""
         name = op.attrs['name']
         if name == 'testz':
             a, b = op.args
@@ -956,7 +880,6 @@ class ISel:
         ins.imp_def.add(FLAGS)
         return ins
 
-    # -------------------------------------------------------------- ops
 
     def select(self, op):
         k = op.kind
@@ -969,8 +892,6 @@ class ISel:
         align = op.attrs.get('align', 1)
         frame = mir.abi.stack_align
         if align > frame:
-            # the frame is aligned as the convention keeps rsp: a wider alignment
-            # is made in a register over a slot padded by the difference
             slot = self.slots[op] = self.mf.slot(op.attrs['size'] + align - frame, frame)
             t = self.new('gpr')
             self.emit('lea', Reg(t, 64), Mem(8, slot=slot, disp=align - 1), acc='w r')
@@ -978,7 +899,6 @@ class ISel:
             self.vregs[op.result] = t
             return
         self.slot_of(op)
-        # its address is a memory operand wherever it is used; a register only on demand
         self.addr_only.add(op)
 
     def sel_load(self, op):
@@ -1085,7 +1005,6 @@ class ISel:
                 self.emit('mov', d, Reg(r, bits), acc='w r')
             done += chunk
 
-    # scalar arithmetic ---------------------------------------------------
 
     def sel_add(self, op):
         self.arith(op)
@@ -1121,22 +1040,19 @@ class ISel:
             return
         if k in ('xor', 'and') and self.bmi and bits >= 32 and b.op.kind == 'add' and b.op.args[1].const == op.ty.mask and b.op.args[0] is a \
                 and len(b.uses) == 1:
-            self.emit('blsmsk' if k == 'xor' else 'blsr', dst, self.reg(a, bits), acc='w r')     # the bits up to the lowest set one; that one cleared
+            self.emit('blsmsk' if k == 'xor' else 'blsr', dst, self.reg(a, bits), acc='w r')
             if bits == 32:
                 self.clean32.add(dst.r)
             return
         if k in ('or', 'xor') and bits == 64 and b.const is not None and is_pow2(b.const) and not self.imm_ok(b):
-            # a bit beyond an imm32: bts/btc with the bit's index
             self.emit('mov', dst, self.reg(a, bits), acc='w r', kind='copy')
             self.emit('bts' if k == 'or' else 'btc', dst, Imm(b.const.bit_length() - 1, 8), acc='rw r')
             return
         if k in ('or', 'xor') and b.op in self.skip and b.op.kind == 'shl':
-            # x | 1 << n, x ^ 1 << n
             self.emit('mov', dst, self.reg(a, bits), acc='w r', kind='copy')
             self.emit('bts' if k == 'or' else 'btc', dst, self.count(b.op.args[1], bits), acc='rw r')
             return
         if k == 'and' and bits == 64 and b.const is not None and b.const < (1 << 31):
-            # the result fits 32 bits: the shorter form, which zero-extends
             dst = Reg(dst.r, 32)
             self.emit('mov', dst, self.reg(a, 32), acc='w r', kind='copy')
             self.emit('and', dst, Imm(b.const, 32), acc='rw r')
@@ -1149,17 +1065,15 @@ class ISel:
                 if y.op.kind == 'shl' and y.op.args[1].const in (1, 2, 3) and len(y.uses) == 1 and y.op.block is op.block and x.const is None:
                     self.emit('lea', dst, Mem(bits // 8, base=self.vreg(x), index=self.vreg(y.op.args[0]), scale=1 << y.op.args[1].const), acc='w r', kind='lea')
                     return
-        # add with two registers: lea keeps both operands
         if k == 'add' and b.const is None and bits >= 32 and not (b.op in self.skip and b.op.kind == 'load'):
             self.emit('lea', dst, Mem(bits // 8, base=self.vreg(a), index=self.vreg(b)), acc='w r', kind='lea')
             return
         if k == 'add' and self.imm_ok(b) and bits >= 32 and b.const != 0 and b.op.kind == 'const' and not tested:
-            # lea dst, [a + c]: no copy and no flags
             self.emit('lea', dst, Mem(bits // 8, base=self.vreg(a), disp=ir.signed(b.const, bits)), acc='w r', kind='lea')
             return
         if k in ('add', 'and', 'or', 'xor') and b.const is None and not (b.op in self.skip and b.op.kind == 'load') \
                 and self.dies_at(b, op) and not self.dies_at(a, op):
-            a, b = b, a      # the operand that dies here is overwritten: no copy for the other
+            a, b = b, a
         self.emit('mov', dst, self.reg(a, bits), acc='w r', kind='copy')
         self.emit(ARITH[k], dst, self.operand(b, bits), acc='rw r')
 
@@ -1187,8 +1101,6 @@ class ISel:
             self.emit('imul', dst, self.operand(b, bits, allow_imm=False), acc='rw r')
 
     def count(self, b, bits, keep=None):
-        """The register for a shift count: the hardware keeps its low bits only
-        (keep, bits - 1 by default), so a mask of them and the extensions go."""
         keep = bits - 1 if keep is None else keep
         v = b
         while v.op.kind in ('trunc', 'zext') and v.ty.bits >= 8 and v.op.args[0].ty.bits >= 8 and not v.op.args[0].ty.is_vec:
@@ -1224,7 +1136,6 @@ class ISel:
 
     def sel_lshr(self, op):
         if op.ty.bits < 32:
-            # the upper bits of the register may hold anything: shift a zero-extended copy
             a, b = op.args
             t = self.new('gpr')
             self.emit('movzb' if op.ty.bits == 8 else 'movzw', Reg(t, 32), self.reg(a, op.ty.bits), acc='w r')
@@ -1278,7 +1189,6 @@ class ISel:
     sel_udiv = sel_sdiv = sel_urem = sel_srem = division
 
     def sel_icmp(self, op):
-        # not folded: a byte value from the flags
         cc = self.compare(op)
         self.cmp_ins[op], self.cmp_cc[op] = self.block.ins[-1], cc
         dst = self.define(op.result)
@@ -1293,8 +1203,6 @@ class ISel:
                 dst = Reg(self.define(op.result).r, 32)
                 self.emit('xor', dst, dst, acc='w r', kind='zero')
                 cc = self.condition(a)
-                # the low byte only, the zeros above it the xor's: a write that keeps the rest (the xor not dead,
-                # its register live across the compare: not the compared value's)
                 self.emit('set', Reg(dst.r, 8), cc=cc, acc='rw', kind='setcc')
                 return
             dst = Reg(self.define(op.result).r, 32)
@@ -1368,7 +1276,6 @@ class ISel:
         c, a, b = op.args
         bits = 64 if op.ty.bits == 64 else 32
         dst = Reg(self.define(op.result).r, bits)
-        # cmov reads the false value into the destination first
         if self.imm_ok(b):
             self.materialize_into(dst.r, b)
         else:
@@ -1387,11 +1294,10 @@ class ISel:
         dst = Reg(self.define(op.result).r, bits)
         src = self.operand(a, bits, allow_imm=False)
         if self.bmi or op.attrs.get('zero_undef'):
-            self.emit('tzcnt', dst, src, acc='w r')      # rep bsf on hardware without BMI: the same for a nonzero input, and no false dependency
+            self.emit('tzcnt', dst, src, acc='w r')
         else:
             self.emit('bsf', dst, src, acc='w r')
             if not op.attrs.get('zero_undef'):
-                # bsf leaves the destination undefined for zero: the width then
                 t = self.new('gpr')
                 self.emit('mov', Reg(t, 32), Imm(bits, 32), acc='w r')
                 self.emit('cmov', dst, Reg(t, bits), cc='e', acc='rw r')
@@ -1399,13 +1305,11 @@ class ISel:
             self.clean32.add(dst.r)
 
     def sel_bsr(self, op):
-        """The index of the highest set bit of a nonzero value (for zero the machine leaves the destination as it
-        was: the source's contract is that it is not)."""
         a = op.args[0]
         bits = 64 if a.ty.bits == 64 else 32
         dst = Reg(self.define(op.result).r, bits)
         self.emit('bsr', dst, self.operand(a, bits, allow_imm=False), acc='w r')
-        self.clean32.add(dst.r)  # at most 63
+        self.clean32.add(dst.r)
 
     def sel_bzhi(self, op):
         a, n = op.args
@@ -1429,11 +1333,8 @@ class ISel:
                 gi += 1
         if gi > 6 or vi > 8:
             raise Unsupported('%s: too many arguments in a call' % self.fn.name)
-        # a parameter passed on in another register leaves its own before that one is written
-        # (so it can keep its register from the entry to here)
         ordered, waiting = [], list(moves)
         while waiting:
-            # a copy into a register some waiting copy still reads a parameter from waits
             step = [m for m in waiting if not any(self.param_reg.get(m2[1]) == m[0] and m2 is not m for m2 in waiting)] or waiting[:1]
             for m in step:
                 waiting.remove(m)
@@ -1447,8 +1348,6 @@ class ISel:
             else:
                 bits = 64 if a.ty.bits > 32 else 32
                 self.emit('mov', Reg(preg, bits), self.reg(a, bits), acc='w r', kind='copy')
-        # is this a tail call? the next op is the return of its result, or a return of nothing
-        # (a void function's last call: what the callee leaves in rax nobody reads)
         term = op.block.term
         body = op.block.ops
         tail = (body[-1] is op and term.kind == 'ret' and (not term.args or term.args[0] is op.result) and not self.stack_escapes)
@@ -1479,7 +1378,6 @@ class ISel:
         code = op.attrs['code']
         outputs, inputs = op.attrs['outputs'], op.attrs['inputs']
         if code == '':
-            # a barrier for the compiler: the outputs are the inputs
             n_inout = sum('+' in c for c in outputs)
             for r, (c, a) in zip(op.results, zip(outputs, op.args[:n_inout])):
                 self.vregs[r] = self.vreg(a)
@@ -1521,7 +1419,6 @@ class ISel:
             dst = Reg(self.define(r).r, bits)
             self.emit('mov', dst, Reg(preg, bits), acc='w r', kind='copy')
 
-    # ------------------------------------------------------------ vectors
 
     def vop_operand(self, v):
         if v.op.kind == 'const' and v.ty.is_vec:
@@ -1543,7 +1440,7 @@ class ISel:
             else:
                 if name in ('cmpeq_epi8', 'min_epu8', 'add_epi8', 'and', 'or', 'xor') and not (b.op in self.skip and b.op.kind == 'load') \
                         and b.const is None and self.dies_at(b, op) and not self.dies_at(a, op):
-                    a, b = b, a      # the operand that dies here is overwritten
+                    a, b = b, a
                 self.emit('movdqa', dst, self.reg(a), acc='w r', kind='copy')
                 self.emit(legacy, dst, self.vop_operand(b), acc='rw r')
             return
@@ -1573,7 +1470,7 @@ class ISel:
             return
         if name == 'masked_load':
             k, addr = args
-            mask = self.mask_reg(k)       # before the load: the kmov must precede it
+            mask = self.mask_reg(k)
             dst = self.define(op.result)
             self.emit('vmovdqu8', dst, self.mem_operand(addr, op.ty.size), acc='w r', mask=mask, zero=True)
             return
@@ -1585,7 +1482,6 @@ class ISel:
         if name == 'ternary32':
             a, b, c, imm = args
             imm = imm.const & 0xff
-            # the destination is overwritten: the operand that dies here, the truth table permuted to match
             if not self.dies_at(a, op):
                 if b.const is None and self.dies_at(b, op):
                     a, b, imm = b, a, permute_ternary(imm, (1, 0, 2))
@@ -1642,7 +1538,7 @@ class ISel:
         if name in ('cmpistri', 'cmpistra', 'cmpistrc', 'cmpistrz'):
             ins = self.pcmpistr(op, 'pcmpistri', args)
             if name == 'cmpistri':
-                self.cmp_ins[op] = self.block.ins[-1]      # its flags: CF when the index is below 16
+                self.cmp_ins[op] = self.block.ins[-1]
                 dst = Reg(self.define(op.result).r, 32)
                 self.emit('mov', dst, Reg('rcx', 32), acc='w r', kind='copy')
                 self.clean32.add(dst.r)
@@ -1693,7 +1589,6 @@ class ISel:
         raise Unsupported('%s: vector operation %s' % (self.fn.name, name))
 
     def adjacent_loads(self, lo, hi):
-        """lo and hi loaded from p and p + 8 with nothing written between: one 16-byte load."""
         a, b = lo.op, hi.op
         if a.kind != 'load' or b.kind != 'load' or a.block is not b.block or lo.ty.bits != 64:
             return None
@@ -1725,19 +1620,16 @@ class ISel:
             self.emit('vpbroadcastb', Reg(dst.r, bits), Reg(dst.r, 128), acc='w r')
             return
         if self.isa == 'sse42':
-            # SSSE3: shuffle the byte everywhere by an all-zero index
             zero = self.materialize(self.fn.const(op.ty, bytes(16)))
             self.emit('movd', Reg(dst.r, 128), self.reg(x, 32), acc='w r')
             self.emit('pshufb', Reg(dst.r, 128), Reg(zero, 128), acc='rw r')
             return
-        # SSE2: the byte in every lane by unpack and shuffles
         self.emit('movd', Reg(dst.r, 128), self.reg(x, 32), acc='w r')
         self.emit('punpcklbw', Reg(dst.r, 128), Reg(dst.r, 128), acc='rw r')
         self.emit('pshuflw', Reg(dst.r, 128), Reg(dst.r, 128), Imm(0, 8), acc='w r r')
         self.emit('pshufd', Reg(dst.r, 128), Reg(dst.r, 128), Imm(0, 8), acc='w r r')
 
     def mask_reg(self, v):
-        """v (an integer) in a mask register: the compare's own, or one moved in (once per block)."""
         k = self.kview.get(v)
         if k is not None:
             return k
@@ -1755,7 +1647,6 @@ class ISel:
         self.kview[op.result] = k
         zero = bytes(a.ty.size)
         if name in ('cmpeq_epi8_mask', 'cmpneq_epu8_mask') and (a.const == zero or b.const == zero):
-            # against zero: the test of the value with itself, no constant
             x = b if a.const == zero else a
             r = self.reg(x)
             self.emit('vptestnmb' if name == 'cmpeq_epi8_mask' else 'vptestmb', Reg(k, op.ty.bits), r, r, acc='w r r', mask=write_mask)
@@ -1766,7 +1657,6 @@ class ISel:
                 ops.append(Imm(pred, 8))
                 acc += ' r'
             self.emit(mnemonic, *ops, acc=acc, mask=write_mask)
-        # the integer view, for the uses that need it; dropped when none does
         gpr_uses = [u for u in op.result.uses if not (
             u.kind == 'icmp' and u.args[1].const == 0 and u.attrs['pred'] in ('eq', 'ne') and u in self.skip
             or u.kind == 'vop' and (u.attrs['name'].endswith('_masked') and u.args[0] is op.result

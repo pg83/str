@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Another revision of ours in the lab's binary, for an A/B of two revisions.
-
-    ix run lib/c bld/compiler -- python3 dev/lab/base.py REV [-j N]
-
-Two kbench binaries differ in the layout of everything, the stand's loop and
-glibc's functions included, and that alone moves a trace by 3-10% (Broadwell:
-glibc's mixed trace 13.2 ns in one build, 13.7 in the next; Skylake-SP: ours'
-memcmp and strcmp 10% apart with their code unchanged). So the baseline goes
-into the same binary: libstr.a built at REV in a worktree (.lab/base/<sha>),
-copied to .lab/base/libstr.a with the revision in .lab/base/rev, then
-./build lab_base: kbench with it beside this tree's (lab.py --base, its
-symbols prefixed base_) as .build/lab/kbench-base. Then
-
-    dev/lab/run.py --tag T --binary .build/lab/kbench-base -- --libs ...
-    dev/lab/libs.py 'T*'
-
-gives ours and base side by side (the kernels base/<config> in the matrix and
-the per-primitive traces). The revisions' struct str_table must agree (the
-link stops at a static assertion otherwise); a configuration of the base is
-read at the size it has there, its name, needs and table lying as ours.
-"""
 import argparse
 import subprocess
 from pathlib import Path

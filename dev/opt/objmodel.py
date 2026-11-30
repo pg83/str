@@ -1,5 +1,3 @@
-"""A relocatable object as the compiler builds it: sections with their bytes
-and relocations, symbols."""
 from dataclasses import dataclass, field
 
 
@@ -8,16 +6,16 @@ class Symbol:
     name: str
     value: int
     size: int
-    type: str       # STT_FUNC, STT_OBJECT, STT_SECTION, STT_NOTYPE, STT_FILE
-    bind: str       # STB_LOCAL, STB_GLOBAL
-    section: str    # a section's name, or 'UND' / 'ABS'
+    type: str
+    bind: str
+    section: str
 
 
 @dataclass
 class Reloc:
     offset: int
-    type: str       # R_X86_64_PLT32, R_X86_64_PC32, R_X86_64_64
-    symbol: str     # a symbol's name, or a section's when symbol_is_section
+    type: str
+    symbol: str
     addend: int
     symbol_is_section: bool = False
 
@@ -25,8 +23,8 @@ class Reloc:
 @dataclass
 class Section:
     name: str
-    type: str       # SHT_PROGBITS, SHT_NOBITS, SHT_INIT_ARRAY
-    flags: int      # SHF_WRITE 1, SHF_ALLOC 2, SHF_EXECINSTR 4, SHF_MERGE 0x10, SHF_STRINGS 0x20
+    type: str
+    flags: int
     align: int
     data: bytes = b''
     nobits_size: int = 0

@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""Hold the CPU clock at its base frequency for a measurement, and give it back.
-
-    freq.py fix --state FILE      save the current settings to FILE, then fix the clock
-                                  (FILE there already: an earlier run still holds it;
-                                  FILE is kept, it has the settings from before)
-    freq.py restore --state FILE  put back what FILE holds, remove FILE
-    freq.py show                  what the controls say now
-
-Root only. Turbo or boost off and the cores at their nominal frequency, by
-whatever the host has:
-  cpufreq in sysfs   cpufreq/boost = 0 (AMD) or intel_pstate/no_turbo = 1, every
-                     policy's governor = performance: with boost off its highest
-                     frequency is the nominal one;
-  HWP without cpufreq (IA32_PM_ENABLE set; Skylake-SP with no driver loaded)
-                     IA32_HWP_REQUEST of every core: minimum = maximum = desired
-                     = the guaranteed ratio of IA32_HWP_CAPABILITIES;
-  neither            IA32_MISC_ENABLE bit 38 (turbo off) on every core.
-AVX-512 frequency licenses still apply: a core running 512-bit code drops below
-the nominal clock on Intel; that is part of what the code costs.
-"""
 import argparse
 import json
 import os
@@ -75,7 +55,6 @@ def state():
 
 
 def state_like(saved):
-    """The current settings in the shape of a saved state, for fix() to act on."""
     now = state()
     return {'boost': now['boost'], 'no_turbo': now['no_turbo'], 'policies': now['policies'],
             'msr': {int(c): dict(m) for c, m in (saved['msr'] or now['msr']).items()}}
@@ -95,8 +74,8 @@ def fix(s):
         done.append('governor performance on %d cpus' % len(s['policies']))
     for c, m in s['msr'].items():
         if m['hwp']:
-            g = (msr_read(c, HWP_CAP) >> 8) & 0xff  # guaranteed performance
-            msr_write(c, HWP_REQUEST, g | g << 8 | g << 16)  # min, max, desired; EPP 0
+            g = (msr_read(c, HWP_CAP) >> 8) & 0xff
+            msr_write(c, HWP_REQUEST, g | g << 8 | g << 16)
         else:
             msr_write(c, MISC_ENABLE, m['value'] | 1 << 38)
     if s['msr']:
@@ -128,8 +107,6 @@ def main():
         sys.exit('--state FILE')
     if args.action == 'fix':
         if args.state.exists():
-            # a run that never gave the clock back: FILE holds the settings from
-            # before it, the current ones are held; keep FILE, hold again
             s = json.loads(args.state.read_text())
             print('held already (%s from an earlier run kept): ' % args.state + ', '.join(fix(state_like(s)) or ['nothing to fix']))
         else:

@@ -1,32 +1,13 @@
-"""Full unrolling of loops that run a constant number of times.
-
-A loop qualifies when a branch it takes on every iteration (its block
-dominates the latch) leaves on a comparison of an induction variable
-(a header phi from a constant start, stepped by a constant) with a constant:
-the iteration that leaves is found by running the comparison. The loop is
-then copied once per iteration, iteration i's latch jumping to iteration
-i + 1's header; the copies' comparisons fold to constants afterwards and the
-paths they rule out disappear. Data-dependent exits stay in each copy. Values
-the loop defines and code after it uses get the copy that reaches the use
-(ssaupdate.py).
-
-A small loop whose count is not known (a header test of an induction
-variable against a bound from outside, no other exit) is unrolled four
-times at run time: four copies in a row run while four more iterations fit,
-the loop itself takes the rest. A loop with a known count too large to copy
-out whole runs eight (or four) iterations per round when the count divides,
-the count test once per round, its other exits in every copy."""
 from .ir import Dominators, find_loops, I1
 from .simplify import compare
 from .ssaupdate import SSAUpdater
 
 MAX_COPIES = 16
 MAX_OPS = 600
-MAX_TRIP = 4096       # counts looked for (beyond MAX_COPIES: partial unrolling)
+MAX_TRIP = 4096
 
 
 def induction(phi, pre, latch):
-    """(start, step) of a header phi stepped by a constant, else None."""
     start = phi.incoming(pre).const
     nxt = phi.incoming(latch)
     if start is None or nxt.op.kind != 'add' or nxt.op.args[0] is not phi.result or nxt.op.args[1].const is None:
@@ -35,9 +16,6 @@ def induction(phi, pre, latch):
 
 
 def conditions(v, exit_when):
-    """The comparisons whose truth (exit_when) alone leaves the loop: v itself,
-    the conjuncts of an and the loop leaves on being false, the disjuncts of
-    an or it leaves on being true, through negations."""
     op = v.op
     if op.kind == 'icmp':
         return [(op, exit_when)]
@@ -49,7 +27,6 @@ def conditions(v, exit_when):
 
 
 def trip_count(fn, loop, preds, dom):
-    """(iteration that leaves, preheader, latch) or None."""
     header = loop.header
     if header.attrs.get('nounroll'):
         return None
@@ -95,8 +72,6 @@ def trip_count(fn, loop, preds, dom):
 
 
 def exit_weights(term, original, loop):
-    """A copied branch that leaves the loop one way: that way unlikely, as the
-    back edge made it while the loop was one (the layout keeps the copies in line)."""
     if term.kind == 'br' and 'weights' not in term.attrs and original.targets[0] is not original.targets[1]:
         outside = [x not in loop.blocks for x in original.targets]
         if outside.count(True) == 1:
@@ -155,7 +130,6 @@ def unroll_loop(fn, loop, exit_at, pre, latch):
             exit_weights(new, t, loop)
             bm[b].set_term(new)
     pre.term.targets = [copies[0][0][header] if x is header else x for x in pre.term.targets]
-    # the originals: no edges out, then the uses of their values after the loop repaired
     for b in order:
         for x in b.term.targets:
             if x not in loop.blocks:
@@ -190,9 +164,6 @@ RUNTIME_MAX_OPS = 16
 
 
 def runtime_candidate(fn, loop, preds):
-    """A small loop testing an induction variable against a bound known
-    outside it at its header, leaving nowhere else: (pre, latch, phi, step,
-    bound, body target) or None."""
     header = loop.header
     if header.attrs.get('nounroll') or header.attrs.get('unrolled'):
         return None
@@ -230,9 +201,6 @@ def runtime_candidate(fn, loop, preds):
 
 
 def unroll_runtime(fn, loop, pre, latch, phi, step, bound, body, count=RUNTIME_UNROLL):
-    """The loop copied count times in a row, entered while count more
-    iterations fit (i + step * (count - 1) < bound); the original loop takes
-    what is left. The copies' headers jump straight into their bodies."""
     header = loop.header
     order = [b for b in fn.rpo() if b in loop.blocks]
     main = fn.block(header.name + '.main')
@@ -302,9 +270,6 @@ PARTIAL_MAX_OPS = 120
 
 
 def unroll_partial(fn, loop, pre, latch, count):
-    """count copies of the loop in a row as the loop: the header's count test
-    stays in the first copy alone (the count is a multiple of count), the
-    data-dependent exits stay in every copy."""
     header = loop.header
     order = [b for b in fn.rpo() if b in loop.blocks]
     body = next(x for x in header.term.targets if x in loop.blocks)
@@ -372,7 +337,6 @@ def unroll_partial(fn, loop, pre, latch, count):
         np.add_incoming(last_bm[latch], last_vm.get(v, v))
     copies[0][0][header].attrs['nounroll'] = True
     pre.term.targets = [copies[0][0][header] if x is header else x for x in pre.term.targets]
-    # the originals: no edges out, then the uses of their values after the loop repaired
     for b in order:
         for x in b.term.targets:
             if x not in loop.blocks:
@@ -409,7 +373,7 @@ def unroll(fn):
         info = find_loops(fn, dom)
         preds = fn.preds()
         done = False
-        for loop in reversed(info.loops):      # innermost first
+        for loop in reversed(info.loops):
             if loop.children:
                 continue
             tc = trip_count(fn, loop, preds, dom)
@@ -424,7 +388,6 @@ def unroll(fn):
             exit_at, pre, latch = tc
             size = sum(len(b.ops) + 1 for b in loop.blocks)
             if exit_at + 1 > MAX_COPIES or size * (exit_at + 1) > MAX_OPS:
-                # too many iterations for copies of each: several per round when the count divides
                 header = loop.header
                 counted = header.term.kind == 'br' and sum(x in loop.blocks for x in header.term.targets) == 1
                 for count in (8, 4):

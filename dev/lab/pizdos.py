@@ -1,51 +1,4 @@
 #!/usr/bin/env python3
-"""Ours in real programs: pizdos's, run by its loader with our library. A
-measurement of its own, beside kbench's synthetic workload.
-
-    ix run lib/c bld/compiler bin/go/lang/25 bin/zstd -- python3 dev/lab/pizdos.py build NAME=SPEC ...
-    dev/lab/pizdos.py run --tag T [--hosts local,lab2,lab3] [--runs 5] [--only aot,magic,py]
-    dev/lab/pizdos.py report 'T*' [--base NAME] [--hosts ...]
-    ix run ... -- python3 dev/lab/pizdos.py trace [--only ...]      the programs' calls as kbench traces
-
-pizdos (github.com/pizd0s/kernel, pinned below) runs wasm modules that its
-loader wasm2o compiles to x86-64. A module's memory.copy and memory.fill and
-lib/c's string functions are calls of our library: libstr.o in the convention
-of the module's code (strcc.py --abi wasm2o), linked into the loader, the
-functions of the configuration str_choose picks for the host. The programs
-(README.md, "Real programs") are the compiler compiling itself, the decoders
-of pizdos's stand over its corpus and CPython on its benchmarks.
-
-build: pizdos unpacked into .lab/pizdos/src/ makes its inputs with its own
-./build. Then, per NAME=SPEC, our libstr.o and a wasm2o embedding it; SPEC is
-a revision or `work` (the working tree), optionally followed by
-:CONFIG.SLOT=FN,... (those slots of dispatch.c's configurations replaced
-first: an experiment needs no commit). The library is built by the SPEC's own
-strcc.py and checked by its tst/wasm2o.py, so only revisions from a1c43d5 on
-(--abi wasm2o) build. The programs are compiled once, by the first wasm2o:
-their code does not depend on the library, only their calls do. All of it
-goes into .lab/pizdos/bundle/ with count (count.c: the counters, opened as
-perf stat opens them; the lab hosts have no perf) and this script.
-
-run: the bundle shipped to each host once per content, the clock held as
-run.py holds it, on the host's one core as run.py runs (run.HOSTS: CPU 2). Each run
-calls every program with every wasm2o in turns, GOMAXPROCS=1 and GOGC=off,
-and records the whole process's cycles and instructions in user mode (the
-startup too, the same for every wasm2o), its times and the digest of its
-output, which must not depend on the wasm2o: .lab/T/<host>/pizdos.jsonl.
-
-trace: the programs' calls of memcpy, memmove and memset, recorded by a
-wasm2o whose GOT entries are wrappers (wasm2o/trace.go), as a kbench workload,
-.lab/pizdos/traces.bin: a trace pz/NAME per program, WINDOWS runs of WINDOW
-consecutive calls spread over it, the addresses compacted by pages (order,
-identity and alignment kept), the pools zeros and not stored (version 2).
-run.py --trace .lab/pizdos/traces.bin -- --prims none --no-matrix --libs
-replays them with every library; libs.py lists them after the workload's.
-
-report: per host and program the base's median cycles (--metric: or
-instructions, the times) and every other wasm2o's ratio to it, the median and
-the range of the ratios run by run (the calls of one run follow each other);
-the geometric mean over the programs, CPython's benchmarks as one program.
-"""
 import argparse
 import collections
 import datetime
@@ -74,9 +27,7 @@ PIZDOS = 'bfc5e0a173d06dbd7342dd8574b17c92317b3e98'
 PIZDOS_SHA256 = '9fbe803c82dbab07248174a8da773098af1bcfa5ff88b2e97acdacc907cd15b3'
 PIZDOS_URLS = ['https://github.com/pizd0s/kernel/archive/%s.tar.gz' % PIZDOS, 'https://codeload.github.com/pizd0s/kernel/tar.gz/%s' % PIZDOS]
 DECODERS = ('im', 'pdf', 'djvu', 'svg', 'magic')
-# a decoder's passes over its files in one process: long enough to time
 REPEAT = {'im': 1, 'pdf': 1, 'djvu': 1, 'svg': 1, 'magic': 200}
-# CPython's benchmarks (pizdos's dev/stand/pybench.py) and their repeats
 PY = {'richards': 5, 'deltablue': 13, 'nbody': 5, 'spectral_norm': 9, 'fannkuch': 5, 'nqueens': 48, 'raytrace': 16, 'float': 11,
       'unpack_sequence': 34, 'generators': 12, 'coroutines': 60, 'calls': 40, 'dicts': 10, 'exceptions': 13}
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'GOMAXPROCS': '1', 'GOGC': 'off', 'MAGICK_THREAD_LIMIT': '1', 'OMP_NUM_THREADS': '1',
@@ -92,12 +43,7 @@ def digest(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-# ---------------------------------------------------------------- build
-
 def pizdos_tree():
-    """pizdos at PIZDOS and the inputs its ./build makes: the compiler's
-    reactor (aot.aot, embedded in every wasm2o), the compiler as a command
-    and its input, the decoders, CPython and the corpus."""
     sys.path.insert(0, str(HERE))
     from deps import download
 
@@ -117,7 +63,6 @@ def pizdos_tree():
 
 
 def str_tree(name, spec):
-    """Our tree of SPEC in .lab/pizdos/str/NAME, its slots replaced: the revision and the replacements."""
     rev, _, slots = spec.partition(':')
     tree = LAB / 'str' / name
     shutil.rmtree(tree, ignore_errors=True)
@@ -158,7 +103,6 @@ def str_tree(name, spec):
 
 
 def wasm2o_of(tree, out, pizdos):
-    """libstr.o of our tree in wasm2o's convention, checked, and a wasm2o embedding it."""
     out.mkdir(parents=True, exist_ok=True)
     with open(out / 'strcc.log', 'w') as log:
         sh([sys.executable, str(tree / 'dev/strcc.py'), str(tree), '--abi', 'wasm2o', '-o', str(out / 'libstr.a'), '--out', str(out)], stdout=log, stderr=subprocess.STDOUT)
@@ -167,7 +111,6 @@ def wasm2o_of(tree, out, pizdos):
 
 
 def go_build(pizdos, src, libstr, out):
-    """wasm2o from its sources in src, with pizdos's runtime, compiler and libstr embedded."""
     go = shutil.which('go')
     if not go:
         raise SystemExit('no go on PATH (ix run ... bin/go/lang/25)')
@@ -205,7 +148,6 @@ def build(args):
     for v in variants:
         (BUNDLE / 'variants' / v['name']).mkdir()
         shutil.copy2(LAB / 'var' / v['name'] / 'wasm2o', BUNDLE / 'variants' / v['name'] / 'wasm2o')
-    # the programs, compiled once per pizdos (by the first wasm2o)
     objs = LAB / 'objs' / PIZDOS
     sources = {'aotcmd': b / 'bin/aot/aot-command.wasm', 'python': b / 'bin/python/python.wasm', **{k: b / 'stand/decode' / k / 'input.wasm' for k in DECODERS}}
     for name, wasm in sources.items():
@@ -246,16 +188,13 @@ def bundle_id():
     return h.hexdigest()[:16]
 
 
-# ----------------------------------------------------------------- trace
-
-RAW = struct.Struct('<IIqqQ')   # wasm2o/trace.go's record: function, length, destination, source or byte, return address
+RAW = struct.Struct('<IIqqQ')
 WINDOWS, WINDOW = 4, 1 << 15
 PAGE = 4096
-W_MEMMOVE_OVL, W_MEMSET, W_MEMCPY_DST = 2, 3, 12   # workload.py's OPS: both objects in the destination pool
+W_MEMMOVE_OVL, W_MEMSET, W_MEMCPY_DST = 2, 3, 12
 
 
 def tracer(pizdos, libstr, out):
-    """A wasm2o whose str.memcpy, str.memmove and str.memset record every call (wasm2o/trace.go)."""
     src = out / 'src'
     shutil.rmtree(src, ignore_errors=True)
     shutil.copytree(pizdos / 'bin/wasm2o', src)
@@ -273,7 +212,6 @@ def tracer(pizdos, libstr, out):
 
 
 def windows(raw):
-    """WINDOWS runs of WINDOW calls, spread over the trace (all of it if shorter)."""
     n = len(raw) // RAW.size
     if n <= WINDOWS * WINDOW:
         return [raw]
@@ -281,7 +219,6 @@ def windows(raw):
 
 
 def compact(ranges):
-    """The pages the ranges touch, packed in order: an address's offset in the pool."""
     pages = set()
     for off, n in ranges:
         pages.update(range(off // PAGE, (off + max(n, 1) - 1) // PAGE + 1))
@@ -290,10 +227,6 @@ def compact(ranges):
 
 
 def workload(raws):
-    """The programs' calls as kbench traces (workload.py's format, version 2: the
-    pools are zeros, not stored), all in the destination pool, as all were in
-    the program's memory, its pages compacted per program; the call site's
-    index in the record's three spare bytes."""
     traces, dsz = [], PAGE
     for name, raw in raws:
         recs = [r for w in windows(raw) for r in RAW.iter_unpack(w)]
@@ -309,7 +242,7 @@ def workload(raws):
         traces.append(('pz/' + name, out))
         print('pz/%s: %d calls of %d, %d sites, %.1f MiB of memory' % (name, len(out), len(raw) // RAW.size, len(sites), dn / 2**20), flush=True)
     blob = io.BytesIO()
-    blob.write(b'STRW' + struct.pack('<IQQI', 2, PAGE, dsz, len(traces)))   # version 2: zero pools, not stored
+    blob.write(b'STRW' + struct.pack('<IQQI', 2, PAGE, dsz, len(traces)))
     rec = struct.Struct('<B3sIQQ')
     for name, out in traces:
         blob.write(struct.pack('<I', len(name)) + name.encode() + struct.pack('<Q', len(out)))
@@ -330,7 +263,7 @@ def trace(args):
             continue
         argv = [a.replace('{wasm2o}', str(wasm2o)) for a in w['argv']]
         if '--repeat' in argv:
-            argv[argv.index('--repeat') + 1] = '1'   # one pass over the files
+            argv[argv.index('--repeat') + 1] = '1'
         out = work / (w['name'].replace('/', '_') + '.bin')
         out.unlink(missing_ok=True)
         with open(BUNDLE / w['stdin'] if w['stdin'] else os.devnull, 'rb') as i:
@@ -341,14 +274,11 @@ def trace(args):
     print('%s: %d traces, %.1f MB' % (args.out, len(raws), args.out.stat().st_size / 1e6))
 
 
-# ------------------------------------------------------------- on a host
-
 def selected(work, only):
     return not only or any(work == o or work.startswith(o + '/') for o in only.split(','))
 
 
 def remote(args):
-    """In the bundle: every program with every wasm2o in turns, run after run, a line of JSON per call."""
     manifest = json.loads(Path('manifest.json').read_text())
     os.sched_setaffinity(0, {args.cpu})
     if os.geteuid() == 0:
@@ -359,7 +289,6 @@ def remote(args):
     tmp.mkdir(parents=True, exist_ok=True)
     for run in range(args.runs):
         for work in works:
-            # the first wasm2o of a run's turn moves on by one each run
             order = names[run % len(names):] + names[:run % len(names)]
             for name in order:
                 argv = [a.replace('{wasm2o}', 'variants/%s/wasm2o' % name) for a in work['argv']]
@@ -377,10 +306,8 @@ def remote(args):
                 print(json.dumps(row), flush=True)
 
 
-# ------------------------------------------------------------------- run
-
 def run_host(name, tag, args, info, failed):
-    from run import HOSTS, STATE, ssh  # the lab's hosts as run.py has them
+    from run import HOSTS, STATE, ssh
 
     h = HOSTS[name]
     out = ROOT / '.lab' / tag / name
@@ -411,7 +338,6 @@ def run_host(name, tag, args, info, failed):
                     (bundle,) * 7)], stdin=tar.stdout)
                 if tar.wait():
                     raise RuntimeError('tar of the bundle failed')
-                # the three latest bundles stay: 135 MB each
                 sh(ssh(host) + ['cd /root/lab/pizdos && ls -t | tail -n +4 | xargs -r rm -rf'])
             sh(ssh(host) + ['mkdir -p %s && rm -f %s/pizdos.jsonl' % (rdir, rdir)])
             with open(HERE / 'freq.py', 'rb') as f:
@@ -425,7 +351,6 @@ def run_host(name, tag, args, info, failed):
                      '%s; exit $rc' % (back if hold else 'true'))
             print('%s: running on cpu %s' % (name, cpu), flush=True)
             try:
-                # the session stays open for the run: the lab hosts end a session's processes with it
                 rc = subprocess.run(ssh(host) + ['sh -c %s' % shlex.quote(inner)]).returncode
             finally:
                 if hold:
@@ -438,7 +363,7 @@ def run_host(name, tag, args, info, failed):
         (out / 'run.json').write_text(json.dumps(dict(info, host=name, note=h['note'], cpu=cpu, started=started,
                                                       ended=datetime.datetime.now(datetime.timezone.utc).isoformat()), indent=2) + '\n')
         print('%s: done -> %s' % (name, out), flush=True)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         failed[name] = repr(e)
         print('%s: FAILED %r' % (name, e), flush=True)
 
@@ -461,15 +386,13 @@ def run(args):
     sys.exit(1 if failed else 0)
 
 
-# ---------------------------------------------------------------- report
-
 def geomean(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs))
 
 
 def report(args):
     for host in args.hosts.split(','):
-        calls = collections.defaultdict(dict)  # (tag, run, work) -> variant -> row
+        calls = collections.defaultdict(dict)
         meta = None
         for d in sorted(glob.glob(str(ROOT / '.lab' / args.pattern / host))):
             p = Path(d)

@@ -1,16 +1,4 @@
 #!/usr/bin/env python3
-"""A workload split by size: which sizes a trace's time comes from.
-
-    dev/lab/split.py IN OUT [--traces memset,memcpy] [--edges 0,16,32,64,128,256,512,1024,2048,4096] [--by-op]
-
-Reads a workload (workload.py's format), writes one with the same pools and,
-per trace named (fnmatch patterns: 'pz/*'), one trace per size bucket of its
-records (lo < n <= hi; the first bucket from 0 inclusive) named TRACE/lo-hi,
-or with --by-op per function and bucket, TRACE/FUNCTION/lo-hi (a program's
-trace calls several: pizdos.py trace). kbench runs a trace NAME/... for
-NAME's primitive, and every trace in --libs: per bucket, the kernels' or the
-libraries' ns per call on those calls alone, in the order the trace has them.
-"""
 import argparse
 import fnmatch
 import struct
@@ -18,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workload import OPS  # noqa: E402
+from workload import OPS
 
 REC = struct.Struct('<B3xIQQ')
 
@@ -30,10 +18,10 @@ def read(path):
     assert version in (1, 2, 3)
     o = 4 + struct.calcsize('<IQQI')
     zeros = b''
-    if version == 3:   # each pool's continuation in zeros, not stored
+    if version == 3:
         zeros = b[o:o + 16]
         o += 16
-    pools = zeros + b[o:o + ssz + dsz] if version != 2 else b''   # version 2: zeros, not stored
+    pools = zeros + b[o:o + ssz + dsz] if version != 2 else b''
     o += len(pools) - len(zeros)
     traces = []
     for _ in range(nt):

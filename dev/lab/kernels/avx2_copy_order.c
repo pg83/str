@@ -1,17 +1,3 @@
-/*
- * memcpy of 129..256 bytes on Broadwell: eight 32-byte loads, then eight
- * stores, as glibc does, and 1.25x glibc's time on the workload trace's
- * calls of those sizes (the destination lines in L3, the stores queued for
- * them). The order of the stores:
- *   asc    the head's four up from 0, the tail's four up from n - 128 (ours)
- *   desc   the head's four up, the tail's four down from n - 32 (glibc)
- *   alt    head and tail by turns, from the outside in
- * Up to 128 bytes and beyond 256 all of them are ours.
- * Result (Broadwell, the memcpy trace's calls of 129..256 bytes, the clock
- * held, two runs, 2026-11-04): desc 28.6 ns a call, glibc 28.7, asc 35.6,
- * alt 41.2; the same loads and stores, 3.65 of them split across lines in
- * each. Ours took desc for 65..256.
- */
 #include <immintrin.h>
 #include <stdint.h>
 

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""The prover's machine against the hardware: random inputs run natively
-(the oracle, ./build proof) and through machine.py with everything
-concrete, the results and the memory after compared. What the proofs
-rest on besides the specs is the instruction semantics; this checks them
-on the paths the inputs take.
-
-    python3 dev/proof/replay.py --func evex512.strlen_evex512 --spec strlen --n 2000
-"""
 import argparse
 import random
 import subprocess
@@ -17,15 +9,14 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
-import smt as S  # noqa: E402
-from smt import const  # noqa: E402
-import machine as X  # noqa: E402
+import smt as S
+from smt import const
+import machine as X
 
 PAGES = 2 * 4096
 
 
 def offset(rng, room=0):
-    """An offset in the two pages: near a page end or start often, anywhere else."""
     k = rng.random()
     if k < 0.4:
         return max(0, min(PAGES - 1 - room, 4096 - rng.randrange(1, 130)))
@@ -82,9 +73,6 @@ def gen_memcpy(rng):
 
 
 def gen_span(rng):
-    """strspn/strcspn: a set of 0..48 bytes (more often short), the text
-    mostly of the set's bytes with others among them, either near a page's
-    end."""
     buf = bytearray(rng.randrange(0, 256) for _ in range(PAGES))
     m = rng.choice([rng.randrange(0, 4), rng.randrange(0, 17), rng.randrange(0, 33), rng.randrange(0, 49)])
     alphabet = rng.sample(range(1, 256), m) if m else []

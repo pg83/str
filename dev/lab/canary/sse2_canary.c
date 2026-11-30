@@ -1,4 +1,3 @@
-/* broken on purpose: each must fail validation */
 #include <stddef.h>
 #include <stdint.h>
 void *kl_memcpy_sse2_c1(void *d, const void *s, size_t n) {
@@ -75,7 +74,7 @@ char *kl_strcpy_sse2_c1(char *d, const char *s) {
     }
 
     d[i] = 0;
-    d[i + 1] = 1; /* one byte past the NUL */
+    d[i + 1] = 1;
     return d;
 }
 

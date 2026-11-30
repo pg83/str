@@ -1,4 +1,3 @@
-"""Parse and type-check the string library's C source into a typed AST."""
 from dataclasses import dataclass, field, replace
 
 from . import ctype as T
@@ -44,7 +43,7 @@ class Stmt:
 class Init:
     token: Token
     expr: Expr | None = None
-    entries: list | None = None  # [(designators: tuple of field names / array indexes, Init)]
+    entries: list | None = None
     type: T.Type | None = None
 
 
@@ -62,7 +61,6 @@ class Unit:
 
 
 def const(expr):
-    """A scalar integer constant expression, or None for a runtime value."""
     if expr.kind == 'int':
         return expr.value
     if expr.kind == 'cast':

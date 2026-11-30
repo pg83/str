@@ -1,11 +1,3 @@
-"""Machine code before registers are assigned: x86 instructions on virtual
-registers (VReg) or physical ones (names: rax..r15, v0..v31, k0..k7), in
-basic blocks that keep the IR's control flow.
-
-An instruction's operands are in Intel order (destination first), each
-with its access ('r', 'w', 'rw'); implicit registers, the flags among them,
-are listed apart. Branch targets are blocks; calls name symbols."""
-
 GPR = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'] + ['r%d' % n for n in range(8, 16)]
 GPR8 = ['al', 'cl', 'dl', 'bl', 'spl', 'bpl', 'sil', 'dil'] + ['r%db' % n for n in range(8, 16)]
 GPR16 = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'] + ['r%dw' % n for n in range(8, 16)]
@@ -16,36 +8,24 @@ CALLER_SAVED = ['rax', 'rcx', 'rdx', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11']
 CALLEE_SAVED = ['rbx', 'rbp', 'r12', 'r13', 'r14', 'r15']
 ARG_GPR = ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9']
 FLAGS = 'flags'
-# instructions that write the flags (besides those listing FLAGS as an implicit definition)
 FLAG_WRITERS = {'add', 'sub', 'and', 'or', 'xor', 'neg', 'inc', 'dec', 'cmp', 'test', 'shl', 'shr', 'sar', 'bsf', 'bsr', 'tzcnt',
                 'popcnt', 'imul', 'bt', 'bts', 'btr', 'btc', 'ptest', 'vptest', 'kortestb', 'kortestw', 'kortestd', 'kortestq',
                 'pcmpistri', 'vpcmpistri', 'pcmpistrm', 'vpcmpistrm', 'bzhi', 'cpuid', 'xgetbv'}
-# those whose zero flag tells whether their result is zero
 ZERO_FLAG = {'add', 'sub', 'and', 'or', 'xor', 'neg', 'inc', 'dec'}
 CLOBBERED_BY_CALL = frozenset(CALLER_SAVED + VEC + MASK + [FLAGS])
 
 
 class Abi:
-    """A calling convention: the registers of the general arguments in order (the result in
-    rax), those a call may change (with every vector and mask register and the flags), those a
-    function saves when it writes them, those it never touches (allocation leaves them out),
-    and the alignment of rsp at a call."""
 
     def __init__(self, name, args, caller_saved, callee_saved, reserved, stack_align):
         self.name, self.args, self.caller_saved, self.callee_saved = name, args, caller_saved, callee_saved
         self.reserved, self.stack_align = frozenset(reserved), stack_align
 
 
-# A C library's: System V.
 SYSV = Abi('sysv', ARG_GPR, CALLER_SAVED, CALLEE_SAVED, (), 16)
-# wasm2o's (pizdos, bin/wasm2o): the code it compiles calls with the arguments in rax, rcx, rdx,
-# rsi, rdi and r8 and keeps rbx and r9-r12 across a call; rbp is the frame pointer, r13 the
-# instance, r14 Go's g, r15 the memory base and xmm15 Go's zero, and a goroutine's stack is
-# aligned to 8 bytes.
 WASM2O = Abi('wasm2o', ['rax', 'rcx', 'rdx', 'rsi', 'rdi', 'r8'], ['rax', 'rcx', 'rdx', 'rsi', 'rdi', 'r8'],
              ['rbx', 'r9', 'r10', 'r11', 'r12'], ['rbp', 'r13', 'r14', 'r15', 'v15'], 8)
 ABIS = {a.name: a for a in (SYSV, WASM2O)}
-# the convention of what is being compiled: compile_library sets it for a whole library
 abi = SYSV
 
 
@@ -123,7 +103,6 @@ class Label:
 
 
 class Sym:
-    """A call or jump target: a function by name; slot names the table slot of a str_* entry."""
     __slots__ = ('name', 'slot')
 
     def __init__(self, name, slot=None):
@@ -134,7 +113,6 @@ class Sym:
 
 
 class Slot:
-    """A stack object: a local of the IR (alloca) or a spill."""
     __slots__ = ('id', 'size', 'align', 'offset')
 
     def __init__(self, id_, size, align):
@@ -169,7 +147,6 @@ class Ins:
         return out
 
     def regs(self):
-        """Every register operand (explicit, memory and mask), for renaming."""
         out = []
         for o in self.ops:
             if isinstance(o, Reg):
@@ -181,10 +158,6 @@ class Ins:
         return out
 
     def map(self, f):
-        """The registers renamed by f in operands of this instruction's own: an
-        operand may be one object with another instruction's (the copy and the
-        two-address operation made of one IR value), which keeps its registers
-        (a spill renames the copy's destination, the operation's reads it back)."""
         ops = []
         for o in self.ops:
             if isinstance(o, Reg):
@@ -229,7 +202,7 @@ class MBlock:
         self.name, self.source = name, source
         self.ins, self.succs = [], []
         self.freq, self.loop_depth, self.loop_header, self.align = 1.0, 0, False, 0
-        self.loops = frozenset()      # the headers of the loops the block is in
+        self.loops = frozenset()
 
     def __repr__(self):
         return self.name
@@ -266,7 +239,6 @@ class MFunction:
 
 
 def name(preg, bits):
-    """The assembler's name of a physical register at a width."""
     if preg in GPR:
         n = GPR.index(preg)
         return {8: GPR8, 16: GPR16, 32: GPR32, 64: GPR}[bits][n]

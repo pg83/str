@@ -1,10 +1,3 @@
-"""Machine code: the blocks in an order that makes the likely paths fall
-through, every instruction encoded (dev/encode.py), branches relaxed to
-their short forms, the function's entry on its 64-byte line (at the measured
-phase, dev/phases.json), loop headers on 16-byte boundaries, and, for the
-code of the Skylake-SP configuration, no branch crossing or ending on a
-32-byte boundary (the JCC erratum). Relocations against other functions, the
-data and the constant pool are collected for the object."""
 import encode
 
 from .mir import Reg, Imm, Mem, Label, Sym, FLAGS, name as reg_name
@@ -16,7 +9,6 @@ NOPS = {1: '90', 2: '6690', 3: '0f1f00', 4: '0f1f4000', 5: '0f1f440000', 6: '660
 FUSIBLE = {'cmp', 'test', 'add', 'sub', 'and', 'inc', 'dec'}
 INVERT = {'e': 'ne', 'ne': 'e', 'b': 'ae', 'ae': 'b', 'a': 'be', 'be': 'a', 'l': 'ge', 'ge': 'l', 'g': 'le', 'le': 'g',
           's': 'ns', 'ns': 's', 'o': 'no', 'no': 'o', 'p': 'np', 'np': 'p'}
-# the EVEX names of VEX instructions when a register above 15 or a 512-bit one is in play
 EVEX_NAMES = {'vpxor': 'vpxord', 'vpand': 'vpandd', 'vpor': 'vpord', 'vpandn': 'vpandnd', 'vmovdqa': 'vmovdqa64', 'vmovdqu': 'vmovdqu64',
               'vinserti128': 'vinserti32x4', 'vextracti128': 'vextracti32x4'}
 
@@ -29,11 +21,7 @@ def nops(n):
     return out + (bytes.fromhex(NOPS[n]) if n else b'')
 
 
-# ---------------------------------------------------------------- order
-
 def order_blocks(mf):
-    """Chains of likely successors; cold blocks (those ending in a trap, or
-    reached only through unlikely branches) last."""
     preds = {b: [] for b in mf.blocks}
     for b in mf.blocks:
         for s in b.succs:
@@ -41,18 +29,15 @@ def order_blocks(mf):
     index = {b: n for n, b in enumerate(mf.blocks)}
 
     def likely(b):
-        """b's successors, the likelier first."""
         succs = b.succs
         if len(succs) < 2:
             return list(succs)
         w = getattr(b, 'weights', None)
         if w and w[0] != w[1]:
             return [succs[0], succs[1]] if w[0] > w[1] else [succs[1], succs[0]]
-        # a back edge is taken, an exit is not: stay in the loop
         for s in succs:
             if index[s] <= index[b] or b.loops and b.loops <= s.loops and not all(b.loops <= x.loops for x in succs):
                 return [s] + [x for x in succs if x is not s]
-        # a value tested against zero is likelier not to be zero
         if len(b.ins) >= 2 and b.ins[-1].kind == 'jcc' and b.ins[-1].cc in ('e', 'ne') and b.ins[-2].op == 'test' \
                 and len(b.ins[-2].ops) == 2 and all(isinstance(o, Reg) for o in b.ins[-2].ops) and b.ins[-2].ops[0].r == b.ins[-2].ops[1].r:
             return [succs[1], succs[0]] if b.ins[-1].cc == 'e' else list(succs)
@@ -73,9 +58,6 @@ def order_blocks(mf):
                                         and p.weights[p.succs.index(b)] * 10 < p.weights[1 - p.succs.index(b)]) for p in ps):
                 cold.add(b)
                 changed = True
-    # a loop whose header tests the exit and whose latches only jump back:
-    # the header goes after the body (the back edge its own branch, the exit
-    # the fall-through), the entry jumping over the body to it
     rotate = set()
     for h in mf.blocks:
         if not h.loop_header or len(h.succs) != 2 or h is mf.entry:
@@ -119,10 +101,7 @@ def order_blocks(mf):
     mf.blocks = out
 
 
-# -------------------------------------------------------------- encoding
-
 class Item:
-    """One instruction to encode: its structured form, its branch target block, its relocation."""
     __slots__ = ('j', 'target', 'reloc', 'size', 'offset', 'fields', 'kind', 'fused', 'ins')
 
     def __init__(self, j, target=None, reloc=None, kind=None, ins=None):
@@ -131,7 +110,6 @@ class Item:
 
 
 def structured(ins, isa):
-    """The encoder's instruction from a MIR instruction; (j, target block, relocation request)."""
     ops, target, reloc = [], None, None
     evex_regs = any(isinstance(o, Reg) and isinstance(o.r, str) and o.r[0] == 'v' and (int(o.r[1:]) >= 16 or o.bits == 512) for o in ins.ops)
     mnemonic = ins.op
@@ -169,14 +147,8 @@ def structured(ins, isa):
 
 
 def assemble(mf, phase=0, jcc_align=False, loop_align=16):
-    """mf's blocks (already ordered) to bytes; returns (code, relocs, labels) with
-    relocs [(offset, type, symbol, addend)] and labels {block: offset}. mf.ends lists
-    every instruction with the offset where it ends, in the order of the code."""
     order = mf.blocks
     position = {b: n for n, b in enumerate(order)}
-    # aligned: the block a loop's backward branch lands on (the header, or the
-    # body when the header was laid out after it: padding before a header at
-    # the bottom would run on every iteration)
     headers = set()
     for b in order:
         for s in b.succs:
@@ -210,7 +182,6 @@ def assemble(mf, phase=0, jcc_align=False, loop_align=16):
                     w = getattr(b, 'weights', None)
                     stays = lambda s: bool(b.loops) and b.loops <= s.loops
                     if (w and w[1] > w[0]) or (not w and (stays(no) and not stays(yes) or not stays(yes) and position[no] <= n < position[yes])):
-                        # the likelier way (a back edge, say) takes the one jump
                         yes, no = no, yes
                         j['cc'] = INVERT[i.cc]
                         j['mnemonic'] = 'j' + j['cc']
@@ -221,7 +192,6 @@ def assemble(mf, phase=0, jcc_align=False, loop_align=16):
             else:
                 j, target, reloc = structured(i, mf.isa)
                 items.append(('ins', Item(j, target, reloc, i.kind, i)))
-    # sizes: short branches first, grown where the distance needs rel32
     short = {id(it): True for kind, it in items if kind == 'ins' and it.target is not None}
     for kind, it in items:
         if kind == 'ins' and it.target is None:

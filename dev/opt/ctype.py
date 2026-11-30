@@ -1,4 +1,3 @@
-"""The library's LP64 types, layout and integer conversions."""
 from dataclasses import dataclass, replace
 
 

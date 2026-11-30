@@ -1,60 +1,4 @@
 #!/usr/bin/env python3
-"""A workload for the string functions: a long trace of calls with sizes,
-alignments and contents drawn from measured distributions, run as a whole and
-timed as a whole. One number per library, plus the same trace split per
-function.
-
-Sizes are log-normal, three numbers per class: median, sigma of ln n and the
-share of zero sizes. Strings: median 8, sigma 1.2 (half of the strings are
-under 8 bytes, 10% over 32, 1% over 128), fitted to identifiers, string
-literals and lines of 46 686 source files of a monorepo; memory
-blocks: memcpy 16/1.8, memmove 14/1.3, memcmp 14/0.95, memset 29/1.6, from
-the automemcpy paper's published histograms, which a log-normal matches within
-5-10% per size bucket. Other parameters:
-  alignment - strings at any offset; memory blocks 8-aligned half the time.
-  contents - strcmp: 30% equal, else a common prefix of geometric length
-    (mean 1) and a difference; memcmp: 50% equal, else one different byte at
-    a uniform position; memset: 80% zero; memmove: 50% overlapping.
-  strspn skips leading whitespace (" \t", 0-3 bytes, geometric); strcspn
-    scans a token for one of 1-3 delimiters.
-  call mix: each call's function drawn by the weights MIX (memcpy 25, strlen
-    20, strcmp 12, memset and memcmp 10, strcpy 8, strcspn, memmove and
-    memchr 5, strspn 3, strcat 2, and derived.c's functions that allocate
-    nothing a small flow, 6 together: common sense, stated here so it can be
-    argued with; a weight is a float, change it), so that every function's
-    branches see the others' in the history, as in a program. The stand's own
-    dispatch mispredicts then: noop, the library of empty functions, measures
-    it and libs.py subtracts it.
-  the derived functions' arguments: strnlen's limit under the length half
-    the time; strlcpy, strncat and strlcat truncating 3 times in 10; strpbrk
-    on strcspn's strings; strstr and memmem in a haystack of 8 + 3 string
-    lengths for a needle of 1-8 bytes present half the time; strsep, strtok
-    and strtok_r on a token, a comma, 0-7 bytes (strtok: 0-2 commas first),
-    in the destination pool, the comma they overwrite put back by the stand.
-  per-function traces: drawn on their own, not cut out of the mix, and long
-    (PER_FUNCTION calls, a quarter of it for the derived functions): a pass
-    of a short trace replays it many times, and the branch predictor learns
-    the replayed sequence (a trace of 5 000 strcat calls: glibc's size
-    branches at 0.05 mispredictions a call).
-  working set - 2 MiB of sources and 2 MiB of destinations, L2-sized.
-  the tail - above 4 KiB a program's copies and fills fall off as a power,
-    not as a log-normal (whose 0.1% of them past 4 KiB this capped at 4 KiB
-    until 2026-11-11, so that copy_huge and fill_huge were never weighed): of
-    pizdos's 20 programs (pizdos.py trace) 2.0% of the memcpy and memmove
-    calls and 2.8% of the memset calls are longer than 4 KiB (the median
-    program's 0.3%, its decoders' up to 19%), P(N > n) ~ n^-1 beyond, and
-    the longest are the decoders' canvases of 15 MB. So 1% of those calls
-    get a size of 4 KiB * 1/u, u uniform, up to 8 MiB,
-    drawn with an RNG of their own (the rest of the trace is as it was), at
-    random places in regions of BIG bytes past each pool.
-
-File format (little-endian): 'STRW' u32 version u64 src_size u64 dst_size
-u32 ntraces, version 3: u64 src_zeros u64 dst_zeros, the two pool images
-(each pool src_size + src_zeros bytes, those zeros not stored), then per
-trace u32 namelen name u64 count and count records of {u8 op, u8[3] zero,
-u32 n, u64 a, u64 b}. Version 2 (pizdos.py trace): no images at all, the
-pools zeros.
-"""
 import math
 import random
 import struct
@@ -65,29 +9,25 @@ HERE = Path(__file__).resolve().parent
 OPS = ['memcpy', 'memmove', 'memmove_overlap', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'memcpy_dst',
        'bcmp', 'bcopy', 'bzero', 'mempcpy', 'strnlen', 'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep', 'strtok', 'strtok_r', 'memmem', 'strstr']
 PRIMITIVES = ['memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strnlen']
-# the weights of the mix, a float each
 MIX = {'memcpy': 25.0, 'strlen': 20.0, 'strcmp': 12.0, 'memset': 10.0, 'memcmp': 10.0, 'strcpy': 8.0, 'strcspn': 5.0, 'memmove': 5.0, 'memchr': 5.0,
        'strspn': 3.0, 'strcat': 2.0,
        'strnlen': 1.0, 'strstr': 1.0, 'memmem': 0.5, 'strpbrk': 0.5, 'strlcpy': 0.5, 'mempcpy': 0.5, 'strlcat': 0.3, 'strncat': 0.3, 'strsep': 0.3,
        'strtok': 0.3, 'strtok_r': 0.3, 'bcmp': 0.3, 'bzero': 0.3, 'bcopy': 0.2}
-SRC_SIZE = 8 << 20   # the first WORK_SET bytes are the working set of the mix (L2-sized); the long-string traces live beyond
+SRC_SIZE = 8 << 20
 WORK_SET = 2 << 20
 DST_SIZE = 2 << 20
 RECORDS = 1 << 18
 PER_FUNCTION = 1 << 17
 
 
-# median, sigma of ln n, share of zero-length calls: the log-normal fits of the measured data
 LOGNORMAL = {'string': (8, 1.2, 0.04), 'memcpy': (16, 1.8, 0.025), 'memmove': (14, 1.3, 0.01), 'memcmp': (14, 0.95, 0.001), 'memset': (29, 1.6, 0.007)}
-# the share of calls past 4 KiB, their P(N > n) = (n / 4 KiB)^-TAIL_POWER, the longest
 TAIL = {'memcpy': 0.01, 'memmove': 0.01, 'memset': 0.01}
 TAIL_POWER = 1.0
 TAIL_MAX = 8 << 20
-BIG = 16 << 20   # the region of the tail's blocks past each pool
+BIG = 16 << 20
 
 
 def make_draw(rng):
-    """draw(kind) -> size, kind 'string' or a memory function."""
     def draw(kind):
         median, sigma, zero = LOGNORMAL[kind]
         if rng.random() < zero:
@@ -102,7 +42,6 @@ class Pool:
         self.pos = 0
 
     def place(self, blob, rng, align=None):
-        """Append blob at a random offset (0..15 past the cursor, or aligned), return its offset."""
         if align:
             self.pos = (self.pos + align - 1) // align * align
         else:
@@ -158,7 +97,6 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
         s = bytes(rng.choice(b' \t') for _ in range(k)) + text(rng, n) + b'\0'
         objects['strspn'].append((k, src.place(s, rng), sets['ws']))
     for _ in range(counts['memchr']):
-        # a delimiter in a buffer of string-like length, present in half the cases
         n = draw('string')
         buf = bytearray(text(rng, n))
         c = 0x01
@@ -166,8 +104,6 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
             buf[rng.randrange(n)] = ord(',')
             c = ord(',')
         objects['memchr'].append((n, src.place(bytes(buf), rng), c))
-    # strcat: a destination string of its own per object (the upper half of the
-    # destination pool), room after it for the source and its NUL
     strcat_dst = Pool(DST_SIZE)
     strcat_dst.pos = DST_SIZE // 2
     for _ in range(8192):
@@ -175,10 +111,8 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
         m = min(draw('string'), 64)
         slot = strcat_dst.place(text(rng, m) + b'\0' + bytes(n + 1), rng)
         dst.data[slot:slot + m + 1] = strcat_dst.data[slot:slot + m + 1]
-        objects['strcat'].append((m, a, slot))   # n = the destination's own length: the runner re-terminates it before each call
+        objects['strcat'].append((m, a, slot))
         objects['strncat'].append((m, n, a, slot))
-    # the tokens of strsep, strtok and strtok_r: in the destination pool too (they write a NUL
-    # over the delimiter; the stand puts it back before each call), strtok's with 0-2 commas first
     for op in ('strsep', 'strtok'):
         for _ in range(4096):
             k = min(int(rng.expovariate(1.0)), 2) if op == 'strtok' else 0
@@ -186,9 +120,8 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
             s = b',' * k + tok + b',' + text(rng, rng.randrange(8)) + b'\0'
             slot = strcat_dst.place(s, rng)
             dst.data[slot:slot + len(s)] = s
-            objects[op].append((k + len(tok), slot, sets['d1']))   # n = where the comma is
+            objects[op].append((k + len(tok), slot, sets['d1']))
     objects['strtok_r'] = objects['strtok']
-    # strstr and memmem: a haystack of 8 + 3 string lengths, a needle of 1-8 bytes in it half the time
     for _ in range(4096):
         hl = min(4096, 8 + 3 * draw('string'))
         hay = text(rng, hl)
@@ -197,7 +130,7 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
             at = rng.randrange(hl - nl + 1)
             needle = hay[at:at + nl]
         else:
-            needle = bytes(rng.choice(b'!#$%&*+-./:<>?@^~') for _ in range(nl))   # never in the haystack's letters
+            needle = bytes(rng.choice(b'!#$%&*+-./:<>?@^~') for _ in range(nl))
         objects['strstr'].append((hl, src.place(hay + b'\0', rng), src.place(needle + b'\0', rng), nl))
     for _ in range(counts['strcspn']):
         n = draw('string')
@@ -208,8 +141,6 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
     def record(op):
         r = body(op)
         if op in TAIL and tail_rng.random() < TAIL[op]:
-            # the tail: the call's size and places from tail_rng, past the pools; the
-            # rest of the trace draws from rng as without it
             n = min(TAIL_MAX, max(4097, int(4096 / (1 - tail_rng.random()) ** (1 / TAIL_POWER))))
             a, b = SRC_SIZE + tail_rng.randrange(BIG - n), DST_SIZE + tail_rng.randrange(BIG - n)
             return (op, n, r[2], b) if op == 'memset' else (op, n, a, b)
@@ -254,7 +185,7 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
                 limit = rng.randrange(n + 1) if rng.random() < 0.3 else n + 1 + rng.randrange(8)
             else:
                 limit = m + rng.randrange(n + 1) if rng.random() < 0.3 else m + n + 1 + rng.randrange(8)
-            return (op, limit << 16 | m, a, slot)   # the destination's own length in the low half, the limit in the high one
+            return (op, limit << 16 | m, a, slot)
         if op == 'strpbrk':
             return (op, *rng.choice(objects['strcspn']))
         if op == 'strstr':
@@ -262,8 +193,8 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
             return (op, hl, h, nd)
         if op == 'memmem':
             hl, h, nd, nl = rng.choice(objects['strstr'])
-            return (op, nl << 16 | hl, h, nd)   # the haystack's length in the low half, the needle's in the high one
-        n, a, b = rng.choice(objects[op])   # memcmp, strlen, strcmp, strspn, strcspn, memchr, strcat, strsep, strtok, strtok_r
+            return (op, nl << 16 | hl, h, nd)
+        n, a, b = rng.choice(objects[op])
         return (op, n, a, b)
 
     ops = list(MIX)
@@ -271,8 +202,6 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
     traces = [('mixed', [record(op) for op in rng.choices(ops, weights, k=records)])]
     for op in ops:
         traces.append((op, [record(op) for _ in range(per_function if op in PRIMITIVES else per_function // 4)]))
-    # the set scans on long strings with larger sets (a parser's whitespace and delimiter
-    # sets, lines of 64-1024 bytes): not in the mix, a trace of their own
     src.pos = max(src.pos, WORK_SET)
     long_sets = []
     for _ in range(16):
@@ -311,5 +240,5 @@ if __name__ == '__main__':
     traces = write(out)
     print('%s: %d records in %d traces, %.1f MB' % (out, len(traces[0][1]), len(traces), out.stat().st_size / 1e6))
     for name, records in traces[1:]:
-        sizes = sorted(r[1] & 0xffff if name in ('strncat', 'strlcat', 'memmem') else r[1] for r in records)   # the packed ones: the low half
+        sizes = sorted(r[1] & 0xffff if name in ('strncat', 'strlcat', 'memmem') else r[1] for r in records)
         print('  %-8s %6d calls, size median %d, p90 %d' % (name, len(records), sizes[len(sizes) // 2], sizes[int(len(sizes) * 0.9)]))

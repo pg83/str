@@ -1,7 +1,3 @@
-"""Correlated value propagation: what a branch decided holds in the blocks
-its edge dominates. Walking the dominator tree with the conditions taken so
-far, a comparison whose operands' ranges decide it becomes a constant, and
-a select on one picks its value."""
 from .facts import Facts
 from .ir import Dominators, I1, INVERT
 from .simplify import decide
@@ -10,7 +6,6 @@ SIGNED = {'slt': 'ult', 'sle': 'ule', 'sgt': 'ugt', 'sge': 'uge'}
 
 
 def bound(pred, c, bits):
-    """x pred c as an unsigned interval of x, or None when it is not one."""
     mask = (1 << bits) - 1
     if pred == 'eq':
         return c, c
@@ -76,7 +71,6 @@ def cvp(fn):
                         old = extra.get(x, (0, x.ty.mask))
                         extra[x] = (max(old[0], interval[0]), min(old[1], interval[1]))
                         if x.op.kind in ('add', 'sub') and x.op.args[1].const is not None:
-                            # x = y + k in [lo, hi]: y in [lo - k, hi - k] when that does not wrap
                             y, k = x.op.args[0], x.op.args[1].const
                             k = k if x.op.kind == 'add' else -k
                             lo, hi = (interval[0] - k) & x.ty.mask, (interval[1] - k) & x.ty.mask

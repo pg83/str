@@ -1,26 +1,4 @@
 #!/usr/bin/env python3
-"""Proofs spread over the lab: one job per function and alignment class.
-
-    dev/proof/run.py --z3 PATH --func evex512.strlen_evex512 --spec strlen (--max 1024 | --induct) [--hosts local,lab1,lab2,lab3]
-    dev/proof/run.py --z3 PATH --func strlen:sse2.strlen_sse2,memchr:avx2.memchr_avx2 --induct
-
-Ships the prover, the linked library (.build/proof/libstr.elf, ./build proof)
-and z3 (a static binary) to each lab host by ssh (no sftp there: a tar on
-stdin), runs dev/proof/worker.py on each in the open ssh session (a
-detached process dies with it), hands each host's free slot the next job
-(the longest specs first), and prints every class's result; the exit
-status is 1 when any failed. A function whose code is another's (a
-configuration's copy: the same instructions, branch targets, callees'
-names and constants read, the same tzcnt) is proved once for both.
-
-Every function is tried in one class (every pointer in one proof: strlen
-sse2 in 8 s, strcpy sse2 in 46 s, memset sse2 in 284 s), for --one-timeout
-seconds, and in its classes (prove.align_of: 64 or what its code rounds
-to, 64 for code that rounds none), queued behind every one-class try: the
-slots that try leaves free go to the classes, and the classes still
-queued when it proves are dropped. The classes are a case split: any
-number of them covers every pointer.
-"""
 import argparse
 import hashlib
 import io
@@ -44,13 +22,6 @@ def ssh(host, cmd, **kw):
 
 
 def fingerprint(img, entry, stops=()):
-    """The code reachable from entry (jumps and calls followed) with its
-    branch targets as places in the walk (a call's with its callee's name
-    past the configuration, what the specs' contracts go by) and its
-    rip-relative operands as the bytes they read: two functions with the
-    same are the same machine to the prover, their addresses aside. stops:
-    the callees a spec takes by their contracts, not followed: their names
-    are in the walk, their code is theirs."""
     names = {a: n for n, a in img.symbols.items()}
     order, index, todo = [], {}, [entry]
     while todo:
@@ -81,14 +52,13 @@ def fingerprint(img, entry, stops=()):
     return hashlib.sha256(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()
 
 
-# the specs by their longest classes' time: the longest first, the hosts' last slots on short ones
 WEIGHT = ['strcmp', 'strcpy', 'strcat', 'memchr', 'memcmp', 'strspn_long', 'strcspn_long', 'strspn', 'strcspn', 'memmove', 'strcpy_long',
           'memcpy', 'memset', 'strlen']
 
 
 def bundle(elf, z3, bitwuzla=None):
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode='w:gz', compresslevel=1, dereference=True) as tar:  # .build's outputs are links into its store
+    with tarfile.open(fileobj=buf, mode='w:gz', compresslevel=1, dereference=True) as tar:
         for f in FILES:
             tar.add(ROOT / f, arcname=f)
         tar.add(elf, arcname='libstr.elf')
@@ -133,14 +103,14 @@ def main():
     jobs, same, rep, split = [], {}, {}, {}
     for item in args.func.split(','):
         spec, f = item.split(':') if ':' in item else (args.spec, item)
-        key = (spec, not f.startswith(('sse2.', 'sse42.')), fingerprint(img, img.symbols[f], prove.contract_stops(spec, img, img.symbols[f])))  # the prover's tzcnt is bsf for those
+        key = (spec, not f.startswith(('sse2.', 'sse42.')), fingerprint(img, img.symbols[f], prove.contract_stops(spec, img, img.symbols[f])))
         if key in rep:
             same[(spec, f)] = rep[key]
             continue
         rep[key] = f
         n = prove.align_of(img, img.symbols[f])
-        k = args.classes or (64 if n == 1 else n)  # the classes it splits into
-        if args.align != 'all':  # those classes of the split (a probe of a class's time)
+        k = args.classes or (64 if n == 1 else n)
+        if args.align != 'all':
             jobs += [job(spec, f, a, classes=k) for a in args.align.split(',')]
             continue
         classes = [job(spec, f, a, classes=k) for a in range(k)]
@@ -166,11 +136,10 @@ def main():
         if h == 'local':
             threads[h] = min(os.cpu_count(), int(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / (args.job_memory * (1 << 30))))
             continue
-        # a directory per bundle: runs with other ELFs at the same time do not touch it
         ssh(h, 'd=$HOME/proof/%s; if [ ! -f $d/.done ]; then rm -rf $d && mkdir -p $d && cd $d && tar xzf - && touch .done; else cat > /dev/null; fi' % digest[:16],
             input=data, check=True)
         cpus, mem = ssh(h, 'nproc; awk \'/MemTotal/ {print $2}\' /proc/meminfo', capture_output=True, text=True, check=True).stdout.split()
-        threads[h] = min(int(cpus), int(int(mem) / (1 << 20) / args.job_memory))  # a job's solvers may take up to PROVE_MEMORY each
+        threads[h] = min(int(cpus), int(int(mem) / (1 << 20) / args.job_memory))
     results, tries, lock, t0 = [], {}, threading.Lock(), time.time()
     todo = list(jobs)
 
@@ -191,7 +160,7 @@ def main():
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         for line in p.stdout:
             line = line.rstrip()
-            if line == 'NEXT':  # a slot free: the next job, or none
+            if line == 'NEXT':
                 with lock:
                     j = todo.pop(0) if todo else None
                     word = json.dumps(j) if j else ''
@@ -204,16 +173,16 @@ def main():
                 r['host'] = h
                 key = (r.get('func'), r.get('spec'))
                 detail = r.get('detail', '')
-                if r['result'] == 'error' and detail.strip():  # a traceback: its last line says what broke
+                if r['result'] == 'error' and detail.strip():
                     detail = detail.strip().splitlines()[-1]
                 with lock:
-                    if key in split and str(r.get('classes')) == '1':  # the one-class try
+                    if key in split and str(r.get('classes')) == '1':
                         tries[key] = r
-                        if r['result'] == 'proved':  # the classes need not run
+                        if r['result'] == 'proved':
                             todo[:] = [j for j in todo if j not in split[key]]
                         print('%-5s %s %s: one class %s, %.0f s %s' % (h, r['func'], r['spec'], r['result'], r.get('seconds', 0), detail[:200]), flush=True)
                         continue
-                    if tries.get(key, {}).get('result') == 'proved':  # a class run before its one-class try proved
+                    if tries.get(key, {}).get('result') == 'proved':
                         continue
                     results.append(r)
                     print('%-5s %4d %-28s class %-3s %-6s %5s paths %6.1f s  %s' % (
@@ -229,7 +198,7 @@ def main():
         t.start()
     for t in ts:
         t.join()
-    want = {}  # the functions' jobs: each class, or for one proved in one class nothing more
+    want = {}
     for j in jobs:
         key = (j[j.index('--func') + 1], j[j.index('--spec') + 1])
         if key in split and '--classes' in j and j[j.index('--classes') + 1] == '1':

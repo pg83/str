@@ -1,11 +1,3 @@
-/* A minimal gcov runtime for a gcc without libgcc (ix builds it so):
-   coverage.py --gcov-runtime builds it as libgcov.a for --coverage with
-   -fprofile-update=atomic. The objects register their gcov_info, and at exit
-   each is written to its .gcda as libgcc/libgcov-driver.c's write_one_data
-   does (no merge with an earlier file: coverage.py removes them before the
-   run). The layouts are gcc's libgcov.h and gcov-io.h, 12 to 15; the one
-   that changes, the count of counter kinds, comes as GCOV_COUNTERS (8 to gcc
-   13, conditions in 14, paths in 15). */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -69,11 +61,11 @@ void __gcov_exit(void) {
             continue;
         }
 
-        put(f, 0x67636461);        /* "gcda" */
+        put(f, 0x67636461);
         put(f, gi->version);
         put(f, gi->stamp);
         put(f, gi->checksum);
-        put(f, 0xa1000000);        /* the object summary: one run */
+        put(f, 0xa1000000);
         put(f, 8);
         put(f, 1);
         put(f, 0);

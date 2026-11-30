@@ -1,6 +1,3 @@
-"""Minimal ELF64 little-endian relocatable object reader: section headers,
-symbol table, RELA relocations. Enough for post-processing compiler output;
-no external dependencies."""
 import struct
 from dataclasses import dataclass, field
 
@@ -35,14 +32,14 @@ class ElfSymbol:
     size: int
     type: str
     bind: str
-    shndx: int      # section index, or 0 (undefined), 0xfff1 (absolute)
+    shndx: int
 
 
 @dataclass
 class ElfReloc:
     offset: int
     type: str
-    symbol: int     # symbol table index
+    symbol: int
     addend: int
 
 
@@ -50,7 +47,7 @@ class ElfReloc:
 class ElfFile:
     sections: list = field(default_factory=list)
     symbols: list = field(default_factory=list)
-    relocs: dict = field(default_factory=dict)   # target section index -> [ElfReloc]
+    relocs: dict = field(default_factory=dict)
 
     def section_name(self, index):
         if index == 0:
@@ -68,8 +65,6 @@ def cstring(data, offset):
 
 
 def read(path, executable=False):
-    """A relocatable object, or with executable a linked one (its sections
-    then carry their addresses)."""
     with open(path, 'rb') as f:
         data = f.read()
     if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:

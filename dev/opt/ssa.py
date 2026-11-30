@@ -1,12 +1,7 @@
-"""Stack slots to SSA values: small aggregates accessed at constant offsets
-are split into one slot per scalar (sroa), then every slot that is only
-loaded and stored whole becomes values and phis (mem2reg, Cytron's
-algorithm over the dominance frontiers)."""
 from .ir import Dominators
 
 
 def accesses(alloca):
-    """[(op, offset, ty)] for every use of the slot, or None if it escapes."""
     out = []
     todo = [(alloca.result, 0)]
     while todo:
@@ -86,7 +81,7 @@ def mem2reg(fn):
                 while runner is not dom.idom[b]:
                     frontier[runner].add(b)
                     runner = dom.idom[runner]
-    placed = {}   # (block, slot) -> phi
+    placed = {}
     for slot, ty in slots.items():
         defs = {u.block for u in slot.result.uses if u.kind == 'store'}
         work, seen = list(defs), set()

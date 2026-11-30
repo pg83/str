@@ -1,13 +1,3 @@
-"""The typed C AST of front.py to the IR of ir.py.
-
-Locals are stack slots (alloca); ssa.py promotes them. Conditions are
-lowered as jumps (&&, || and ! become control flow, a comparison a branch on
-it), __builtin_expect becomes the branch's weights and __builtin_unpredictable
-its 'unpredictable' mark. The C types decide the operations: a signed
-operand's division, shift, widening and comparison are the signed ones.
-Intrinsics are vops named by their builtin, except the plain loads and stores
-of vectors, the bitwise ops on them and the constants, which are the IR's own.
-"""
 from . import ctype as C
 from .front import const
 from .ir import Function, Ty, I1, I8, I16, I32, I64, PTR, VOID, int_ty
@@ -30,7 +20,6 @@ def ir_ty(t):
 
 
 def strip_casts(e):
-    """The operand of value-preserving conversions (widening, same width)."""
     while e.kind == 'cast' and e.type.kind in ('int', 'ptr') and e.args[0].type.decay().kind in ('int', 'ptr') \
             and (e.type.kind == 'ptr' and e.args[0].type.decay().kind == 'ptr' or ir_ty(e.type).bits >= ir_ty(e.args[0].type.decay()).bits):
         e = e.args[0]
@@ -50,7 +39,6 @@ class Lower:
         for p, v in zip(decl.params, self.fn.params):
             self.store(self.local(p), v, p.type)
 
-    # ------------------------------------------------------------ helpers
 
     def emit(self, kind, args=(), ty=None, **attrs):
         op = self.fn.new(kind, args, ty, attrs)
@@ -103,7 +91,6 @@ class Lower:
             self.emit('store', [address, value], align=ctype.alignment, volatile=volatile)
 
     def convert(self, v, source, target):
-        """C conversion of v from type source to type target."""
         source, target = source.decay(), target.decay() if target.kind != 'void' else target
         if target.kind == 'void':
             return None
@@ -136,7 +123,6 @@ class Lower:
     def offset(self, base, n):
         return base if n == 0 else self.ptradd(base, self.const(I64, n))
 
-    # ---------------------------------------------------------- addresses
 
     def address(self, e):
         k = e.kind
@@ -162,7 +148,6 @@ class Lower:
             return self.fn.sym(self.module.string(e.value))
         e.token.error('cannot take the address of ' + k)
 
-    # -------------------------------------------------------- expressions
 
     def expr(self, e):
         if e is None:
@@ -231,13 +216,11 @@ class Lower:
         e.token.error('cannot lower ' + k)
 
     def test(self, e, zero=False):
-        """An i1: e != 0 (or e == 0)."""
         v = self.expr(e)
         t = e.type.decay()
         return self.emit('icmp', [v, self.const(ir_ty(t), 0)], I1, pred='eq' if zero else 'ne')
 
     def compare(self, e):
-        """An i1 for a comparison expression."""
         a, b = e.args
         va, vb = self.expr(a), self.expr(b)
         t = a.type.decay()
@@ -311,10 +294,8 @@ class Lower:
         done.append(phi)
         return phi.result
 
-    # ---------------------------------------------------------- conditions
 
     def cond(self, e, yes, no, weights=None, unpredictable=False):
-        """Branch to yes when e is true, else to no; the current block ends here."""
         e0 = e
         e = strip_casts(e)
         k = e.kind
@@ -366,7 +347,6 @@ class Lower:
             return
         self.branch(self.test(e0), yes, no, weights, unpredictable)
 
-    # --------------------------------------------------------------- calls
 
     def call(self, e):
         builtin = e.value
@@ -416,8 +396,6 @@ class Lower:
             v = self.emit('cttz', values, values[0].ty, zero_undef=op == 'ctz_nonzero')
             return v if t is values[0].ty else self.convert(v, args[0].type, e.type)
         if op == 'clz_nonzero':
-            # the zeros above the highest set bit: 63 less its index, which is what the machine's scan gives (bsr),
-            # so the source's 63 ^ clz, the size class of a length, folds to the scan alone
             return self.emit('xor', [self.emit('bsr', values, t), self.const(t, 63)], t)
         if op == 'bzhi':
             return self.emit('bzhi', [values[0], self.convert(values[1], args[1].type, args[0].type)], t)
@@ -431,7 +409,6 @@ class Lower:
             attrs['width'] = b.width
         return self.emit('vop', values, t if t is not VOID else None, **attrs)
 
-    # ---------------------------------------------------------- statements
 
     def initialize(self, address, ctype, init):
         if init.expr is not None:

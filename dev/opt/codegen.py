@@ -1,4 +1,3 @@
-"""One function from the IR to bytes: selection, registers, frame, order, encoding."""
 from .asm import assemble, order_blocks
 from .frame import frame, stack_changes, vzeroupper
 from .isel import select
@@ -9,11 +8,8 @@ FLAG_READERS = {'cmov', 'set', 'adc', 'sbb', 'j'}
 
 
 def peephole(mf):
-    """Where the flags are dead: a zero moved into a 32-bit register is an xor
-    (shorter, no immediate); lea r, [r + c] is add r, c (lea runs on the
-    ports the shuffles want on Intel, add on any)."""
     for b in mf.blocks:
-        live = False      # the flags, walking backwards; dead at a block's end (a compare sits with its branch)
+        live = False
         for i in reversed(b.ins):
             if i.op in FLAG_READERS or i.cc is not None and i.op != 'j' and i.kind != 'jcc':
                 live = True
@@ -31,12 +27,6 @@ def peephole(mf):
 
 
 def redundant_copies(mf):
-    """A 64-bit copy between general registers that already hold one value
-    goes: equal since a copy earlier in the block, or at the end of its only
-    predecessor when that is laid out before it, with neither written since
-    (a call keeps the callee-saved ones). What the allocator leaves where a
-    value lives in two registers: a parameter kept in a callee-saved one
-    across a call and passed to it again from there."""
     preds = {}
     for b in mf.blocks:
         for s in b.succs:
@@ -44,7 +34,7 @@ def redundant_copies(mf):
     at_end = {}
     for b in mf.blocks:
         p = preds.get(b, [])
-        same = dict(at_end[p[0]]) if len(p) == 1 and p[0] in at_end else {}   # register -> its value's token
+        same = dict(at_end[p[0]]) if len(p) == 1 and p[0] in at_end else {}
         kept = []
         for i in b.ins:
             if i.kind == 'copy' and i.op == 'mov' and all(isinstance(o, Reg) and o.bits == 64 and o.r in GPR for o in i.ops):
@@ -61,7 +51,6 @@ def redundant_copies(mf):
 
 
 def thread_jumps(mf):
-    """A block that only jumps on (its copies coalesced away) is skipped by its predecessors."""
     target = {}
     for b in mf.blocks:
         if b is not mf.entry and len(b.ins) == 1 and b.ins[0].kind == 'jmp':
@@ -94,10 +83,6 @@ def thread_jumps(mf):
 
 
 def hoist_latch_copies(mf):
-    """A loop's latch that only copies (the phis' values, left after the
-    allocation) and jumps to the header: the copies go into the body before
-    its exit branch when they write nothing the exit reads, so the branch
-    back is the body's own and the latch disappears."""
     preds = {b: 0 for b in mf.blocks}
     for b in mf.blocks:
         for s in b.succs:
@@ -118,7 +103,6 @@ def hoist_latch_copies(mf):
             defs = {d for i in copies for d in i.defs()}
             if defs & live_in[other]:
                 continue
-            # before the compare unless it reads what the copies write (then between it and the jump)
             at = len(b.ins) - 1
             if b.ins[at - 1].kind == 'cmp' and not defs & set(b.ins[at - 1].uses()):
                 at -= 1
@@ -139,6 +123,6 @@ def compile_function(fn, isa, phase=0, jcc_align=False):
     vzeroupper(mf)
     order_blocks(mf)
     code, relocs, labels = assemble(mf, phase=phase, jcc_align=jcc_align)
-    mf.entry_offset = labels[mf.entry]  # past the pad that puts the entry at its phase: where calls land
+    mf.entry_offset = labels[mf.entry]
     mf.stack = stack_changes(mf)
     return mf, code, relocs

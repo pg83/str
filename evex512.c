@@ -1,16 +1,9 @@
-/*
- * evex512.c: first blocks with 512-bit registers, for the CPUs where zmm costs
- * nothing extra: Zen 4 and 5, Ice Lake and later (Skylake-SP stays at 256
- * bits: 512-bit instructions lower its clock, as glibc also avoids there).
- * Compile with -march=x86-64-v4 -mprefer-vector-width=512. The point is the
- * size distribution of real calls (median 8 bytes for strings, 14-29 for
- * memory blocks, a long tail): one 64-byte block settles 9 strings in 10, one
- * masked 64-byte load and store copies 90% of the blocks, with one branch on
- * the size instead of a tree of them. Longer inputs go through the table.
- */
 #include "common.h"
 
-static inline __mmask64 low_mask64(size_t n) { return (__mmask64)_bzhi_u64(~0ull, (unsigned)n); } /* n <= 64 */
+static inline __mmask64 low_mask64(size_t n) {
+    return (__mmask64)_bzhi_u64(~0ull, (unsigned)n);
+}
+
 static inline __m512i load512(const void *p) {
     return _mm512_loadu_si512(p);
 }
@@ -43,12 +36,6 @@ static inline unsigned ctz64(unsigned long long m) {
     return (unsigned)__builtin_ctzll(m);
 }
 
-/* ------------------------------------------------------------ NUL scans */
-
-/* a is 16-aligned, s <= a, no NUL in [s, a). The 64-byte block around a is
-   checked with the bytes before a masked off (they may lie before s); then
-   single blocks up to a 256-byte boundary, then four at a time: a 256-aligned
-   group never crosses a page. */
 size_t strlen_tail_evex512(const u8 *a, const u8 *s) {
     const u8 *start = align_down(a, 64);
     unsigned long long first = zero_mask64(load512a(start)) >> (a - start);
@@ -106,7 +93,6 @@ size_t strlen_evex512(const char *str) {
     if (page_left(s) >= 64) {
         m = zero_mask64(load512(s));
     } else {
-        /* too close to the page end for an unaligned load: the aligned block around s, shifted */
         m = zero_mask64(load512a(align_down(s, 64))) >> ((uintptr_t)s & 63);
     }
 
@@ -117,31 +103,22 @@ size_t strlen_evex512(const char *str) {
     return str_table.strlen_tail(align_down(s, 64) + 64, s);
 }
 
-/* ---------------------------------------------------------------- memchr */
-
-/* One 64-byte block first, whatever n: unaligned when the page allows, and
-   the index of the first match (64 for none) against n, which settles
-   everything up to 64 bytes without a masked load (one costs 1.1x against
-   glibc on Zen 5). Near the page end the aligned block around s, shifted,
-   settles what the page holds; the rest, if n reaches into the next page,
-   is its first aligned block or the kernel. Then the last 64 bytes for
-   65..128, the kernel beyond. */
 void *memchr_evex512(const void *p, int c, size_t n) {
     const u8 *s = (const u8 *)p;
     __m512i v = _mm512_set1_epi8((char)c);
     unsigned long long m;
 
     if (n == 0) {
-        return 0; /* the pointer may be unreadable */
+        return 0;
     }
 
     size_t left = page_left(s);
-    const u8 *a = align_down(s, 64) + 64; /* the first aligned block not yet checked */
+    const u8 *a = align_down(s, 64) + 64;
 
     if (left >= 64) {
         m = _mm512_cmpeq_epi8_mask(load512(s), v);
 
-        size_t i = _tzcnt_u64(m); /* 64 for no match: no branch on it, half the calls of a mix have none and would mispredict */
+        size_t i = _tzcnt_u64(m);
 
         if (n <= 64) {
             return i < n ? (void *)(s + i) : 0;
@@ -162,7 +139,6 @@ void *memchr_evex512(const void *p, int c, size_t n) {
             return 0;
         }
 
-        /* the next page's first aligned block */
         m = _mm512_cmpeq_epi8_mask(load512a(s + left), v);
 
         if (m) {
@@ -177,12 +153,7 @@ void *memchr_evex512(const void *p, int c, size_t n) {
         a = s + left + 64;
     }
 
-    /* C11 lets the object end at the match, n past it: from here no load may
-       reach a page past the one holding the first byte not yet checked, so
-       aligned blocks only (the last-W-bytes loads this had did: a fault next
-       to an unmapped page, dev/proof found it) */
-
-    for (int k = 0; k < 2; k++, a += 64) { /* two blocks in line: every n up to 128 decided here */
+    for (int k = 0; k < 2; k++, a += 64) {
         m = _mm512_cmpeq_epi8_mask(load512a(a), v);
 
         if (m) {
@@ -195,29 +166,25 @@ void *memchr_evex512(const void *p, int c, size_t n) {
         }
     }
 
-    /* the kernel goes on where these stopped: from the last block checked
-       (its first 32 bytes, scanned), so it starts at a; the answers stay
-       pointers, n counts from there */
     const u8 *from = a - 32;
     return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
 }
 
-/* strnlen: memchr's blocks for the NUL (memchr_evex512), the answer the offset. */
 size_t strnlen_evex512(const char *str, size_t n) {
     const u8 *s = (const u8 *)str;
     unsigned long long m;
 
     if (n == 0) {
-        return 0; /* the pointer may be unreadable */
+        return 0;
     }
 
     size_t left = page_left(s);
-    const u8 *a = align_down(s, 64) + 64; /* the first aligned block not yet checked */
+    const u8 *a = align_down(s, 64) + 64;
 
     if (left >= 64) {
         m = zero_mask64(load512(s));
 
-        size_t i = _tzcnt_u64(m); /* 64 for no NUL: no branch on it */
+        size_t i = _tzcnt_u64(m);
 
         if (n <= 64) {
             return i < n ? i : n;
@@ -238,7 +205,6 @@ size_t strnlen_evex512(const char *str, size_t n) {
             return n;
         }
 
-        /* the next page's first aligned block */
         m = zero_mask64(load512a(s + left));
 
         if (m) {
@@ -253,12 +219,7 @@ size_t strnlen_evex512(const char *str, size_t n) {
         a = s + left + 64;
     }
 
-    /* C11 lets the object end at the match, n past it: from here no load may
-       reach a page past the one holding the first byte not yet checked, so
-       aligned blocks only (the last-W-bytes loads this had did: a fault next
-       to an unmapped page, dev/proof found it) */
-
-    for (int k = 0; k < 2; k++, a += 64) { /* two blocks in line: every n up to 128 decided here */
+    for (int k = 0; k < 2; k++, a += 64) {
         m = zero_mask64(load512a(a));
 
         if (m) {
@@ -271,17 +232,10 @@ size_t strnlen_evex512(const char *str, size_t n) {
         }
     }
 
-    /* the kernel goes on where these stopped: from the last block checked
-       (its first 32 bytes, scanned), so it starts at a */
     const u8 *from = a - 32;
     return str_table.strnlen_large(s, from, n);
 }
 
-/* ------------------------------------------------------------------ copy */
-
-/* 64 < n <= 128 and 128 < n <= 256: the vectors of the class from the two ends,
-   every load before a store (any overlap). In line in this unit's entry, and
-   kernels of their classes for another unit's. */
 static inline void *copy_128(u8 *d, const u8 *s, size_t n) {
     __m512i x = load512(s), y = load512(s + n - 64);
     store512(d, x);
@@ -306,9 +260,6 @@ void *copy_256_evex512(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(copy_256(d, s, n));
 }
 
-/* Keyed by the length: up to 256 bytes here, past them the kernel of the
-   length's class. Every load happens before any store: overlap-safe, so
-   memmove is the same code. */
 static inline void *copy(u8 *d, const u8 *s, size_t n) {
     if (n <= 64) {
         __mmask64 k = low_mask64(n);
@@ -335,12 +286,6 @@ void *memmove_evex512(void *dst, const void *src, size_t n) {
     return copy((u8 *)dst, (const u8 *)src, n);
 }
 
-/* avx2.c's copy_forward_loop in 64-byte vectors: the stores aligned from the
-   destination's first line boundary, the next group of four loaded before
-   this one is stored (a load right after a store to its offset in another
-   page waits for it), the last 256 bytes loaded first (a forward overlap's
-   stores reach them) and stored after the loop. n >= 320 (the first and the
-   last 256 bytes meet where the loop does not run). */
 static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
     size_t skew = 64 - ((uintptr_t)d & 63);
     u8 *dp = d + skew;
@@ -388,13 +333,12 @@ static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
     store512a(dp + 64, x1);
     store512a(dp + 128, x2);
     store512a(dp + 192, x3);
-    store512(d + n - 64, t3); /* less than 256 bytes after dp + 256: within these */
+    store512(d + n - 64, t3);
     store512(d + n - 128, t2);
     store512(d + n - 192, t1);
     store512(d + n - 256, t0);
 }
 
-/* n > 512: the 64-byte loop. */
 void *copy_loop_evex512(u8 *d, const u8 *s, size_t n) {
     if (overlap_backward(d, s, n)) {
         return str_table.copy_back(d, s, n);
@@ -406,12 +350,6 @@ void *copy_loop_evex512(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* ------------------------------------------------------------------ fill */
-
-/* n > 256. No vector argument (the library's convention: nothing vector is
-   live across a call), the splat is remade. Four unaligned stores at each end,
-   aligned 256-byte steps between; the loop is not unrolled (the compiler
-   would, with a long prologue for a count that is usually 1-16). */
 static inline void *fill_loop(u8 *d, int c, size_t n) {
     __m512i v = _mm512_set1_epi8((char)c);
     store512(d, v);
@@ -437,7 +375,6 @@ static inline void *fill_loop(u8 *d, int c, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* 128 < n <= 256: four stores from the two ends. */
 void *fill_256_evex512(u8 *d, int c, size_t n) {
     __m512i v = _mm512_set1_epi8((char)c);
     store512(d, v);
@@ -447,7 +384,6 @@ void *fill_256_evex512(u8 *d, int c, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-/* n > 256: the aligned stores. */
 void *fill_loop_evex512(u8 *d, int c, size_t n) {
     return fill_loop(d, c, n);
 }
@@ -478,8 +414,6 @@ void *memset_evex512(void *dst, int c, size_t n) {
     return str_table.fill[size_class(n)](d, c, n);
 }
 
-/* --------------------------------------------------------------- compare */
-
 int memcmp_evex512(const void *pa, const void *pb, size_t n) {
     const u8 *a = (const u8 *)pa, *b = (const u8 *)pb;
     unsigned long long m;
@@ -489,12 +423,10 @@ int memcmp_evex512(const void *pa, const void *pb, size_t n) {
             return 0;
         }
 
-        /* one masked compare, the answer without a branch on it (memcmp_answer) */
         __mmask64 k = low_mask64(n);
         return memcmp_answer(a, b, _mm512_mask_cmpneq_epu8_mask(k, mload64(a, k), mload64(b, k)), n);
     }
 
-    /* the first block and, for 65..128, the last 64 bytes: one answer; the kernel beyond */
     m = _mm512_cmpneq_epu8_mask(load512(a), load512(b));
 
     if (n <= 128) {
@@ -508,22 +440,11 @@ int memcmp_evex512(const void *pa, const void *pb, size_t n) {
     return str_table.memcmp_large(a, b, n);
 }
 
-/* Bit i set when x[i] != y[i] or x[i] == 0: where a comparison stops. */
 static inline unsigned long long stop_mask64(__m512i x, __m512i y) {
     return ~_mm512_mask_cmpeq_epi8_mask(_mm512_test_epi8_mask(x, x), x, y);
 }
 
-/* a 64-aligned and 256 bytes from each pointer inside its page: four blocks
-   at a time, b unaligned. The or of the xors for the differences and the
-   bytewise minimum for a NUL, one masked test; the exact block only on a hit.
-   Elsewhere one masked step up to the next 64-byte boundary of a or the page
-   end of b, whichever is nearer: the lanes beyond it are zero, so the first
-   stop is at most n, and a never-touched next page cannot fault. The first
-   step aligns a, so the loads from a never split a line. */
 int strcmp_tail_evex512(const u8 *a, const u8 *b) {
-    /* Two unaligned blocks first: strings up to about 160 bytes end here
-       without the alignment step or the four-block group. */
-
     if (page_left(a) >= 128 && page_left(b) >= 128) {
         unsigned long long m = stop_mask64(load512(a), load512(b));
 
@@ -537,7 +458,7 @@ int strcmp_tail_evex512(const u8 *a, const u8 *b) {
             return byte_diff(a, b, 64 + ctz64(m));
         }
 
-        size_t step = (size_t)(align_down(a, 64) + 128 - a); /* 65..128: a aligned, [a, a+128) done */
+        size_t step = (size_t)(align_down(a, 64) + 128 - a);
         a += step;
         b += step;
     }
@@ -547,10 +468,6 @@ int strcmp_tail_evex512(const u8 *a, const u8 *b) {
             size_t left = page_left(a) < page_left(b) ? page_left(a) : page_left(b);
 
             if (left >= 256) {
-                /* groups of four blocks while they fit in both pages: the or of
-                   the four xors with b and the minimum of a's four blocks, one
-                   masked test of each (glibc's form; four compares to masks
-                   and a kor chain ran 1.4x slower on Zen 5) */
                 size_t groups = left / 256;
 
                 do {
@@ -585,14 +502,14 @@ int strcmp_tail_evex512(const u8 *a, const u8 *b) {
 
                     a += 256;
                     b += 256;
-                    __asm__("" : "+r"(a), "+r"(b)); /* two pointers, not one index (see the evex tail) */
+                    __asm__("" : "+r"(a), "+r"(b));
                 } while (--groups);
 
                 continue;
             }
         }
 
-        size_t n = 64 - ((uintptr_t)a & 63); /* within a's page too */
+        size_t n = 64 - ((uintptr_t)a & 63);
 
         if (page_left(b) < n) {
             n = page_left(b);
@@ -614,9 +531,6 @@ int strcmp_tail_evex512(const u8 *a, const u8 *b) {
     }
 }
 
-/* ---------------------------------------------------------------- strcpy */
-
-/* n <= 128, all n source bytes readable. */
 static inline void copy_le128(u8 *d, const u8 *s, size_t n) {
     if (n <= 64) {
         __mmask64 k = low_mask64(n);
@@ -628,20 +542,13 @@ static inline void copy_le128(u8 *d, const u8 *s, size_t n) {
     }
 }
 
-/* Aligned 64-byte blocks from the one around s: the first two settle the
-   strings up to 128 bytes in one copy; then single blocks to a 256-byte
-   boundary and four at a time (a 256-aligned group never crosses a page),
-   each tested before it is stored. The last 64 bytes of the string go out as
-   one overlapping store ending at the NUL. */
 void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *known) {
-    /* the 64-byte block holding the first byte not known clear, the known
-       bytes (and any before s) shifted out of its mask */
     const u8 *a = align_down(known, 64);
     __m512i x = load512a(a);
     unsigned long long m = zero_mask64(x) >> (known - a);
 
     if (m) {
-        size_t n = (size_t)(known - s) + ctz64(m) + 1; /* at most 192: known is at most 128 past s */
+        size_t n = (size_t)(known - s) + ctz64(m) + 1;
 
         if (n <= 128) {
             copy_le128(d, s, n);
@@ -655,7 +562,6 @@ void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *known) {
     }
 
     if (a < s) {
-        /* the block holds s itself: the next one too, before a head store can take 64 bytes */
         a += 64;
         x = load512a(a);
         m = zero_mask64(x);
@@ -665,11 +571,8 @@ void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *known) {
             RETURN_OPAQUE(d);
         }
 
-        store512(d, load512(s)); /* within the two blocks checked */
+        store512(d, load512(s));
     } else {
-        /* [s, a + 64) has no NUL: the bytes before a in whole blocks, the last
-           reaching into the block at a at most */
-
         for (size_t off = 0; off < (size_t)(a - s); off += 64) {
             store512(d + off, load512(s + off));
         }
@@ -730,7 +633,7 @@ void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *known) {
     }
 
 last:;
-    const u8 *nul = a + ctz64(m); /* nul >= s + 64 here */
+    const u8 *nul = a + ctz64(m);
     store512(d + (nul - s) - 63, load512(nul - 63));
     RETURN_OPAQUE(d);
 }

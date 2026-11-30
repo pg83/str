@@ -1,38 +1,4 @@
 #!/usr/bin/env python3
-"""Build kbench, the kernel lab's binary: ./build lab runs this; and strbench, its portable twin.
-
-    lab.py --deps DIR --libstr libstr.a --work DIR --binary PATH [--canary] [--only GLOBS] [--part NAME=DIR ...]
-    lab.py --deps DIR --libstr libstr.a --work DIR --binary PATH --musl ROOT    strbench (./build strbench)
-
-One static binary for every host (kernels the host cannot run are skipped at
-run time), linked against Debian's static glibc, with:
-  glibc     every IFUNC variant of the eleven primitives (libc.a as it is);
-  ours      libstr.a as ./build makes it (the post pass's objects);
-  freebsd   lib/libc/amd64/string, every variant (scalar, baseline, x86_64_v2);
-  musl      its string files (C, x86_64 memcpy/memmove/memset in asm);
-  llvm      LLVM libc's string functions, built for x86-64-v2, -v3 and -v4;
-  asmlib    Agner Fog's ELF64 archive, its dispatchers and every variant;
-  kl        dev/lab/kernels/*.c, new kernels (canary/*.c with --canary);
-  base      with --base, the libstr.a of another revision (base.py): an A/B
-            of two revisions of ours in one binary, the stand and the rest of
-            the layout the same for both.
-Every library's symbols get a prefix (fbsd_, musl_, llvm_v3_, asm_, base_), so they
-link side by side. kernels-gen.c, the registry kbench reads, is written from
-nm of all of it: a symbol is a kernel by the rules in classify(). The libraries
-but ours and asmlib are parts (dev/lab/parts.py), each a node of the build that
-keeps it (--part NAME=DIR): nothing of ours goes into them, so a change of ours
-or of the lab's code rebuilds this binary's own code and the link only; a part
-not given is made here.
-
-strbench (--musl, dev/lab/README.md "strbench") is the same binary for
-hosts we only hear back from: linked against musl built from its tarball
-(dev/musl.py) instead, glibc's variants in it as an island (parts.py's: its
-string functions, IFUNC selectors and cpu-feature init out of the same
-libc.a, every name prefixed glibc_, resolved at startup by glibc's own
-code), without asmlib (GPL, not for a binary given away) and the base
-revision; its plan (kbench --auto) the default. Its workload is made in the
-binary (workload.c), byte for byte workload.py's.
-"""
 import argparse
 import hashlib
 import sys
@@ -46,13 +12,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
-from deps import lock as deps_lock  # noqa: E402  the pinned commits, for strbench's notices
-import parts  # noqa: E402  the other libraries, each a part the build keeps
-from parts import DERIVED, ISA_FLAGS, ISLAND_INIT, LLVM_LEVELS, PRIMS, nm, run  # noqa: E402
-SLOTS = PRIMS + ['memcmp_large', 'strlen_tail', 'strcmp_tail', 'strcpy_long', 'memchr_large', 'strnlen_large', 'copy_back', 'copy_nt', 'fill_nt']  # the classes' are common.h's list
+from deps import lock as deps_lock
+import parts
+from parts import DERIVED, ISA_FLAGS, ISLAND_INIT, LLVM_LEVELS, PRIMS, nm, run
+SLOTS = PRIMS + ['memcmp_large', 'strlen_tail', 'strcmp_tail', 'strcpy_long', 'memchr_large', 'strnlen_large', 'copy_back', 'copy_nt', 'fill_nt']
 ISA_NEEDS = {'sse2': [], 'ssse3': ['F_SSSE3'], 'sse42': ['F_SSE42'], 'avx2': ['F_AVX2'], 'evex': ['F_AVX512'], 'evex512': ['F_AVX512'], 'rep': []}
 def needs_of(variant):
-    """Features a variant needs, from the tokens of its name (glibc's and asmlib's conventions)."""
     v = variant.lower()
     out = set()
     if re.search(r'avx512|evex|zmm', v):
@@ -75,7 +40,6 @@ def needs_of(variant):
 
 
 def classify(sym, source):
-    """(origin, prim, needs) when sym is a kernel; source: which input it comes from."""
     P = '|'.join(PRIMS)
     if source == 'glibc':
         v = parts.glibc_variant(sym)
@@ -104,8 +68,6 @@ def classify(sym, source):
 
 
 def classify_derived(sym, source):
-    """(origin, D_ name, needs) when sym is a library's derived function (its plain name:
-    FreeBSD's __strlcpy alias, __strtok_r, included)."""
     D = '|'.join(DERIVED)
     patterns = {'freebsd': (r'^fbsd_(?:__)?(%s)$' % D, lambda m: []), 'musl': (r'^musl_(%s)$' % D, lambda m: []),
                 'llvm': (r'^llvm_(v[234])_(%s)$' % D, lambda m: LLVM_LEVELS[m.group(1)]), 'ours': (r'^str_(%s)$' % D, lambda m: []),
@@ -119,11 +81,6 @@ def classify_derived(sym, source):
 
 
 def slot_of(sym):
-    """(slot, needs, spec, name) for one of our implementations: plain names call the kernels
-    through str_table, <configuration>.<name> are a configuration's copies of its entries
-    (dev/opt/library.py), jcc.<name> the padded twins of the kernels the JCC configurations
-    take, as plain as the others, named <name>_jcc here (kbench's through_table looks for
-    a JCC configuration's slots by that name)."""
     unit, _, plain = sym.rpartition('.')
     for s in sorted(SLOTS, key=len, reverse=True):
         m = re.match(r'^%s_(sse2|sse42|avx2|evex|evex512|rep)(_jcc)?$' % s, plain)
@@ -139,8 +96,6 @@ GLIBC_FACTS = ('__x86_data_cache_size', '__x86_shared_cache_size', '__x86_shared
 
 
 def glibc_gen(portable, stubs):
-    """kernels-gen.c's part for glibc: its entries (the C library's own in the lab, the
-    island's in strbench), its setup, the sizes and thresholds it chose."""
     p = 'glibc_' if portable else ''
     out = ['extern char kl_g%d[] __asm__("%s%s");' % (i, p, f) for i, f in enumerate(PRIMS + DERIVED)]
     out.append('void *const kl_glibc_entries[%d] = {%s};' % (len(PRIMS + DERIVED), ', '.join('kl_g%d' % i for i in range(len(PRIMS + DERIVED)))))
@@ -151,22 +106,18 @@ def glibc_gen(portable, stubs):
     out.append('}')
     if not portable:
         return out + ['void kl_glibc_init(void) {', '}']
-    # strbench: glibc's own init_cpu_features (cpuid into _dl_x86_cpu_features, the
-    # thresholds), then the IRELATIVE relocations musl's startup leaves alone, applied as
-    # glibc's static startup does (apply_irel): each slot gets what its selector returns
     return out + ['void kl_island_stub(const char *name) {', '    fprintf(stderr, "kbench: glibc called %s, outside its island\\n", name);', '    abort();', '}',
                   'typedef struct { uint64_t offset, info; int64_t addend; } KlRela;',
                   'extern const KlRela __rela_iplt_start[] __attribute__((weak)), __rela_iplt_end[] __attribute__((weak));',
                   'extern void kl_glibc_init_cpu_features(void) __asm__("glibc_%s");' % ISLAND_INIT,
                   'void kl_glibc_init(void) {', '    kl_glibc_init_cpu_features();',
                   '    for (const KlRela *r = __rela_iplt_start; r < __rela_iplt_end; r++) {',
-                  '        if ((uint32_t)r->info == 37) { /* R_X86_64_IRELATIVE */',
+                  '        if ((uint32_t)r->info == 37) {',
                   '            *(uint64_t *)r->offset = ((uint64_t (*)(void))r->addend)();', '        }', '    }', '}',
                   'const char *const kl_island_stubs = "%s";' % ' '.join(stubs)]
 
 
 def c_string(text):
-    """text as a C string literal, a line a piece"""
     out = []
     for line in text.encode().splitlines(keepends=True):
         out.append('"%s"' % ''.join(chr(b) if 32 <= b < 127 and b not in b'"\\?' else '\\%03o' % b for b in line))
@@ -174,8 +125,6 @@ def c_string(text):
 
 
 def licenses(musl_src, sysroot, fsrc, lock):
-    """What strbench carries of others' code and under which terms (strbench --licenses):
-    the license texts as they come with the sources, FreeBSD's each file's own."""
     text = ['strbench is built from these, each under its own terms.', '',
              '== str (github.com/pg83/str): ours, the harness and the lab\'s kernels', (ROOT / 'LICENSE').read_text(),
              '== musl 1.2.5: the C library, and its string functions as kernels', (musl_src / 'COPYRIGHT').read_text(),
@@ -201,7 +150,6 @@ def licenses(musl_src, sysroot, fsrc, lock):
 
 
 def build_id(libstr):
-    """What the binary is made of, for its output: libstr.a's and the lab's sources' digests."""
     files = [('libstr', libstr)] + [(f, HERE / f) for f in ('kbench.c', 'kl.h', 'workload.c', 'lab.py', 'parts.py')]
     return ' '.join('%s:%s' % (name, hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]) for name, path in files)
 
@@ -233,14 +181,11 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     builtin = parts.builtin_headers()
-    # Debian's glibc and gcc runtime: headers, startup objects, libc.a, libgcc
     root = work / 'sysroot'
     glibc, gcc = parts.sysroot(args.deps, root)
-    # the C library the binary's own code is compiled for: glibc's headers, or strbench's musl's
     cinc = parts.c_includes(builtin, root, args.musl)
     base = parts.BASE
 
-    # the other libraries, each a part (dev/lab/parts.py): the build's when it gives one, else made here
     given = dict(p.split('=', 1) for p in args.part)
 
     def part(name, musl=None, sources=None):
@@ -249,37 +194,30 @@ def main():
         parts.build(name, args.deps, work / ('part-' + name), musl, sources)
         return parts.load(work / ('part-' + name))
 
-    inputs = {}  # path -> source tag for the registry, in the link's order
+    inputs = {}
     for name, musl in (('freebsd', args.musl), ('musl', None), ('llvm', None)):
         inputs.update((Path(path), source) for path, source in part(name, musl)['inputs'])
 
-    # asmlib (not in strbench: GPL, and strbench is a binary given away)
     if not portable:
         with zipfile.ZipFile(args.deps / 'asmlib.zip') as z:
             (work / 'libaelf64.a').write_bytes(z.read('libaelf64.a'))
         run(['llvm-objcopy', '--prefix-symbols=asm_', work / 'libaelf64.a', work / 'asmlib.a'], work, 'asmlib-prefix')
         inputs[work / 'asmlib.a'] = 'asmlib'
 
-    # strbench's glibc: its string functions out of the same libc.a, an island of their own
     island = part('island') if portable else None
     island_obj, island_stubs = (Path(island['object']), island['stubs']) if portable else (None, [])
 
-    # new kernels (--only: some of them, made here)
     only = sorted({p for g in args.only.split(',') for p in (HERE / 'kernels').glob(g)}) if args.only else None
     kl = [(Path(obj), isa) for obj, isa in part('kl', args.musl, only)['kernels']]
     if args.canary:
         kl += [(Path(obj), isa) for obj, isa in part('canary', args.musl)['kernels']]
 
-    # ours with every function global: the library exports its API only, kbench names the implementations
     ours = work / 'ours.a'
     local = sorted({f[2] for f in (line.split() for line in run(['llvm-nm', '--defined-only', args.libstr], work, 'ours-nm').splitlines())
                     if len(f) == 3 and f[1] == 't'})
     (work / 'ours.globalize').write_text(''.join(n + '\n' for n in local))
     run(['llvm-objcopy', '--globalize-symbols=' + str(work / 'ours.globalize'), args.libstr, ours], work, 'ours-globalize')
 
-    # the baseline: every symbol prefixed base_ but its calls out of the library (memcpy), its .text
-    # at a page as ours is (an older revision's at 64 lay wherever the link put it: an A/B of two
-    # layouts moved with the binary's, 0.997 and 1.06 of it on the Zen 5's mixed trace)
     base_lib, base_gen = [], ['const struct str_config *const kl_base_configs = 0;', 'const unsigned *const kl_base_count = 0;',
                               'const unsigned kl_base_bytes = 0;', 'void *const kl_base_table = 0;', 'const unsigned kl_base_table_bytes = 0;', 'const char kl_base_rev[] = "";']
     if args.base:
@@ -292,9 +230,6 @@ def main():
             run(['llvm-objcopy', *['--redefine-sym=base_%s=%s' % (s, s) for s in external], a], work, 'base-externals')
         size = {s: int(defined[s][1], 16) for s in ('str_configs', 'str_table')}
         base_lib = [a]
-        # the tables must have this revision's layout: kbench reads its configurations' names, needs and tables as ours;
-        # what a configuration has past its table is that revision's (none, or its thresholds): each as long as it is there
-        # its struct str_table is its own too (the revisions before the classes had a slot a kernel): its bytes, as long as it is
         base_gen = ['extern const struct str_config base_str_configs[];', 'extern char base_str_table[];',
                     'extern const unsigned base_str_nconfigs;',
                     'const struct str_config *const kl_base_configs = base_str_configs;',
@@ -302,8 +237,6 @@ def main():
                     'void *const kl_base_table = base_str_table;', 'const unsigned kl_base_table_bytes = %d;' % size['str_table'],
                     'const char kl_base_rev[] = "%s";' % (args.base_rev_file.read_text().strip() if args.base_rev_file else '')]
 
-    # strbench's variants of ours: each library whole, its names prefixed (nothing of it
-    # refers outside: libstr takes no name from outside)
     alt_libs, alt_gen, alt_entries = [], [], []
     for spec in args.alt:
         name, _, path = spec.partition('=')
@@ -318,7 +251,6 @@ def main():
         alt_entries.append('{"%s", %s_str_configs, %d / sizeof(struct str_config), &%s_str_table}' % (name, name, size['str_configs'], name))
     alt_gen += ['const KlAlt kl_alts[%d] = {%s};' % (max(1, len(alt_entries)), ', '.join(alt_entries) or '{0}'), 'const unsigned kl_nalts = %d;' % len(alt_entries)]
 
-    # the registry
     defs, slots, derived = [], [], []
     for path, source in inputs.items():
         for sym in nm(path, '--defined-only', '-g'):
@@ -337,7 +269,6 @@ def main():
             d = classify_derived(sym, 'base')
             if d:
                 derived.append((d[0], sym, d[1], d[2]))
-    # glibc's variants: libc.a's own symbols, or the island's, named without its prefix
     glibc_syms = [s[len('glibc_'):] for s in nm(island_obj, '--defined-only', '-g') if s.startswith('glibc_')] if portable else nm(glibc / 'libc.a', '--defined-only', '-g')
     glibc_prefix = 'glibc_' if portable else ''
     variants = sorted({s for s in glibc_syms if classify(s, 'glibc')})
@@ -357,11 +288,10 @@ def main():
     def shown(d):
         return d[1][len('glibc_'):] if d[0] == 'glibc' and portable else d[1]
 
-    # a variant before its alias: kbench keeps the first name of each address
     defs.sort(key=lambda d: (d[0], PRIMS.index(d[2]), not re.search(r'_(baseline|scalar|x86_64_v2)$', shown(d)), shown(d)))
-    gen = ['/* generated by dev/lab/lab.py */', '#include <stdint.h>', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>', '#include "common.h"',
+    gen = ['#include <stdint.h>', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>', '#include "common.h"',
            '#include "dev/lab/kl.h"']
-    for i, d in enumerate(defs):  # by assembler name: common.h declares some of the C names otherwise
+    for i, d in enumerate(defs):
         gen.append('extern char kl_d%d[] __asm__("%s");' % (i, d[1]))
     for i, s in enumerate(slots):
         gen.append('extern char kl_s%d[] __asm__("%s");' % (i, s[1]))
@@ -371,7 +301,7 @@ def main():
     gen += ['    {(int)(offsetof(struct str_table, %s) / sizeof(void *)), "%s", kl_s%d, %s, %d},' % (sl, shown_name, i, '|'.join(n) or '0', spec)
             for i, (sl, s, n, spec, shown_name) in enumerate(slots)]
     gen += ['};', 'const unsigned kl_nslots = %d;' % len(slots)]
-    twins = sorted(sym for sym in set(nm(ours, '--defined-only', '-g')) if sym.startswith('jcc.'))  # every padded twin, by its plain name
+    twins = sorted(sym for sym in set(nm(ours, '--defined-only', '-g')) if sym.startswith('jcc.'))
     gen += ['extern char kl_t%d[] __asm__("%s");' % (i, sym) for i, sym in enumerate(twins)]
     gen += ['const KlTwin kl_twins[%d] = {%s};' % (max(1, len(twins)), ', '.join('{"%s", kl_t%d}' % (sym[len('jcc.'):], i) for i, sym in enumerate(twins)) or '{0}'),
             'const unsigned kl_ntwins = %d;' % len(twins)]
@@ -380,13 +310,10 @@ def main():
     gen.append('const KlDerived kl_derived[] = {')
     gen += ['    {"%s", "%s", D_%s, kl_e%d, %s},' % (o, s, f.upper(), i, '|'.join(n) or '0') for i, (o, s, f, n) in enumerate(derived)]
     gen += ['};', 'const unsigned kl_nderived = %d;' % len(derived)]
-    # the configurations whose copies the post pass lays out with the JCC padding: their
-    # <config>.<name> copies are the code of <name>_jcc, not of <name>
-    jcc = re.findall(r'^(\w+): [^\n]*, the JCC padding$', args.post_report.read_text(), re.M) if args.post_report else []  # library.py's report
+    jcc = re.findall(r'^(\w+): [^\n]*, the JCC padding$', args.post_report.read_text(), re.M) if args.post_report else []
     gen += ['const char *const kl_jcc_configs[] = {%s};' % ', '.join(['"%s"' % c for c in jcc] + ['0'])]
     gen += base_gen
     gen += alt_gen
-    # glibc's choice on this host: the IPLT stub of each primitive jumps through the slot IFUNC filled
     gen.append('const char *glibc_variant(void *p) {')
     gen += ['    if (p == (void *)kl_d%d) return "%s";' % (i, shown(d)) for i, d in enumerate(defs) if d[0] == 'glibc']
     gen += ['    return "?";', '}']
@@ -396,7 +323,7 @@ def main():
     gen += glibc_gen(portable, island_stubs)
     gen += ['const int kl_portable = %d;' % portable, 'const char kl_build_id[] = "%s";' % build_id(args.libstr)]
     notices = ''
-    if portable:  # the notices as the sources carry them
+    if portable:
         with tarfile.open(args.deps / 'freebsd.tar') as tar:
             tar.extractall(work / 'freebsd', filter='data')
         with tarfile.open(args.deps / 'musl.tar.gz') as tar:
@@ -410,32 +337,15 @@ def main():
     print('registry: %d kernels (%s), %d slot implementations of ours, %d derived functions' % (
         len(defs), ', '.join('%s %d' % kv for kv in sorted(counts.items())), len(slots), len(derived)))
 
-    # kbench. The stand (its loops over a trace) is part of every measurement and
-    # must keep one shape wherever it lands: no branch cut by or ending at a
-    # 32-byte boundary (Skylake's JCC erratum: such a branch leaves the uop
-    # cache; moving the stand by 16 bytes changed its own legacy-decoded uops
-    # from 14 to 36 a call on Skylake-SP and ours' strcmp by 25%), and every
-    # block (the loop's head, the switch's cases: the first case right after
-    # the switch's jump cost the empty stand 5.4 legacy-decoded uops a call
-    # of the memcpy trace on Broadwell) at the start of a 64-byte line of its own (Broadwell: the empty
-    # stand at 9 or 11 cycles a call by the same 16 bytes; Skylake-SP, the
-    # branches clear of the boundaries and the blocks 32-aligned: 8 or 12
-    # cycles a call on the strcat trace by the half of the line the loop
-    # starts in).
     stand = ['-ffunction-sections', '-mllvm', '-x86-align-branch-boundary=32', '-mllvm', '-x86-align-branch=fused+jcc+jmp+call+ret+indirect', '-mllvm',
              '-align-all-blocks=6', '-mllvm', '-align-all-functions=6']
     sources = [(HERE / 'kbench.c', 'kbench.o'), (work / 'kernels-gen.c', 'kernels-gen.o')] + ([(Path(island['shim']), 'glibc-shim.o')] if portable else [])
     chains = [[([*base[:2], '-O2', '-march=x86-64', '-fno-pic', '-fno-pie', '-fno-builtin', '-fno-vectorize', '-fno-slp-vectorize', *stand, *cinc,
                  '-I', ROOT, '-Wall', '-Wextra', '-c', src, '-o', work / name], name)] for src, name in sources]
-    # the workload as workload.py makes it: Python's floating point, no FMA contraction
     chains.append([([*base[:2], '-O2', '-march=x86-64', '-fno-pic', '-fno-pie', '-ffp-contract=off', *cinc, '-I', ROOT, '-Wall', '-Wextra', '-c', HERE / 'workload.c',
                      '-o', work / 'workload.o'], 'workload.o')])
     parts.run_all(chains, work)
     objs = [work / name for _, name in sources] + [work / 'workload.o']
-    # the stand, the empty functions and glibc's variants first in .text, in a fixed
-    # order: their addresses then do not move with a change of ours, of the lab's
-    # kernels or of the rest of kbench (glibc is not laid out against the JCC
-    # erratum, and its time on Skylake-SP follows its place)
     order = work / 'order.txt'
     order.write_text('\n'.join(['trace_run_%d' % k for k in range(4)] + ['mixed_run_%d' % k for k in range(4)] +
                                ['noop_cpy', 'noop_set', 'noop_cmp', 'noop_len', 'noop_scpy', 'noop_scmp', 'noop_spn', 'noop_chr'] +
@@ -443,15 +353,13 @@ def main():
     link = ['clang', '--no-default-config', '-fuse-ld=lld', '-nostdlib', '-static', '-no-pie', '-Wl,-z,noexecstack', '-Wl,--symbol-ordering-file=' + str(order),
             '-Wl,--no-warn-symbol-ordering']
     if portable:
-        # musl's startup and libc.a; the island's IRELATIVE slots, which kl_glibc_init fills, and
-        # glibc's tunables (data.rel.ro) writable as glibc's static startup leaves them before RELRO
         lib = args.musl.resolve() / 'lib'
         run([*link, '-Wl,-z,norelro', lib / 'crt1.o', lib / 'crti.o', *objs, *[o for o, _ in kl], ours, *alt_libs, *inputs, island_obj, '-Wl,--start-group', lib / 'libc.a',
              gcc / 'libgcc.a', '-Wl,--end-group', lib / 'crtn.o', '-o', args.binary], work, 'link')
     else:
         run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], *([*base_lib, ours] if args.base_first else [ours, *base_lib]), *inputs, '-Wl,--start-group',
              glibc / 'libc.a', *sorted(glibc.glob('libm-*.a')), gcc / 'libgcc.a', gcc / 'libgcc_eh.a', '-Wl,--end-group', gcc / 'crtend.o', glibc / 'crtn.o', '-o',
-             args.binary], work, 'link')  # libm.a is a script naming /usr/lib's: libm-2.NN.a itself (workload.c's logarithms)
+             args.binary], work, 'link')
     print(args.binary)
 
 

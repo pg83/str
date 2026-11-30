@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""One node of ./build proof (dev/proof/targets.py), run where the build runs
-it (here, or a --dist host): a function's proof in one class or one of its
-classes, the sum of a function's classes, or the proof of a copy whose code
-is another's.
-
-    node.py --elf E --spec S --func F --out O [--classes N --align K] [--callee O ...]
-    node.py --elf E --spec S --func F --out O --of O1 O2 ...       the classes' sum
-    node.py --elf E --spec S --func F --out O --same-as F2 --of O2  another copy's proof
-
---callee: the outputs of the proofs whose contracts the spec takes for the
-function's callees (strcat, strspn's shuffle scan): each callee must be one
-of them, proved, whichever way this node goes. The solvers: --bin, a directory with z3 and bitwuzla (the proof_solvers node's).
-STR_PROOF_WORKERS, STR_PROOF_TIMEOUT, STR_PROOF_MEMORY (build.py sets them
-from -D) go to prove.py; STR_PROOF_NODE_TIMEOUT, seconds, ends a proof that
-takes longer (a failure). The solvers' answers are kept in ~/proof-cache on
-the host (PROVE_CACHE; STR_PROOF_CACHE=0: every query asked). While it runs, prove.py's line a minute on how
-far it is goes to ~/proof-status/ on the host it runs on (PROVE_STATUS:
-<func>-<spec>-<classes>-<align>.txt), to see from outside where a proof of hours
-is. The output: the RESULT line and how the proof ended; the node fails
-unless proved."""
 import argparse
 import json
 import os
@@ -33,16 +13,13 @@ sys.path.insert(0, str(HERE.parent))
 
 
 def table_slots():
-    """The slots of struct str_table, in common.h's order."""
     text = (HERE.parent.parent / 'common.h').read_text()
     body = text[text.index('struct str_table {'):]
     return re.findall(r'\(\*(\w+)\)', body[:body.index('};')])
 
 
 def slot_implementations(img, k, nslots):
-    """The names of what every configuration's table holds in slot k (str_configs: a name, the needs
-    and their padding, then the table, then its thresholds)."""
-    word = lambda at, n: int.from_bytes(bytes(img.byte(at + i) for i in range(n)), 'little')  # noqa: E731
+    word = lambda at, n: int.from_bytes(bytes(img.byte(at + i) for i in range(n)), 'little')
     count = word(img.symbols['str_nconfigs'], 4)
     stride = img.object_sizes['str_configs'] // count
     assert stride >= 16 + 8 * nslots
@@ -50,7 +27,6 @@ def slot_implementations(img, k, nslots):
 
 
 def entry_slot(img, addr):
-    """The slot an entry point is a jump through (jmp [rip + str_table + 8 k]), or None."""
     j = img.decode(addr)
     o = j['ops'][0] if j['ops'] else None
     if j['mnemonic'] != 'jmp' or o is None or o['kind'] != 'Memory' or not o['mem'].get('rip_rel'):
@@ -60,9 +36,6 @@ def entry_slot(img, addr):
 
 
 def derived_callees(img, spec, func, callees):
-    """derived.c's: each callee an entry point that jumps through its slot, every configuration's
-    implementation there proved by the slot's specs among the callees' proofs. The table the
-    constructor installs (before it runs the plain sse2 functions are there, no proof's)."""
     import prove
     import targets
     proved = {}
@@ -84,7 +57,6 @@ def derived_callees(img, spec, func, callees):
 
 
 def result_of(path):
-    """The RESULT line of a node's output, as a dict; None without one."""
     for line in Path(path).read_text().splitlines():
         if line.startswith('RESULT '):
             return json.loads(line[7:])
@@ -115,7 +87,6 @@ def main():
     import run
     img = X.Image(args.elf)
 
-    # every callee the spec takes by its contract proved on its own
     if not args.of and args.spec in __import__('targets').DERIVED:
         missing = derived_callees(img, args.spec, args.func, args.callee)
         if missing:
@@ -132,8 +103,8 @@ def main():
         if missing:
             sys.exit('%s: callees without a proof among the dependencies: %s' % (args.func, ', '.join(missing)))
 
-    if args.same_as:  # the same code, checked the way run.py groups copies (sse2 and sse42 decode tzcnt as bsf)
-        bmi = lambda f: not f.startswith(('sse2.', 'sse42.'))  # noqa: E731
+    if args.same_as:
+        bmi = lambda f: not f.startswith(('sse2.', 'sse42.'))
         if bmi(args.func) != bmi(args.same_as) or run.fingerprint(img, img.symbols[args.func], prove.contract_stops(args.spec, img, img.symbols[args.func])) != \
                 run.fingerprint(img, img.symbols[args.same_as], prove.contract_stops(args.spec, img, img.symbols[args.same_as])):
             sys.exit('%s: its code is not %s\'s any more: targets.SAME is stale' % (args.func, args.same_as))
@@ -143,7 +114,7 @@ def main():
         write(args.out, {**r, 'func': args.func, 'same_as': args.same_as}, 'the code of %s, proved with it\n' % args.same_as)
         return
 
-    if args.of:  # the classes: a case split, all of them every pointer
+    if args.of:
         rs = [result_of(o) for o in args.of]
         bad = [o for o, r in zip(args.of, rs) if not r or r.get('result') != 'proved']
         if bad:
@@ -158,14 +129,14 @@ def main():
     try:
         status.mkdir(exist_ok=True)
         env['PROVE_STATUS'] = str(status)
-    except OSError:  # a home of no writes (a sandbox): no status lines
+    except OSError:
         pass
     if os.environ.get('STR_PROOF_CACHE', '1') != '0':
         try:
             cache = Path.home() / 'proof-cache'
             cache.mkdir(exist_ok=True)
             env['PROVE_CACHE'] = str(cache)
-        except OSError:  # as for the status lines
+        except OSError:
             pass
     if args.bin:
         env['PATH'] = str(Path(args.bin).resolve()) + os.pathsep + env.get('PATH', '')
@@ -179,7 +150,7 @@ def main():
     try:
         out = p.communicate(timeout=limit)[0]
     except subprocess.TimeoutExpired:
-        p.terminate()  # SIGTERM: prove.py takes its solvers down
+        p.terminate()
         out = p.communicate()[0] + '\nkilled after %d s' % limit
     lines = out.splitlines()
     r = next((json.loads(x[7:]) for x in lines if x.startswith('RESULT ')), None)

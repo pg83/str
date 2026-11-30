@@ -1,11 +1,8 @@
-/* dev/lab/workload.py's workload in memory (workload.c makes it, byte for byte
-   the same as the file): the pools and the traces kbench runs. */
 #ifndef KL_WORKLOAD_H
 #define KL_WORKLOAD_H
 #include <stdint.h>
 #include <stdio.h>
 
-/* A call: workload.py OPS's op, its size or packed sizes, two offsets (or a value) */
 typedef struct {
     uint8_t op, pad[3];
     uint32_t n;
@@ -19,15 +16,13 @@ typedef struct {
 } WTrace;
 
 typedef struct {
-    uint8_t *src, *dst;          /* the pool images, src_size and dst_size bytes */
+    uint8_t *src, *dst;
     uint64_t src_size, dst_size;
-    uint64_t src_zeros, dst_zeros; /* each pool goes on in this many zeros (the tail's large blocks) */
+    uint64_t src_zeros, dst_zeros;
     int ntraces;
     WTrace traces[32];
 } Workload;
 
-/* workload.py's generate() with its seeds: 0, or -1 where it would have failed */
 int workload_generate(Workload *w);
-/* workload.py's file (version 3) */
 int workload_write(const Workload *w, FILE *f);
 #endif

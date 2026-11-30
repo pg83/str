@@ -1,7 +1,3 @@
-"""Common subexpressions: a pure op computed again where an equal one
-dominates it takes that one's value (a scoped table over the dominator
-tree). Loads are merged within a block, up to the next op that may write
-memory."""
 from .ir import Dominators, COMMUTATIVE
 
 

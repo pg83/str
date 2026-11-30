@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""Summarize a lab run: where each kernel stands, where ours lose and to whom.
-
-    dev/lab/report.py TAG [--hosts local,lab2,lab3] [--prims list] [--regime thr|lat] [--stat med|min] [--loss 1.10] [--csv FILE]
-
-Reads .lab/<tag>/<host>/{out.csv.gz,meta.json}. "ours" is the configuration the
-host's dispatch installs (meta.json), "glibc" the variant glibc's IFUNC picks
-there, "best" the fastest valid kernel of the primitive. Per host:
-  traces    ns per call on each workload trace: ours, glibc, the best five;
-  buckets   per primitive, scenario and size bucket, the geometric mean over
-            the bucket's sizes and alignments of each kernel's minimum; the
-            winner, ours/best and glibc/best (* where ours lose by --loss);
-  losses    the cells (size, alignment) where ours/best is worst, and who wins.
-The statistic is the median over a cell's rounds by default: the rounds are
-interleaved, and on a host whose clock moves (a laptop's boost) the minimum
-catches the lucky batch, not the code. --csv writes the bucket table of every
-host for other tools.
-"""
 import argparse
 import collections
 import csv
@@ -44,7 +27,6 @@ def short(name, width=44):
 
 
 def load(path, regime, prims, stat):
-    """cells[(prim, scenario, n, align)][kernel] = min_ns; traces[(prim, trace)][kernel] = min_ns."""
     cells, traces = collections.defaultdict(dict), collections.defaultdict(dict)
     with gzip.open(path, 'rt') as f:
         for r in csv.DictReader(f):
@@ -78,7 +60,6 @@ def main():
         meta = json.loads((d / 'meta.json').read_text())
         cells, traces = load(d / 'out.csv.gz', args.regime, prims, args.stat)
         ours_cfg = 'ours/' + meta['ours_config']
-        # memcpy and memmove are one function in glibc: the variant comes back under either name
         glibc_of = {p: 'glibc/' + (v.replace('__memcpy_', '__%s_' % p).replace('__memmove_', '__%s_' % p) if p in ('memcpy', 'memmove') else v)
                     for p, v in meta['glibc'].items()}
         print('== %s: %s; ours %s; regime %s, %s' % (host, meta['brand'].strip(), meta['ours_config'], args.regime, args.stat))

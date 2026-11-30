@@ -1,25 +1,8 @@
-"""Register allocation by graph coloring with coalescing (iterated register
-coalescing, George and Appel), one class at a time: general registers, vector
-registers, mask registers.
-
-Liveness is computed over the blocks; every register interferes with the
-registers live where it is defined (the physical ones a call or an
-instruction clobbers among them). A copy between two registers that do not
-interfere is coalesced when the merged node still has fewer than K neighbors
-of significant degree (Briggs) or, against a physical register, every
-neighbor already interferes with it or has a small degree (George). The
-first attempt skips both tests and coalesces every copy that does not
-interfere (the functions are small, the tests too timid for their unrolled
-blocks); when that leaves something uncolorable the allocation is redone
-with the tests. What cannot be colored then is spilled to a stack slot: its
-uses and definitions get a short-lived register around them, and the
-allocation runs again."""
 from . import mir
 from .mir import Reg, Mem, Ins, VReg, GPR, VEC, MASK, FLAGS, FLAG_WRITERS, bank
 
 
 def liveness(mf):
-    """live-in and live-out sets of virtual and physical registers per block."""
     use_def = {}
     for b in mf.blocks:
         use, de = set(), set()
@@ -54,12 +37,12 @@ class Allocator:
     def __init__(self, mf, cls, prefer, aggressive=True):
         self.mf, self.cls, self.aggressive = mf, cls, aggressive
         if cls == 'gpr':
-            self.pool = mir.abi.caller_saved + mir.abi.callee_saved      # the cheap ones first: no save and restore
+            self.pool = mir.abi.caller_saved + mir.abi.callee_saved
         elif cls == 'vec':
             self.pool = [v for v in (VEC if mf.isa in ('evex', 'evex512') else VEC[:16]) if v not in mir.abi.reserved]
         else:
             self.pool = MASK
-        self.prefer = prefer      # vreg -> ordered register names to try first
+        self.prefer = prefer
         self.K = len(self.pool)
 
     def build(self):
@@ -69,7 +52,7 @@ class Allocator:
         moves = []
         self.nodes = set()
         self.forbidden = {}
-        self.cost = {}            # vreg -> how often it is read or written (what a spill would cost)
+        self.cost = {}
 
         def node_of(r):
             if is_vreg(r):
@@ -111,7 +94,7 @@ class Allocator:
                         self.nodes.add(u)
                         adj.setdefault(u, set())
                 if i.mask is not None and is_vreg(i.mask) and i.mask.cls == self.cls:
-                    self.forbidden.setdefault(i.mask, set()).add('k0')   # k0 cannot be a write mask
+                    self.forbidden.setdefault(i.mask, set()).add('k0')
         for p in self.pool:
             adj.setdefault(p, set())
         self.adj, self.moves = adj, moves
@@ -140,7 +123,7 @@ class Allocator:
                 if d is s or (d in precolored and s in precolored) or s in adj[d]:
                     continue
                 if d in precolored:
-                    d, s = s, d       # the virtual one is merged into the other
+                    d, s = s, d
                 if s in precolored:
                     if s in forbidden.get(d, ()) or s not in self.pool:
                         continue
@@ -150,7 +133,6 @@ class Allocator:
                     ok = sum(1 for t in merged if degree(t) >= self.K) < self.K
                 if not ok and not self.aggressive:
                     continue
-                # (aggressive: every copy goes; what cannot be colored then is a spill the caller undoes)
                 for t in adj[d]:
                     adj[t].discard(d)
                     adj[t].add(s)
@@ -162,8 +144,6 @@ class Allocator:
                 if d in forbidden:
                     forbidden.setdefault(s, set()).update(forbidden.pop(d))
                 progress = True
-        # simplify: nodes of low degree first, then the spill candidates (the
-        # most neighbors for the least use)
         stack = []
         work = set(nodes)
         deg = {n: len(adj[n]) for n in work}
@@ -180,7 +160,6 @@ class Allocator:
             for t in adj[n]:
                 if t in deg and t in work:
                     deg[t] -= 1
-        # the copies left: a node takes the register of the other side when it can
         partners = {}
         for i, d0, s0 in self.moves:
             d, s = find(d0), find(s0)
@@ -221,8 +200,6 @@ class Allocator:
 
 
 def spill(mf, vregs):
-    """Give each spilled virtual register a stack slot; every use reads it into
-    a fresh register just before, every definition stores from one after."""
     slots = {v: mf.slot(64 if v.cls == 'vec' else 8, 64 if v.cls == 'vec' else 8) for v in vregs}
     for b in mf.blocks:
         out = []
@@ -263,15 +240,13 @@ def store_ins(mf, mem, reg):
 
 
 def dead_code(mf):
-    """Instructions whose results nobody reads and that do nothing else (by
-    liveness: a two-address chain that feeds nothing dies whole)."""
     changed = True
     while changed:
         changed = False
         _, live_out = liveness(mf)
         for b in mf.blocks:
             live = set(live_out[b])
-            flags = False       # read by a later instruction (a branch on the result of an and, say)
+            flags = False
             kept = []
             for i in reversed(b.ins):
                 defs = i.defs()
@@ -295,7 +270,6 @@ def dead_code(mf):
 
 
 def widths(mf):
-    """The widest use of each virtual vector register."""
     out = {}
     for b in mf.blocks:
         for i in b.ins:
@@ -309,9 +283,6 @@ def allocate(mf):
     dead_code(mf)
     prefer = {}
     if mf.isa in ('evex', 'evex512'):
-        # 256- and 512-bit values in the upper sixteen: nothing dirties the
-        # upper halves of ymm0-15, so no vzeroupper is needed; 128-bit values
-        # in the lower sixteen keep their shorter VEX encodings
         for v, bits in widths(mf).items():
             if v.cls == 'vec':
                 prefer[v] = VEC[16:] + VEC[:16] if bits >= 256 else VEC[:16] + VEC[16:]

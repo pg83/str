@@ -1,16 +1,4 @@
 #!/usr/bin/env python3
-"""The library built for wasm2o (dev/opt/mir.py, WASM2O) against what wasm2o's loader and
-the code it compiles rely on (pizdos, bin/wasm2o): one .text, one .rodata and an .eh_frame,
-nothing outside, only PC32 and 64-bit relocations; every function an FDE whose CFA follows
-the code at every instruction (rsp + 8 at the entry and at every return, every push, pop and
-adjustment of rsp counted, a jump landing where its target's CFA is); no instruction naming
-rbp, r13, r14, r15 or vector register 15; rbx and r9-r12 pushed by the prologue of a function
-that uses them; no access of the stack needing more alignment than its 8 bytes; no chain
-of calls deeper in the stack than the code that calls ours leaves it without a check; and
-for the loader str_choose and str_dispatch, derived.c's functions, and no strtok: its
-pointer would be every process's of the one copy.
-
-    wasm2o.py --object .build/wasm2o/post/libstr.o"""
 import argparse
 import re
 import struct
@@ -19,21 +7,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'dev'))
-import x86  # noqa: E402
-from elf import read as read_elf  # noqa: E402
+import x86
+from elf import read as read_elf
 
 RESERVED = re.compile(r'^(rbp|ebp|bp|bpl|r1[345][dwb]?|[xyz]mm15)$')
 SAVED = {'rbx': 'rbx', 'ebx': 'rbx', 'bx': 'rbx', 'bl': 'rbx'}
 for n in range(9, 13):
     SAVED.update({'r%d%s' % (n, s): 'r%d' % n for s in ('', 'd', 'w', 'b')})
-# what may address the stack: rsp is aligned to 8 there, and the legacy SSE operations and the
-# aligned moves fault on a memory operand that is not aligned to its size
 ALIGNED = re.compile(r'^(v?movdqa(32|64)?|v?movap[sd]|v?movntdq[a]?|v?movntp[sd])$')
 LEGACY_SSE = re.compile(r'^(p[a-z]+|movdq[au]|movap[sd]|movup[sd]|pcmpistr[im])$')
 
-# The code wasm2o compiles checks its stack as Go's does and calls ours with no check of ours:
-# into the room Go keeps under every checked frame for the functions that check none, 800
-# bytes (StackNosplit), the return address of that call the first 8.
 NOSPLIT = 800
 
 failures = 0
@@ -57,7 +40,6 @@ def uleb(data, at):
 
 
 def fdes(elf, eh_index, text_index):
-    """{start: (size, [(offset, cfa)])} from .eh_frame: the CIE's CFA, then each FDE's changes."""
     data = elf.sections[eh_index].data
     relocs = {r.offset: r for r in elf.relocs.get(eh_index, [])}
     out, cies, at = {}, {}, 0
@@ -132,9 +114,6 @@ def regs_of(j):
 
 
 def check_function(name, start, code, changes):
-    """The function against the contract; the stack it uses itself below its entry's rsp, and
-    its calls and jumps out: (what is below the entry's rsp where the target starts, the target:
-    an address, or the instruction of a call through memory)."""
     insns = x86.decode(code, start)
     at_offset = {j['offset']: j for j in insns}
     pushed, prologue = set(), True
@@ -148,7 +127,6 @@ def check_function(name, start, code, changes):
             below, to = cfa if j['mnemonic'] == 'call' else cfa - 8, j['ops'][0]
             if to['kind'] == 'Memory':
                 if to['mem']['index'] != 'none':
-                    # the kernel of a length's class: the table's address in a register (the lea before the jump), the class its index
                     j['via'] = next((q for q in reversed(insns[:insns.index(j)]) if q['mnemonic'] == 'lea' and q['ops'][0]['kind'] == 'Register' and
                                      q['ops'][0]['reg'] == to['mem']['base'] and q['ops'][1]['mem'].get('rip_rel')), None)
                 calls.append((below, j))
@@ -201,16 +179,13 @@ def check_function(name, start, code, changes):
     return deepest, calls
 
 
-CLASSES = 64  # common.h's STR_CLASSES: the slots a class's jump may go through, from the one its displacement names
+CLASSES = 64
 
 
 def through_table(elf, text, rodata, j):
-    """Where a call or a jump through memory may go: the memory is a slot of str_table, and
-    the slot is any configuration's; or, the kernel of a length's class (the table's address
-    in a register, the class its index), any of the slots of the classes."""
     by_name = {s.name: s for s in elf.symbols if s.type == 'STT_OBJECT'}
     table, configs, count = by_name.get('str_table'), by_name.get('str_configs'), by_name.get('str_nconfigs')
-    names = j.get('via') or j  # the instruction that names the table
+    names = j.get('via') or j
     r = next((r for r in elf.relocs.get(text, []) if names['offset'] <= r.offset < names['offset'] + names['len']), None)
     if r is None or table is None or configs is None or count is None or elf.symbols[r.symbol].name != 'str_table':
         return None
@@ -223,15 +198,12 @@ def through_table(elf, text, rodata, j):
         slots = [slot + mem['disp'] + 8 * k for k in range(CLASSES)]
     if any(x % 8 or not 0 <= x < table.size for x in slots):
         return None
-    # a configuration: its name, its needs, its table, then its thresholds; as many of them as str_nconfigs says
     each = configs.size // int.from_bytes(elf.sections[rodata].data[count.value:count.value + 4], 'little')
     places = {table.value + x for x in slots} | {configs.value + k * each + 16 + x for k in range(configs.size // each) for x in slots}
     return [elf.symbols[q.symbol].value + q.addend for q in elf.relocs.get(rodata, []) if q.offset in places]
 
 
 def check_depths(elf, text, rodata, names, used):
-    """No function's deepest chain of calls past what the caller left: used is
-    {start: (its own depth, its calls)}."""
     depth, entered = {}, set()
 
     def of(start):

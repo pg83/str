@@ -1,12 +1,3 @@
-/* Correctness test against the host C library. Covers exhaustive small sizes
-   and alignments, selected large sizes, every overlap direction, guard pages
-   on both ends, every pair of page offsets of two pointers (the page checks
-   of the two disagree in ways a sweep of one misses), every page offset of
-   one, random fuzzing; the whole suite runs for each configuration the host
-   can execute and for the dispatched table, then a quick suite with every
-   slot replaced by every other implementation in turn (the contracts between
-   first blocks and kernels hold for any mix), and the host decisions are made
-   again from synthetic cpuid snapshots of other machines. */
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
@@ -17,22 +8,18 @@
 
 #include "common.h"
 
-/* Every call goes through junk(): the unused argument registers hold garbage, so
-   a function that reads an argument it was not given (a tail call's second
-   argument prepared on the wrong path, say) cannot pass by luck. */
 static inline int junk(void) {
     __asm__ volatile("movq $0x5a5a5a5a5a5a5a5a, %%rsi\n\tmovq $0x5a5a5a5a5a5a5a5a, %%rdx\n\tmovq $0x5a5a5a5a5a5a5a5a, %%rcx" ::: "rsi", "rdx", "rcx");
     return 0;
 }
 #define T (junk(), Table)
 
-/* Every check goes through T; main runs the whole suite once per table. */
 static const struct str_table *Table;
 
 static size_t checks;
 static const char *phase = "start";
 static char phase_buf[128];
-static char mix[160] = "";   /* which one-slot mix runs, for the message */
+static char mix[160] = "";
 #define CHECK(x) do { ++checks; if (!(x)) { fprintf(stderr, "FAIL %s%s line %d check %zu: %s\n", phase, mix, __LINE__, checks, #x); exit(2); } } while (0)
 static int sign(int v) {
     return (v > 0) - (v < 0);
@@ -53,18 +40,14 @@ static void pattern(unsigned char *p, size_t n, unsigned seed) {
 }
 
 static unsigned char *guard_pages(size_t pages) {
-    /* PROT_NONE page, then `pages` writable pages, then PROT_NONE page. */
     unsigned char *m = mmap(0, (pages + 2) * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(m != MAP_FAILED);
     CHECK(!mprotect(m + 4096, pages * 4096, PROT_READ | PROT_WRITE));
     return m + 4096;
 }
 
-/* The functions of derived.c are not slots: they call the entry points, so
-   through str_table, which main points at each table in turn. */
 #define D(f) (junk(), f)
 
-/* The first occurrence of n[0, nl) in h[0, hl), the reference for memmem and strstr. */
 static const unsigned char *naive_find(const unsigned char *h, size_t hl, const unsigned char *n, size_t nl) {
     for (size_t i = 0; i + nl <= hl; i++) {
         if (!memcmp(h + i, n, nl)) {
@@ -75,8 +58,6 @@ static const unsigned char *naive_find(const unsigned char *h, size_t hl, const 
     return 0;
 }
 
-/* derived.c on this table: each function at the sizes and offsets where the
-   primitives it calls change paths, quick enough for every mix. */
 static void derived_quick(unsigned char *a, unsigned char *b, unsigned char *ref) {
     phase = "derived functions";
 
@@ -91,7 +72,6 @@ static void derived_quick(unsigned char *a, unsigned char *b, unsigned char *ref
                 memset(d, 0x55, n + 8);
                 CHECK(D(str_strlcpy)((char *)d, (char *)s, lim) == n);
                 CHECK(lim == 0 ? d[0] == 0x55 : !memcmp(d, s, lim <= n ? lim - 1 : n) && d[lim <= n ? lim - 1 : n] == 0 && d[lim <= n ? lim : n + 1] == 0x55);
-                /* strlcat and strncat onto "xy" */
                 memset(d, 0x55, n + 8);
                 d[0] = 'x'; d[1] = 'y'; d[2] = 0;
                 size_t room = lim + 2, want = room <= 2 ? room + n : 2 + n;
@@ -121,9 +101,8 @@ static void derived_quick(unsigned char *a, unsigned char *b, unsigned char *ref
             CHECK((n == 0 || (d[0] == 0 && d[n - 1] == 0)) && d[n] == 0x55);
             D(str_bcopy)(s, d, n + 1);
             CHECK(!memcmp(d, s, n + 1));
-            D(str_bcopy)(d, d + 1, n);   /* overlapping, forward */
+            D(str_bcopy)(d, d + 1, n);
             CHECK(!memcmp(d + 1, s, n));
-            /* strpbrk, strsep and strtok_r on words of s split at the bytes of a set */
             const char *set = n % 3 ? ",; " : "\x7f\x01";
 
             for (size_t i = 0; i < n; i++) {
@@ -164,9 +143,8 @@ static void derived_quick(unsigned char *a, unsigned char *b, unsigned char *ref
                 t2 = strtok_r(0, set, &ref_save);
             }
 
-            CHECK(D(str_strtok_r)(0, set, &save) == 0);   /* and once more past the end */
+            CHECK(D(str_strtok_r)(0, set, &save) == 0);
             CHECK(!memcmp(d, ref, n + 1));
-            /* memmem and strstr: the needle a piece of s, a byte changed or not */
             pattern(s, n, (unsigned)n);
             s[n] = 0;
 
@@ -188,7 +166,6 @@ static void derived_quick(unsigned char *a, unsigned char *b, unsigned char *ref
 }
 
 static void check_copy(unsigned char *d, const unsigned char *s, size_t n, unsigned char *ref, size_t span) {
-    /* d and s may overlap; ref holds a copy of the whole span containing both. */
     memcpy(ref, d < s ? d : s, span);
     size_t doff = (size_t)(d - (d < s ? d : s)), soff = (size_t)(s - (d < s ? d : s));
     memmove(ref + doff, ref + soff, n);
@@ -196,12 +173,8 @@ static void check_copy(unsigned char *d, const unsigned char *s, size_t n, unsig
     CHECK(!memcmp(d < s ? d : s, ref, span));
 }
 
-/* The bits of a configuration's needs that say what it executes; the others
-   (ERMS, ZMM) say where it is fast, and the test runs it anyway. */
 #define EXECUTES (STR_SSE42 | STR_AVX2 | STR_AVX512)
 
-/* str_table as base with a kernel of the classes in every class it may hold: 0 where the host
-   does not execute the kernel; of: its name, for the phase's */
 static int in_classes(const struct str_table *base, const struct str_kernel *kernel, char *of, size_t size) {
     if (kernel->needs & EXECUTES & ~str_host()) {
         return 0;
@@ -250,8 +223,6 @@ static void suite(int full) {
                     CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
                 }
 
-                /* memchr: a byte that is there, with the int's high bits set as the
-                   standard converts it, the first of several, and one that is not */
                 CHECK(T->memchr(s, 0x100 | s[n / 2], n) == memchr(s, s[n / 2], n));
                 CHECK(T->memchr(s, 0x9a, n) == memchr(s, 0x9a, n));
                 CHECK(T->memchr(s, s[n + 1], 0) == 0);
@@ -260,9 +231,9 @@ static void suite(int full) {
                     size_t at = rnd() % n;
                     unsigned char old = s[at];
                     s[at] = 0x9a;
-                    CHECK(T->memchr(s, 0x9a, n) == memchr(s, 0x9a, n)); /* at `at` unless the pattern has one before */
+                    CHECK(T->memchr(s, 0x9a, n) == memchr(s, 0x9a, n));
                     CHECK(T->memchr(s, 0x9a, at) == memchr(s, 0x9a, at));
-                    CHECK(T->memchr(s, 0x9a, SIZE_MAX) == memchr(s, 0x9a, n)); /* C11: the object may end at the match; s + n wraps */
+                    CHECK(T->memchr(s, 0x9a, SIZE_MAX) == memchr(s, 0x9a, n));
                     s[at] = old;
                 }
 
@@ -289,7 +260,7 @@ static void suite(int full) {
                     d[at] = (unsigned char)(1 + rnd() % 255);
                     CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
                     CHECK(sign(T->strcmp((char *)d, (char *)s)) == sign(strcmp((char *)d, (char *)s)));
-                    d[at] = 0; /* d is a prefix of s */
+                    d[at] = 0;
                     CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
                     CHECK(sign(T->strcmp((char *)d, (char *)s)) == sign(strcmp((char *)d, (char *)s)));
                 }
@@ -319,8 +290,6 @@ static void suite(int full) {
     }
 
     {
-        /* the set scans under every share pcmpistri may have of the text (str_params.scan_tables): the host's, none
-           (the tables at once), a block, 1 and 2 KiB, all of it */
         const size_t host_tables = str_params.scan_tables;
         const size_t shares[] = {host_tables, 0, 16, 1024, 2048, SIZE_MAX};
 
@@ -338,24 +307,27 @@ static void suite(int full) {
 
                 set[m] = 0;
 
-                /* the runs reach past pcmpistri's share of the text into the shuffle scan */
                 for (size_t run = 0; run <= 4300; run += (run < 70 ? 1 : run < 600 ? 29 : 900)) {
                     for (size_t off = 0; off < 48; off += 5) {
                         unsigned char *s = a + 4096 + off;
 
-                        for (size_t i = 0; i < run; i++)   /* members, then a byte outside the set */
+                        for (size_t i = 0; i < run; i++) {
                             s[i] = set[i % m];
-                        s[run] = (unsigned char)(m == 200 ? 200 : 254);   /* 254 is in no set here, 200 not in the long one */
+                        }
+
+                        s[run] = (unsigned char)(m == 200 ? 200 : 254);
                         s[run + 1] = set[0];
                         s[run + 2] = 0;
                         CHECK(T->strspn((char *)s, (char *)set) == strspn((char *)s, (char *)set));
 
-                        for (size_t i = 0; i < run; i++)   /* non-members, then a member */
+                        for (size_t i = 0; i < run; i++) {
                             s[i] = (unsigned char)(m == 200 ? 200 + i % 50 : 254 - i % 2);
+                        }
+
                         s[run] = set[m / 2];
                         s[run + 1] = 0;
                         CHECK(T->strcspn((char *)s, (char *)set) == strcspn((char *)s, (char *)set));
-                        s[run] = 0;   /* and the NUL instead */
+                        s[run] = 0;
                         CHECK(T->strspn((char *)s, (char *)set) == strspn((char *)s, (char *)set));
                         CHECK(T->strcspn((char *)s, (char *)set) == strcspn((char *)s, (char *)set));
                     }
@@ -372,11 +344,6 @@ static void suite(int full) {
         goto guards;
     }
 
-    /* the copies and the fills at these sizes: the table's own classes, then (full 2: once, the
-       kernels are the same code under every table) each kernel of the classes (str_kernels) this
-       host executes in every class it may hold, one kernel at a time: the vectors of a class, the
-       loops, rep movsb and rep stosb, the stores around the caches, each at every size of its
-       classes here whatever the tables took of it */
     const struct str_table own = str_table;
 
     for (unsigned set = 0; set <= (full > 1 ? str_nkernels : 0); set++) {
@@ -424,8 +391,6 @@ static void suite(int full) {
                     pattern(s, n + 1, (unsigned)k);
                     memset(d, 0x55, n + 1);
                     CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n) && d[n] == 0x55);
-                    /* and back from the other buffer: of the two copies one has its destination
-                       below its source and one above */
                     unsigned char past = s[n];
                     pattern(d, n, (unsigned)k + 7);
                     CHECK(T->memcpy(s, d, n) == s && !memcmp(s, d, n) && s[n] == past);
@@ -463,8 +428,6 @@ static void suite(int full) {
 
     str_table = own;
 
-    /* past 8 MiB, the classes no size above has: a fill and a copy each way by every kernel that
-       may hold them (the ends by ordinary stores, the steps between them aligned) */
     size_t mib8 = (size_t)8 << 20;
     unsigned char *h = malloc(2 * (mib8 + 8192));
     CHECK(h);
@@ -497,14 +460,13 @@ static void suite(int full) {
                 }
 
                 if (!set || str_kernels[set - 1].copy) {
-                    for (size_t i = 0; i < n; i += 61) {   /* marks the fill above does not have */
+                    for (size_t i = 0; i < n; i += 61) {
                         d[i] = (unsigned char)(i * 7 + k);
                     }
 
                     e[-1] = 0x33;
                     e[n] = 0x44;
                     CHECK(T->memcpy(e, d, n) == e && e[-1] == 0x33 && e[n] == 0x44 && !memcmp(e, d, n));
-                    /* and onto its own later and earlier bytes */
                     memcpy(e, d, n);
                     CHECK(T->memmove(d + 97, d, n - 97) == d + 97 && !memcmp(d + 97, e, n - 97));
                     memcpy(d, e, n);
@@ -520,10 +482,6 @@ static void suite(int full) {
 guards:;
     phase = "guard pages";
     unsigned char *ga = guard_pages(3), *gb = guard_pages(3), *gs = guard_pages(1);
-
-    /* objects across a page boundary between two mapped pages: an entry's
-       page-end path checks the first page's part and hands over the rest
-       (memchr_sse2 once left 13..32 bytes of the second page unchecked) */
 
     for (size_t k = 1; k <= 64; k++) {
         unsigned char *s = ga + 4096 - k, *d = gb + 4096 - k;
@@ -543,14 +501,13 @@ guards:;
                 unsigned char keep = s[at[i]];
                 s[at[i]] = 0x9a;
                 CHECK(T->memchr(s, 0x9a, n) == memchr(s, 0x9a, n));
-                CHECK(T->memchr(s, 0x9a, at[i]) == memchr(s, 0x9a, at[i])); /* the match right past n, maybe in the head block */
+                CHECK(T->memchr(s, 0x9a, at[i]) == memchr(s, 0x9a, at[i]));
                 CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
-                s[at[i]] = 0; /* a string ending there */
+                s[at[i]] = 0;
                 CHECK(T->strlen((char *)s) == strlen((char *)s));
                 CHECK(T->strnlen((char *)s, n) == strnlen((char *)s, n) && T->strnlen((char *)s, at[i]) == at[i]);
                 CHECK(T->strnlen((char *)s, n + 100) == strnlen((char *)s, n) && T->strnlen((char *)s, k + 1) == strnlen((char *)s, k + 1));
                 CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
-                /* copied and appended: the first block cut short by the page end, the NUL past it */
                 unsigned char *t = ref2 + 64, *u = ref2 + 4096;
                 CHECK(T->strcpy((char *)t, (char *)s) == (char *)t && !memcmp(t, s, strlen((char *)s) + 1));
                 u[0] = 'x';
@@ -562,7 +519,7 @@ guards:;
     }
 
     for (size_t n = 0; n <= 12288; n += (n < 8192 ? 1 : 97)) {
-        unsigned char *s = ga + 12288 - n, *d = gb + 12288 - n; /* ranges end at the guard */
+        unsigned char *s = ga + 12288 - n, *d = gb + 12288 - n;
         pattern(s, n, (unsigned)n);
         CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n));
         CHECK(T->memmove(d, s, n) == d && !memcmp(d, s, n));
@@ -581,14 +538,10 @@ guards:;
         CHECK(!memcmp(d, ref, n));
 
         if (n) {
-            /* strings ending exactly at the guard: NUL is the last mapped byte */
             s[n - 1] = 0;
             CHECK(T->strlen((char *)s) == n - 1);
-            CHECK(T->memchr(s, 0x9a, n) == memchr(s, 0x9a, n));     /* scans to the guard */
-            CHECK(T->memchr(s, 0, n) == memchr(s, 0, n));           /* the last byte before it at the latest */
-            /* C11: the object may end at the match, n past it and past the page:
-               no load may touch the guard (the unaligned 4-block groups of the
-               long kernels did, dev/proof found it) */
+            CHECK(T->memchr(s, 0x9a, n) == memchr(s, 0x9a, n));
+            CHECK(T->memchr(s, 0, n) == memchr(s, 0, n));
             CHECK(T->memchr(s, 0, n + 1000) == memchr(s, 0, n));
             CHECK(T->memchr(s, 0, SIZE_MAX) == memchr(s, 0, n));
             CHECK(T->strnlen((char *)s, n) == n - 1 && T->strnlen((char *)s, n - 1) == n - 1 && T->strnlen((char *)s, n + 1000) == n - 1);
@@ -604,7 +557,6 @@ guards:;
                 CHECK(sign(T->strcmp((char *)d, (char *)s)) == sign(strcmp((char *)d, (char *)s)));
             }
 
-            /* strings at the start of the mapping, before the low guard */
             unsigned char *s0 = ga, *d0 = gb;
 
             if (n - 1 < 12288) {
@@ -615,7 +567,6 @@ guards:;
                 CHECK(!T->strcmp((char *)s0, (char *)d0));
             }
 
-            /* sets ending at the guard */
             const size_t setlens[] = {1, 2, 3, 15, 16, 17, 31, 32, 33, 100};
 
             for (size_t k = 0; k < sizeof setlens / sizeof *setlens; k++) {
@@ -668,9 +619,6 @@ guards:;
         return;
     }
 
-    /* Two strings ending at different distances from their guards: the page
-       checks of the two pointers disagree, near the end of one page and far
-       from the end of the other. */
     phase = "page offsets";
     const size_t lens[] = {33, 40, 64, 65, 100, 127, 128, 129, 141, 200, 255, 256, 257, 353, 600, 4100};
 
@@ -689,7 +637,6 @@ guards:;
                 CHECK(sign(T->strcmp((char *)d, (char *)s)) == sign(strcmp((char *)d, (char *)s)));
                 memset(d, 0x55, n + 1);
                 CHECK(T->strcpy((char *)d, (char *)s) == (char *)d && !memcmp(d, s, n + 1));
-                /* strcat: a destination of its own length m, then s appended up to the guard */
                 size_t m = (n + gb_) % 40;
                 unsigned char *dd = gb + 12288 - gb_ - m - n - 2;
                 pattern(dd, m, 5);
@@ -699,14 +646,6 @@ guards:;
         }
     }
 
-    /* Every pair of page offsets of two pointers. The decisions of a two-pointer
-       function depend on both offsets at once (and on their bits: both_in_page
-       ORs them), so a sweep of one pointer with the other fixed misses cases. The
-       strings start in the middle page of a three-page mapping and may run into
-       the next one; the lengths pin the first-block logic, with every offset pair
-
-       for a few of them and every offset of the first pointer against every
-       thirteenth of the second for the rest. */
     phase = "offset pairs";
     {
         const size_t full_lens[] = {1, 33, 65};
@@ -727,15 +666,15 @@ guards:;
                         memcpy(d, s, n + 1);
                         CHECK(!T->strcmp((char *)s, (char *)d));
                         CHECK(!T->memcmp(s, d, n));
-                        d[n - 1] ^= 0x40; /* the last byte differs */
+                        d[n - 1] ^= 0x40;
                         CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
                         CHECK(sign(T->strcmp((char *)d, (char *)s)) == sign(strcmp((char *)d, (char *)s)));
                         CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
                         d[n - 1] ^= 0x40;
-                        d[0] ^= 0x40; /* the first byte differs */
+                        d[0] ^= 0x40;
                         CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
                         d[0] ^= 0x40;
-                        d[n] = 'x'; /* d longer than s */
+                        d[n] = 'x';
                         d[n + 1] = 0;
                         CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
                         memset(d, 0x55, n + 2);
@@ -747,8 +686,6 @@ guards:;
         }
     }
 
-    /* Every page offset of one pointer: the string ends before the guard when it
-       fits, else runs into the next page. */
     phase = "single offsets";
     {
         const size_t one_lens[] = {0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 95, 96, 127, 128, 129, 191, 192, 255, 256, 257, 383, 384, 511, 512, 513, 1000, 4095, 4096, 4097};
@@ -781,8 +718,6 @@ guards:;
             }
         }
 
-        /* and of the set: its load has page logic of its own; the set ends before
-           the guard when it fits the page, else runs into the next (mapped) one */
         unsigned char *gs2 = guard_pages(2);
 
         for (size_t os = 0; os < 4096; os++) {
@@ -844,13 +779,11 @@ guards:;
         CHECK(T->memset(d, v, n) == d);
         memset(ref, v, n);
         CHECK(!memcmp(d, ref, n));
-        /* overlap within a */
         long delta = (long)(rnd() % 2001) - 1000;
         unsigned char *od = s + delta;
         size_t span = n + (size_t)(delta < 0 ? -delta : delta);
         pattern(a, span + 8192, (unsigned)t);
         check_copy(od, s, n, ref, span);
-        /* sets */
         size_t m = rnd() % 40;
 
         if (t % 7 == 0) {
@@ -887,9 +820,8 @@ guards:;
     free(a); free(b); free(ref); free(ref2);
 }
 
-/* The slots of a table as an array, for the mixes. */
 #define NSLOTS (sizeof(struct str_table) / sizeof(void *))
-#define NSCALAR (offsetof(struct str_table, copy) / sizeof(void *)) /* the slots before the classes' */
+#define NSCALAR (offsetof(struct str_table, copy) / sizeof(void *))
 static void slots_of(const struct str_table *t, void **slots) {
     memcpy(slots, t, sizeof *t);
 }
@@ -898,20 +830,17 @@ static void table_of(struct str_table *t, void *const *slots) {
     memcpy(t, slots, sizeof *t);
 }
 
-/* Other hosts, as cpuid snapshots: the decisions are pure, so they can be made
-   here for machines this one is not. */
 #define B(i) (1u << (i))
-#define V2_ECX1 (B(0) | B(9) | B(13) | B(19) | B(20) | B(23))                     /* SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT */
-#define V3_ECX1 (V2_ECX1 | B(12) | B(22) | B(27) | B(28) | B(29))                /* FMA MOVBE OSXSAVE AVX F16C */
-#define V3_EBX7 (B(3) | B(5) | B(8))                                             /* BMI1 AVX2 BMI2 */
+#define V2_ECX1 (B(0) | B(9) | B(13) | B(19) | B(20) | B(23))
+#define V3_ECX1 (V2_ECX1 | B(12) | B(22) | B(27) | B(28) | B(29))
+#define V3_EBX7 (B(3) | B(5) | B(8))
 #define ERMS_EBX7 B(9)
-#define V4_EBX7 (V3_EBX7 | B(16) | B(17) | B(28) | B(30) | B(31))                /* AVX512 F DQ CD BW VL */
-#define V2_ECX81 B(0)                                                            /* LAHF/SAHF */
-#define V3_ECX81 (V2_ECX81 | B(5))                                               /* LZCNT */
+#define V4_EBX7 (V3_EBX7 | B(16) | B(17) | B(28) | B(30) | B(31))
+#define V2_ECX81 B(0)
+#define V3_ECX81 (V2_ECX81 | B(5))
 #define INTEL 0x756e6547, 0x49656e69, 0x6c65746e
 #define AMD 0x68747541, 0x69746e65, 0x444d4163
 
-/* The public entry points, through the dispatched table. */
 static void entries(void) {
     phase = "entry points";
     char s[64] = "hello, world", d[64];
@@ -928,19 +857,13 @@ static void entries(void) {
     printf("entry points: PASS %zu checks\n", checks);
 }
 
-/* derived.c once more, on the dispatched table: memmem and strstr on every
-   needle and haystack of small alphabets, plainly and behind a prefix that
-   spends the scan's budget (the rest found by two-way), on long and
-   periodic needles; every function on objects that end at a guard page;
-   the edges of each. */
 static void derived(void) {
     phase = "memmem and strstr, small alphabets";
     unsigned char *h = malloc(1 << 17), *nd = malloc(4096);
     CHECK(h && nd);
-    const size_t prefix = 200;   /* the needle's first byte, then one not in it: a place every other byte, none a match */
+    const size_t prefix = 200;
 
     for (int alpha = 0; alpha < 3; alpha++) {
-        /* {a, b}: needles up to 6 bytes, haystacks up to 10; {a, b, c}: 4 and 6; {0, 1}: NULs inside, memmem only */
         const unsigned char base = alpha == 2 ? 0 : 'a';
         const size_t k = alpha == 1 ? 3 : 2, maxn = alpha == 1 ? 4 : 6, maxh = alpha == 1 ? 6 : 10;
 
@@ -1028,7 +951,7 @@ static void derived(void) {
     unsigned char *g = guard_pages(2), *gd = guard_pages(2);
 
     for (size_t n = 0; n <= 300; n++) {
-        unsigned char *s = g + 8192 - n - 1, *d = gd + 8192 - n - 1;   /* the NULs the last mapped bytes */
+        unsigned char *s = g + 8192 - n - 1, *d = gd + 8192 - n - 1;
         pattern(s, n, (unsigned)n);
         s[n] = 0;
         CHECK(D(str_strnlen)((char *)s, n + 1000) == n);
@@ -1046,7 +969,6 @@ static void derived(void) {
             CHECK(D(str_strstr)((char *)s, (char *)s + n - nl) == (char *)naive_find(s, n, s + n - nl, nl));
         }
 
-        /* a place every other byte up to the guard: two-way finds the haystack's NUL by memchr as it goes */
         for (size_t i = 0; i < n; i++) {
             s[i] = i % 2 ? 'x' : 'a';
         }
@@ -1076,9 +998,6 @@ static void derived(void) {
     printf("derived: PASS %zu checks: memmem and strstr on small alphabets and periodic needles, guard pages, edges\n", checks);
 }
 
-/* The configuration a host of these facts is to get, by the rule and not by str_choose_for's code: its
-   own kind's where the fleet has the kind; else that of a kind which shares the most facts with it, of
-   those it executes (EXECUTES: the facts that are instructions), the later of equal ones. */
 static const struct str_config *config_of(unsigned facts) {
     const unsigned all = STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD;
     int best = -1, most = -1;
@@ -1103,8 +1022,6 @@ static const struct str_config *config_of(unsigned facts) {
     return &str_configs[str_kinds[best].config];
 }
 
-/* str_choose asked before the library's constructor has run, by one of the program's own ahead
-   of it: it makes the host's choice there and then */
 static const char *chosen_first;
 
 __attribute__((constructor(101))) static void choose_first(void) {
@@ -1122,7 +1039,6 @@ static void hosts(void) {
         {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42},
         {"ivy bridge", {0xd, INTEL, 0x306a9, V2_ECX1 | B(27) | B(28) | B(29), ERMS_EBX7, V2_ECX81, 0x7, 6144}, STR_SSE42 | STR_ERMS},
         {"bulldozer", {0xd, AMD, 0x600f12, V2_ECX1 | B(27) | B(28), 0, V2_ECX81, 0x7, 8192}, STR_SSE42 | STR_AMD},
-        /* an M1's Rosetta 2 (strbench's cpuid): a Westmere by its features, the sse2 configuration by str_select */
         {"rosetta", {0xd, INTEL, 0x206c0, 0x6ed8320f, 0x8, 0x21, 0x3, 0, 1}, STR_SSE42},
         {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
         {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS},
@@ -1157,19 +1073,15 @@ static void hosts(void) {
             exit(2);
         }
 
-        /* the whole choice from the snapshot: the configuration, its table as the host's
-           microarchitecture wants it (every slot one of the configurations' implementations of
-           the slot that the host runs), the parameters within what the kernels take */
         struct str_config chosen;
         struct str_params params;
         str_select(&machines[i].c, &chosen, &params);
-        int known = params.scan_tables == chosen.params.scan_tables; /* the threshold made with the configuration's table */
+        int known = params.scan_tables == chosen.params.scan_tables;
 
         for (size_t j = 0; j < NSLOTS; j++) {
             void *slots[NSLOTS], *fn;
             slots_of(&chosen.table, slots);
             fn = slots[j];
-            /* a class's may be the stores around the caches, put there for the host's L3 */
             int found = !fn || (j >= NSCALAR && (fn == (void *)chosen.table.copy_nt || fn == (void *)chosen.table.fill_nt));
 
             for (unsigned k = 0; k < str_nconfigs && !found; k++) {
@@ -1181,11 +1093,8 @@ static void hosts(void) {
             known &= found;
         }
 
-        /* and the classes: the kind's own, with the stores around the caches in those that begin at
-           the kind's share of this snapshot's L3 or past it, and at 1 MiB or past it; in none with
-           no L3 told or no share */
         const char *name = machines[i].name;
-        const struct str_config *kind = config_of(machines[i].c.translated ? bits & ~(unsigned)STR_SSE42 : bits); /* Rosetta's SSE4.2 is not taken */
+        const struct str_config *kind = config_of(machines[i].c.translated ? bits & ~(unsigned)STR_SSE42 : bits);
         struct str_table expect = kind->table;
         size_t l3 = (size_t)machines[i].c.l3_kib << 10;
         unsigned stores = 0;
@@ -1215,9 +1124,6 @@ static void hosts(void) {
         checks++;
     }
 
-    /* a configuration's classes, every case of the rule on configurations made here: no share, no
-       stores; a share of an L3 of 32 MiB (an eighth, 4 MiB: from the class that begins there; a
-       64th, 512 KiB: no lower than 1 MiB); of no L3 told: none */
     {
         struct str_config made = str_configs[0];
         const struct str_table *was = &str_configs[0].table;
@@ -1229,7 +1135,7 @@ static void hosts(void) {
         int shared = made.table.copy[21] == was->copy[21] && made.table.copy[22] == was->copy_nt && made.table.copy[63] == was->copy_nt &&
                      made.table.fill[19] == was->fill[19] && made.table.fill[20] == was->fill_nt && made.table.fill[63] == was->fill_nt;
         made = str_configs[0];
-        made.copy_nt_l3 = 4; /* and the two the other way round */
+        made.copy_nt_l3 = 4;
         made.fill_nt_l3 = 32;
         str_classes(&made, 32768);
         int swapped = made.table.copy[19] == was->copy[19] && made.table.copy[20] == was->copy_nt && made.table.fill[21] == was->fill[21] &&
@@ -1248,8 +1154,6 @@ static void hosts(void) {
         checks++;
     }
 
-    /* every feature bit missing on its own from a Zen 4: the level that needs it is
-       lost, the ones below stay (each test of the checks fails in turn) */
     const struct { int word; unsigned bit; unsigned keep; } one_missing[] = {
         {1, 0, STR_ERMS | STR_AMD}, {1, 9, STR_ERMS | STR_AMD}, {1, 19, STR_ERMS | STR_AMD}, {1, 20, STR_ERMS | STR_AMD},
         {1, 23, STR_ERMS | STR_AMD}, {1, 13, STR_ERMS | STR_AMD}, {3, 0, STR_ERMS | STR_AMD},
@@ -1275,20 +1179,16 @@ static void hosts(void) {
         checks++;
     }
 
-    /* the L3's size from what cpuid says of the caches (str_cpuid_read reads it all, str_l3_kib
-       believes what it may): an AMD's 0x8000001d, else its 0x80000006, anyone else's leaf 4 (a
-       Broadwell-EP's L1d, L1i, L2 and 55 MB of L3), and what does not tell */
     const struct str_cpuid amd = {0x10, AMD}, intel = {0x14, INTEL}, intel_old = {2, INTEL};
     const unsigned broadwell[24] = {0x21, 0x1c0003f, 63, 0x22, 0x1c0003f, 63, 0x43, 0x1c0003f, 511, 0x63, 0x4c0003f, 45055};
     unsigned no_l3[24];
 
-    for (int k = 0; k < 8; k++) { /* eight caches, none of the third level */
+    for (int k = 0; k < 8; k++) {
         no_l3[3 * k] = 0x43;
         no_l3[3 * k + 1] = 0x1c0003f;
         no_l3[3 * k + 2] = 511;
     }
 
-    /* an EPYC 7B12's (strbench's cpuid): 0x80000006 the package's 256 MB, 0x8000001d a CCX's 16 */
     const unsigned rome[24] = {0x4121, 0x1c0003f, 0x3f, 0x4122, 0x1c0003f, 0x3f, 0x4143, 0x1c0003f, 0x3ff, 0x1c163, 0x3c0003f, 0x3fff};
     const unsigned none[24] = {0};
     CHECK(str_l3_kib(&amd, 0x80000021u, 0x08009140u, broadwell, rome) == 16384);
@@ -1298,13 +1198,11 @@ static void hosts(void) {
     CHECK(str_l3_kib(&intel, 0x80000008u, 0, broadwell, rome) == 56320);
     CHECK(str_l3_kib(&intel, 0x80000008u, 0, no_l3, rome) == 0);
     CHECK(str_l3_kib(&intel_old, 0x80000008u, 0, broadwell, rome) == 0);
-    /* str_choose asked before the library's constructor ran (choose_first): the host's choice */
     CHECK(chosen_first && !strcmp(chosen_first, str_choose()->name));
     printf("hosts: PASS %zu machines\n", checks);
 }
 
 int main(void) {
-    /* every configuration the host can execute, then the host's own choice */
     unsigned host = str_host();
 
     for (unsigned i = 0; i < str_nconfigs; i++) {
@@ -1324,12 +1222,6 @@ int main(void) {
     printf("dispatched (%s): ", str_choose()->name);
     checks = 0;
     suite(2);
-    /* every slot of the first and of the best configuration replaced by every
-       other implementation the host can run, one at a time: the quick suite.
-       The others: the configurations' (their own copies of the entries, the
-       padded twins) and every candidate there is (str_candidates), whether a
-       configuration took it or not; and every kernel of the classes
-       (str_kernels) in every class it may hold, one kernel at a time */
     const struct str_config *bases[2] = {&str_configs[0], str_choose()};
     size_t mixes = 0;
     checks = 0;

@@ -1,12 +1,3 @@
-/*
- * memset of large blocks by non-temporal stores, as glibc 2.40 and later
- * fill from __x86_memset_non_temporal_threshold on: from the threshold the
- * head and the last 128 bytes by ordinary stores, 128 bytes a step by
- * vmovntdq between them, then an sfence; below it rep stosb from 4 KiB and
- * avx2's memset under that, called by name (in a table of --table this
- * kernel is the memset slot: str_memset would come back here).
- *   ntall (from 4 KiB), nt1m .. nt32m, ntnever   the threshold
- */
 #include <immintrin.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,9 +33,6 @@ static inline void *rep_fill(void *d, int c, size_t n) {
     return d;
 }
 
-/* the threshold from 4 KiB (where the library's huge path starts) to 32 MiB,
-   and never: the same wrapper without them, the base to compare with. From
-   4 KiB to the threshold rep stosb here, not the library's huge path */
 #define KERNEL(name, t) \
     void *kl_memset_avx2_##name(void *d, int c, size_t n) { \
         return n >= (t) ? nt_fill(d, c, n) : n >= 4096 ? rep_fill(d, c, n) : memset_avx2(d, c, n); \

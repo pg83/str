@@ -1,6 +1,3 @@
-"""The translation units of the library and the -march each is compiled with
-by an outside compiler (dev/coverage.py's gcc)."""
-
 UNITS = {
     'sse2': ['-march=x86-64'],
     'sse42': ['-march=x86-64-v2'],
@@ -13,7 +10,7 @@ UNITS = {
 
 
 def unit_of(path):
-    stem = str(path).rsplit('/', 1)[-1].split('.', 1)[0]   # evex.o, evex.c.o, libstr_evex.a, ours-evex.o
+    stem = str(path).rsplit('/', 1)[-1].split('.', 1)[0]
     for sep in ('-', '_'):
         stem = stem.rsplit(sep, 1)[-1]
     if stem not in UNITS:

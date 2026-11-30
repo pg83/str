@@ -1,17 +1,3 @@
-/*
- * workload.c: dev/lab/workload.py's workload made in C, byte for byte: the
- * same pools and traces from the same seeds. The stand carries this, not the
- * 65 MB of its file, and its numbers are on the lab's trace.
- *
- * workload.py draws everything from CPython's random module, so this is that
- * module where workload.py uses it: the Mersenne Twister and its seeding by
- * an int (Modules/_randommodule.c), random(), getrandbits() and the
- * algorithms of Lib/random.py over them (randrange, choice, choices, sample,
- * gauss, expovariate, randbytes), with the C library's log, exp, sqrt, sin
- * and cos as CPython calls them. Floating point only as Python's: no
- * contraction into FMA, every operation rounded where Python's is.
- * check_workload (build.py) compares the file this writes with workload.py's.
- */
 #pragma STDC FP_CONTRACT OFF
 #include <math.h>
 #include <stdint.h>
@@ -20,8 +6,6 @@
 #include <string.h>
 
 #include "dev/lab/workload.h"
-
-/* ---------------------------------------------------- CPython's random */
 
 enum { MT_N = 624, MT_M = 397 };
 
@@ -62,7 +46,6 @@ static uint32_t genrand(Rng *r) {
     return y;
 }
 
-/* random.Random(seed) for a seed of one 32-bit word: init_by_array([seed]) */
 static void rng_seed(Rng *r, uint32_t seed) {
     uint32_t *mt = r->mt;
     mt[0] = 19650218u;
@@ -76,7 +59,7 @@ static void rng_seed(Rng *r, uint32_t seed) {
     for (size_t k = MT_N; k; k--) {
         mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1664525u)) + seed + (uint32_t)j;
         i++;
-        j = 0; /* one word of key */
+        j = 0;
 
         if (i >= MT_N) {
             mt[0] = mt[MT_N - 1];
@@ -104,7 +87,7 @@ static double rnd_random(Rng *r) {
     return (a * 67108864.0 + b) * (1.0 / 9007199254740992.0);
 }
 
-static uint32_t getrandbits(Rng *r, int k) { /* 0 < k <= 32 */
+static uint32_t getrandbits(Rng *r, int k) {
     return genrand(r) >> (32 - k);
 }
 
@@ -119,7 +102,6 @@ static int bit_length(uint64_t n) {
     return k;
 }
 
-/* _randbelow_with_getrandbits: n > 0, below 2^32 here */
 static uint64_t randbelow(Rng *r, uint64_t n) {
     int k = bit_length(n);
     uint64_t x = getrandbits(r, k);
@@ -131,7 +113,6 @@ static uint64_t randbelow(Rng *r, uint64_t n) {
     return x;
 }
 
-/* randrange(stop), randrange(start, stop), randrange(start, stop, step) for step > 0 */
 static int64_t randrange(Rng *r, int64_t start, int64_t stop, int64_t step) {
     int64_t width = stop - start;
 
@@ -147,7 +128,6 @@ static uint64_t below(Rng *r, uint64_t n) {
     return randbelow(r, n);
 }
 
-/* randbytes(n): getrandbits(8n).to_bytes(n, 'little') */
 static void randbytes(Rng *r, uint8_t *out, size_t n) {
     size_t k = 8 * n;
 
@@ -188,7 +168,6 @@ static double expovariate(Rng *r, double lambd) {
     return -log(1.0 - rnd_random(r)) / lambd;
 }
 
-/* round(x) for a float, as CPython's: halfway cases to even */
 static double py_round(double x) {
     double y = round(x);
 
@@ -199,8 +178,6 @@ static double py_round(double x) {
     return y;
 }
 
-/* ---------------------------------------------------------- the workload */
-
 #define SRC_SIZE (8u << 20)
 #define WORK_SET (2u << 20)
 #define DST_SIZE (2u << 20)
@@ -209,11 +186,9 @@ static double py_round(double x) {
 #define TAIL_MAX (8u << 20)
 #define BIG (16u << 20)
 
-/* workload.py OPS: the record's op is its index */
 enum { O_MEMCPY, O_MEMMOVE, O_MEMMOVE_OVL, O_MEMSET, O_MEMCMP, O_STRLEN, O_STRCPY, O_STRCAT, O_STRCMP, O_STRSPN, O_STRCSPN, O_MEMCHR, O_MEMCPY_DST,
        O_BCMP, O_BCOPY, O_BZERO, O_MEMPCPY, O_STRNLEN, O_STRNCAT, O_STRLCPY, O_STRLCAT, O_STRPBRK, O_STRSEP, O_STRTOK, O_STRTOK_R, O_MEMMEM, O_STRSTR };
 
-/* MIX in its order, with the weights */
 static const struct { int op; const char *name; double w; } MIX[] = {
     {O_MEMCPY, "memcpy", 25.0}, {O_STRLEN, "strlen", 20.0}, {O_STRCMP, "strcmp", 12.0}, {O_MEMSET, "memset", 10.0}, {O_MEMCMP, "memcmp", 10.0},
     {O_STRCPY, "strcpy", 8.0}, {O_STRCSPN, "strcspn", 5.0}, {O_MEMMOVE, "memmove", 5.0}, {O_MEMCHR, "memchr", 5.0}, {O_STRSPN, "strspn", 3.0},
@@ -223,8 +198,7 @@ static const struct { int op; const char *name; double w; } MIX[] = {
 };
 #define NMIX ((int)(sizeof MIX / sizeof *MIX))
 
-static int primitive(int op) { /* workload.py PRIMITIVES */
-
+static int primitive(int op) {
     switch (op) {
     case O_MEMCPY: case O_MEMMOVE: case O_MEMSET: case O_MEMCMP: case O_STRLEN: case O_STRCPY: case O_STRCAT: case O_STRCMP: case O_STRSPN:
     case O_STRCSPN: case O_MEMCHR: case O_STRNLEN: return 1;
@@ -233,7 +207,6 @@ static int primitive(int op) { /* workload.py PRIMITIVES */
 }
 
 enum { K_STRING, K_MEMCPY, K_MEMMOVE, K_MEMCMP, K_MEMSET };
-/* LOGNORMAL: median, sigma of ln n, share of zero sizes */
 static const double LOGN[][3] = {{8, 1.2, 0.04}, {16, 1.8, 0.025}, {14, 1.3, 0.01}, {14, 0.95, 0.001}, {29, 1.6, 0.007}};
 
 static const uint8_t LETTERS[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
@@ -250,7 +223,7 @@ typedef struct { Obj *v; size_t len, cap; } Objs;
 typedef struct {
     Rng rng, tail;
     Pool src, dst, cat;
-    uint64_t sets[5]; /* ws d1 d2 d3 d4 */
+    uint64_t sets[5];
     Objs memcmp_, strlen_, strcmp_, strspn_, memchr_, strcat_, strncat_, strsep_, strtok_, strstr_, strcspn_;
     uint8_t buf[8192 + 64];
     int failed;
@@ -265,7 +238,7 @@ static void push(Objs *o, uint64_t n, uint64_t a, uint64_t b, uint64_t c) {
     o->v[o->len++] = (Obj){n, a, b, c};
 }
 
-static const Obj *pick(Gen *g, const Objs *o) { /* rng.choice(list) */
+static const Obj *pick(Gen *g, const Objs *o) {
     return &o->v[below(&g->rng, o->len)];
 }
 
@@ -273,7 +246,7 @@ static uint64_t place(Gen *g, Pool *p, const uint8_t *blob, size_t len) {
     p->pos += (size_t)below(&g->rng, 16);
 
     if (p->pos + len + 64 > p->size) {
-        g->failed = 1; /* workload.py: RuntimeError('pool full') */
+        g->failed = 1;
         return 0;
     }
 
@@ -398,8 +371,7 @@ static void objects(Gen *g) {
         push(&g->strncat_, m, n, a, slot);
     }
 
-    for (int op = 0; op < 2; op++) { /* strsep, strtok */
-
+    for (int op = 0; op < 2; op++) {
         for (int i = 0; i < 4096; i++) {
             uint64_t k = op ? min_u((uint64_t)expovariate(r, 1.0), 2) : 0, w = 0;
 
@@ -443,7 +415,7 @@ static void objects(Gen *g) {
 
     for (int i = 0; i < 4096; i++) {
         uint64_t n = draw(g, K_STRING);
-        int set = 1 + (int)below(r, 4); /* d1..d4 */
+        int set = 1 + (int)below(r, 4);
         static const uint8_t delim[5] = {0, ',', ';', '=', ','};
         text(g, b, n);
         b[n] = delim[set];
@@ -586,11 +558,10 @@ static WRec record(Gen *g, int op) {
 
     if (op == O_MEMCPY || op == O_MEMMOVE || op == O_MEMSET) {
         if (rnd_random(&g->tail) < 0.01) {
-            /* min(TAIL_MAX, max(4097, int(4096 / (1 - u)))): x may pass 2^64 as u nears 1 */
             double x = 4096 / (1 - rnd_random(&g->tail));
             uint64_t n = x >= (double)TAIL_MAX ? TAIL_MAX : x > 4097 ? (uint64_t)x : 4097;
             uint64_t a = SRC_SIZE + below(&g->tail, BIG - n), b = DST_SIZE + below(&g->tail, BIG - n);
-            q.op = (uint8_t)op; /* a memmove's tail is not an overlapping one */
+            q.op = (uint8_t)op;
             q.n = (uint32_t)n;
             q.b = b;
 
@@ -620,7 +591,6 @@ int workload_generate(Workload *w) {
     g->dst = (Pool){calloc(1, DST_SIZE), DST_SIZE, 0};
     g->cat = (Pool){calloc(1, DST_SIZE), DST_SIZE, 0};
     objects(g);
-    /* the mix: every call's function drawn first (choices), then the records */
     double cum[NMIX], total;
     cum[0] = MIX[0].w;
 
@@ -661,7 +631,6 @@ int workload_generate(Workload *w) {
         }
     }
 
-    /* the set scans on long strings with larger sets */
     if (g->src.pos < WORK_SET) {
         g->src.pos = WORK_SET;
     }
@@ -672,7 +641,7 @@ int workload_generate(Workload *w) {
         int64_t k = 8 + randrange(&g->rng, 0, 40, 1), n = 127, setsize = 21;
         uint8_t pool[127], picked[48], in[128] = {0};
 
-        if (k > 5) { /* 4 ** ceil(log(k * 3, 4)): the logarithm Python's, the power an int's */
+        if (k > 5) {
             setsize += (int64_t)1 << (2 * (int)ceil(log((double)(k * 3)) / log(4.0)));
         }
 

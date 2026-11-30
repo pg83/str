@@ -1,19 +1,10 @@
-"""x86-64 semantics over smt terms, for the instructions of the library.
-
-A State holds the registers as terms (vectors as lists of byte terms, lane 0
-the lowest address), the flags as Bool terms (None where an instruction left
-them undefined), memory as an array term, the path condition, and every
-load and store with its address and width: the prover's obligations. The
-stack lives apart, at known offsets from the entry's rsp (rsp0), where the
-library keeps it.
-"""
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import x86  # noqa: E402
-import smt as S  # noqa: E402
-from smt import const, var  # noqa: E402
+import x86
+import smt as S
+from smt import const, var
 
 GPR = {}
 for _i in range(16):
@@ -25,7 +16,7 @@ for _i, _n in enumerate(('ah', 'ch', 'dh', 'bh')):
     GPR[_n] = (x86.R64[_i], 8, 8)
 
 RET_MARK = 0xdead0000beef0000
-RSP0 = S.concat(var('rsp0_hi', 60), const(4, 8))  # the entry's rsp: 8 past a 16-byte boundary (SysV)
+RSP0 = S.concat(var('rsp0_hi', 60), const(4, 8))
 CALLEE_SAVED = ('rbx', 'rbp', 'r12', 'r13', 'r14', 'r15')
 
 
@@ -34,7 +25,7 @@ class Unsupported(Exception):
 
 
 class Fault(Exception):
-    """Replay: an access outside the mapped pages (a guard page natively)."""
+    pass
 
 
 class State:
@@ -46,26 +37,26 @@ class State:
         self.flags = {}
         self.mem = None
         self.pc = []
-        self.loads = []    # (addr, bytes, rip, cond): cond the lane's mask bit for a masked access, else TRUE
-        self.aligned = []  # (addr, alignment, rip)
-        self.requires = []  # (bad, what, rip): conditions an instruction's semantics here needs false (rep movs: no backward overlap)
-        self.stores = []   # (addr, bytes, rip, cond, lanes): lanes the values; rep stos: bytes a term, lanes [the byte]
-        self.stack = {}    # the replay's stack: offset from rsp0 -> byte
-        self.regions = []  # (base, array): memory at base + offset as array[offset]
-        self.cmem = None   # replay: (address, bytearray), the only memory there is
+        self.loads = []
+        self.aligned = []
+        self.requires = []
+        self.stores = []
+        self.stack = {}
+        self.regions = []
+        self.cmem = None
         self.steps = 0
         self.done = False
         self.trace = []
-        self.fresh = 'init_'  # the prefix of the variables a register read before any write gets
-        self.snaps = {}       # branch target -> the state at the path's first visit (loop heads, for induction)
-        self.gen = None       # the loop this state stands for every iteration of
-        self.front_lo = None  # the latest loop frontier: the bytes before it are its invariant's
-        self.front_bytes = []  # frontiers whose byte must be in the object (loads invariant A)
-        self.cover = []       # writers: (lo, hi, cond) index ranges of the object written right before the stores since
-        self.win = {}         # region -> (lo, hi, array): a loop's general memory, the array but in [lo, hi) (offsets)
-        self.aliases = []     # (pointer, region, offset): addresses from the pointer are in the region at offset + their distance from it
-        self.fork = 0         # --prefix: the decisions this path took at the first two-way branches
-        self.free = False     # past them (a loop's head, a contract, the prefix used up): every way its own
+        self.fresh = 'init_'
+        self.snaps = {}
+        self.gen = None
+        self.front_lo = None
+        self.front_bytes = []
+        self.cover = []
+        self.win = {}
+        self.aliases = []
+        self.fork = 0
+        self.free = False
 
     def copy(self):
         s = State.__new__(State)
@@ -81,15 +72,13 @@ class State:
         s.pc, s.loads, s.aligned, s.stores, s.trace = list(self.pc), list(self.loads), list(self.aligned), list(self.stores), list(self.trace)
         s.requires = list(self.requires)
         s.fork, s.free = self.fork, self.free
-        for k, v in self.__dict__.items():  # what a spec keeps on the path (its callees' answers): the copy's too
+        for k, v in self.__dict__.items():
             if k not in s.__dict__:
                 s.__dict__[k] = v
         return s
 
 
 def fresh_state(entry, args, regions=(), aliases=()):
-    """The state at a function's entry: args are terms for rdi, rsi, rdx, rcx,
-    r8, r9 in order; every other register a variable of its own."""
     st = State()
     st.rip = entry
     for r in x86.R64:
@@ -97,18 +86,17 @@ def fresh_state(entry, args, regions=(), aliases=()):
     for r, t in zip(('rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9'), args):
         st.gpr[r] = t
     st.gpr['rsp'] = RSP0
-    st.stack = {i: const(8, RET_MARK >> 8 * i & 0xff) for i in range(8)}  # the replay's stack (concrete runs)
+    st.stack = {i: const(8, RET_MARK >> 8 * i & 0xff) for i in range(8)}
     st.mem = S.mem_var('M')
     stack = S.mem_var('stack')
     for i in range(8):
         stack = S.store(stack, const(64, i), const(8, RET_MARK >> 8 * i & 0xff))
-    st.regions = list(regions) + [(RSP0, stack)]  # the stack: bytes like any memory, the return address at rsp0
+    st.regions = list(regions) + [(RSP0, stack)]
     st.aliases = list(aliases)
     return st
 
 
 def on_stack(st, addr):
-    """Whether addr is in the stack's region (the last one)."""
     if not st.regions or st.regions[-1][0] is not RSP0:
         return False
     r = region_of(st, addr)
@@ -146,8 +134,6 @@ def pop64(st):
     st.gpr['rsp'] = S.add(rsp, const(64, 8))
     return v
 
-
-# ------------------------------------------------------------- registers
 
 def vec_index(name):
     for p, n in (('xmm', 16), ('ymm', 32), ('zmm', 64)):
@@ -195,7 +181,6 @@ def read_vec(st, name):
 
 
 def write_vec(st, name, lanes, legacy=False):
-    """VEX and EVEX writes zero the lanes above the operand; legacy SSE keeps them."""
     n, width = vec_index(name)
     assert len(lanes) == width
     if legacy:
@@ -206,24 +191,18 @@ def write_vec(st, name, lanes, legacy=False):
 
 
 def write_k(st, name, v, width):
-    """A mask register written with width bits: the rest zeroed."""
     st.k[name] = S.zext(v, 64) if v.w < 64 else v
 
 
 def to_bv(lanes):
-    """Byte lanes as one vector, lane 0 least significant."""
     return S.concat(*reversed(lanes))
 
 
 def bits(bools):
-    """Bools as a bit-vector, the first least significant."""
     return S.concat(*[S.bit(b) for b in reversed(bools)])
 
 
-# ------------------------------------------------------------- memory
-
 class Image:
-    """The linked library: its sections by address, its symbols."""
 
     def __init__(self, path):
         import elf
@@ -238,7 +217,7 @@ class Image:
                 self.names.setdefault(s.value, s.name)
         self.text = next(s for s in self.sections if s.name == '.text')
         self.cache = {}
-        self.overrides = {}  # address -> byte: the table a configuration installs
+        self.overrides = {}
 
     def section_at(self, a):
         for s in self.sections:
@@ -270,7 +249,6 @@ def addends(t):
 
 
 def offset_from(addr, base):
-    """addr - base when addr is a sum with base as one of its terms, else None."""
     terms = addends(addr)
     if base not in terms:
         return None
@@ -282,8 +260,6 @@ def offset_from(addr, base):
 
 
 def rounded(addr):
-    """The pointers addr rounds down, each with the rest of the sum: (x, rest)
-    for addr = (x & mask) + rest."""
     f, c = S.linear(addr)
     out = []
     for x, k in f.items():
@@ -293,18 +269,15 @@ def rounded(addr):
 
 
 def region_of(st, addr):
-    """(index, offset) of addr's region, or None. An address that is no sum
-    with a base in it (rounded down, say) belongs to the one region whose
-    base it depends on, at addr - base."""
     for k, (base, arr) in enumerate(st.regions):
         off = offset_from(addr, base)
         if off is not None:
             return k, off
-    for p, k, poff in st.aliases:  # another pointer into a region (memmove's source: d's memory at s - d's base)
+    for p, k, poff in st.aliases:
         off = offset_from(addr, p)
         if off is not None:
             return k, S.add(poff, off)
-    for x, rest in rounded(addr):  # a pointer rounded down, plus an offset (no other region's base added in): its region
+    for x, rest in rounded(addr):
         r = region_of(st, x)
         if r is not None and not any(offset_from(rest, b) is not None for k, (b, _) in enumerate(st.regions) if k != r[0]):
             return r[0], S.sub(addr, st.regions[r[0]][0])
@@ -319,8 +292,6 @@ def region_of(st, addr):
 
 
 def byte(st, addr):
-    """The byte at addr: in a region, an element of the region's array at the
-    offset from its base (the solver then compares offsets, not addresses)."""
     r = region_of(st, addr)
     if r is not None:
         return S.select(st.regions[r[0]][1], r[1])
@@ -337,10 +308,6 @@ def write_byte(st, addr, v):
 
 
 def call_return(st, rax, prefix):
-    """The state after a call whose effect the caller's proof takes from
-    the callee's contract: the caller-saved registers, vectors, masks and
-    flags unknown (a new prefix for their variables), rax the answer, the
-    return address popped."""
     st.fresh = prefix
     for r in ('rcx', 'rdx', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11'):
         st.gpr[r] = var(prefix + r, 64)
@@ -353,8 +320,6 @@ def call_return(st, rax, prefix):
 
 
 def slot_guess(st, addr):
-    """The 8 bytes at addr read past every store at another or a computed
-    place and every window: a constant to check, or None."""
     out = []
     for i in range(8):
         r = region_of(st, S.add(addr, const(64, i)))
@@ -373,21 +338,18 @@ def slot_guess(st, addr):
 
 
 def stack_offset(st, addr):
-    """addr as rsp0 + offset, or None (the replay's stack)."""
     off = offset_from(addr, RSP0)
     return S.signed(off) if off is not None and S.is_const(off) else None
 
 
 def load(m, st, addr, n, rip, conds=None):
-    """n bytes at addr as lanes; conds: a masked load's lane conditions (a
-    lane masked off is not read: no fault, no obligation)."""
     off = stack_offset(st, addr) if st.cmem is not None else None
     if off is not None:
         if any(off + i not in st.stack for i in range(n)):
             raise Fault('a load of the stack not written at rsp0%+d' % off)
         return [st.stack[off + i] for i in range(n)]
     sec = m.image.section_at(addr.val) if S.is_const(addr) else None
-    if sec is not None and not sec.flags & 1:  # the image's constants; a writable one (strtok's state) is memory like any other
+    if sec is not None and not sec.flags & 1:
         return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
     if st.cmem is not None:
         base, buf = st.cmem
@@ -395,7 +357,7 @@ def load(m, st, addr, n, rip, conds=None):
             raise Fault('load of %d bytes at %r from %#x' % (n, addr, rip))
         o = addr.val - base
         return [const(8, b) for b in buf[o:o + n]]
-    if on_stack(st, addr):  # the function's own frame: no obligation
+    if on_stack(st, addr):
         return [byte(st, S.add(addr, const(64, i))) for i in range(n)]
     if conds is None:
         st.loads.append((addr, n, rip, S.TRUE))
@@ -409,19 +371,10 @@ def load(m, st, addr, n, rip, conds=None):
 
 
 def within(x, o, n):
-    """x one of the n offsets from o (modulo 2^64, as the memory has them; n a
-    number or a term)."""
     return S.ult(S.sub(x, o), n if isinstance(n, S.T) else const(64, n))
 
 
 def window_load(m, st, addr, n):
-    """A load clear of the stores since the region's memory was last set (at
-    the entry, or at a loop's general state; and clear of that state's
-    window): the bytes of the memory under them, one query instead of a
-    case split in every lane (memmove's source read after stores that may
-    overlap it). Deeper first: clear of the stores and windows under that
-    too (an earlier loop's, the memory at the entry under them all), then
-    the memory under this state's own. j: any byte of the load."""
     r = region_of(st, addr)
     if r is None or m.decide is None:
         return None
@@ -433,7 +386,7 @@ def window_load(m, st, addr, n):
         hit = [S.and_(S.ule(lo, x), S.ult(x, hi))]
     else:
         arr = st.regions[k][1]
-        while arr.op == 'store':  # the memory before the stores since
+        while arr.op == 'store':
             arr = arr.args[0]
         if arr is st.regions[k][1]:
             return None
@@ -479,7 +432,7 @@ def store_bytes(m, st, addr, lanes, rip, conds=None):
                 raise Fault('store at %#x from %#x' % (a.val, rip))
             buf[a.val - base] = b.val
         return
-    if on_stack(st, addr):  # the function's own frame: written, nothing past it (the return address, the caller's frame)
+    if on_stack(st, addr):
         last = S.sub(S.add(addr, const(64, len(lanes) - 1)), RSP0)
         st.requires.append((S.sle(const(64, 0), last), 'a store to the stack at or past the return address', rip))
         for i, b in enumerate(lanes):
@@ -502,15 +455,11 @@ def store_bytes(m, st, addr, lanes, rip, conds=None):
 
 
 def copy_bytes(m, st, dst, src, count, rip):
-    """rep movsb forward: count (a term) bytes from src to dst. Within one
-    region too, where the destination must not start inside the source
-    (byte by byte forward, it would read bytes it wrote): then every byte
-    written is the source's as it was."""
     if st.cmem is not None:
         base, buf = st.cmem
         if not all(S.is_const(x) for x in (dst, src, count)):
             raise Fault('rep movs with unknown operands at %#x' % rip)
-        for i in range(count.val):  # byte by byte, forward, as the instruction does
+        for i in range(count.val):
             s, d = src.val + i, dst.val + i
             if not (base <= s < base + len(buf) and base <= d < base + len(buf)):
                 raise Fault('rep movs out of the pages at %#x' % rip)
@@ -524,14 +473,13 @@ def copy_bytes(m, st, dst, src, count, rip):
     (kd, dlo), (ks, slo) = rd, rs
     old, srcarr = st.regions[kd][1], st.regions[ks][1]
     st.loads.append((src, count, rip, S.TRUE))
-    st.stores.append((dst, count, rip, S.TRUE, ('movs', src, srcarr, slo)))  # the source's memory as the copy found it
+    st.stores.append((dst, count, rip, S.TRUE, ('movs', src, srcarr, slo)))
     x = var('xm%d' % len(st.stores), 64)
     body = S.ite(S.and_(S.ule(dlo, x), S.ult(x, S.add(dlo, count))), S.select(srcarr, S.add(S.sub(x, dlo), slo)), S.select(old, x))
     st.regions[kd] = (st.regions[kd][0], S.lam(x, body))
 
 
 def fill_bytes(m, st, addr, count, v, rip):
-    """rep stosb: count (a term) bytes v from addr."""
     if st.cmem is not None:
         base, buf = st.cmem
         if not (S.is_const(addr) and S.is_const(count) and S.is_const(v)) or not base <= addr.val <= addr.val + count.val <= base + len(buf):
@@ -557,17 +505,13 @@ def mem_addr(st, j, mem):
     return a
 
 
-# ------------------------------------------------------------- operands
-
 def opw(o):
-    """An operand's width in bits."""
     if o['kind'] == 'Memory':
         return o['mem']['size'] * 8
     return o['size']
 
 
 def op_value(m, st, j, o, w):
-    """A general-purpose operand as a w-bit term."""
     if o['kind'] == 'Register':
         return read_reg(st, o['reg'])
     if o['kind'] == 'Immediate':
@@ -597,8 +541,6 @@ def vec_operand(m, st, j, o, nbytes, aligned=False):
         st.aligned.append((addr, nbytes, j['offset']))
     return load(m, st, addr, nbytes, j['offset'])
 
-
-# ------------------------------------------------------------- flags
 
 def flags_logic(st, r):
     st.flags = {'CF': S.FALSE, 'OF': S.FALSE, 'ZF': S.is_zero(r), 'SF': S.msb(r), 'PF': None}
@@ -640,17 +582,11 @@ def tzcnt(x):
     return r
 
 
-# ------------------------------------------------------------- execution
-
 CC = set(x86.CC)
 MASKED = {'vmovdqu8', 'vmovdqu64', 'vmovdqu32', 'vmovdqa64', 'vmovdqa32', 'vpcmpb', 'vpcmpub', 'vpcmpeqb', 'vptestnmb', 'vptestmb'}
 
 
 def consecutive(lanes):
-    """(array, offset) when lane c is the array's byte at offset + c for
-    every c (a block loaded from one region), else None: a shuffle by an
-    index the code computes then reads its byte at offset + index, one
-    select, the same byte as the 16-way choice among the lanes."""
     x = lanes[0]
     if x.op != 'select':
         return None
@@ -662,11 +598,6 @@ def consecutive(lanes):
 
 
 def shuffle_index(x):
-    """A pshufb index lane as (guard, k): the lane is 0 where guard, else the
-    half's byte k. The page-safe load's index a | (a > 15 ? 0xff : 0)
-    (pcmpgtb and por: the lanes past the block's end made negative) is 0
-    exactly where a is not in [0, 15] (a negative a has the top bit, one
-    past 15 the mask's): guard a > 15 unsigned, k = a itself there."""
     if x.op == 'or':
         for a, m in (x.args, x.args[::-1]):
             if m.op == 'ite' and m.args[1] is const(8, 0xff) and m.args[2] is const(8, 0) and m.args[0].op == 'slt' and \
@@ -676,8 +607,6 @@ def shuffle_index(x):
 
 
 def low_of(t):
-    """(p, j): t is p's low j bits, zero above (p & 15 through the 32-bit
-    and of its low half and an extract to a byte), else None."""
     if t.op == 'and' and S.is_const(t.args[1]):
         m = t.args[1].val
         j = m.bit_length()
@@ -694,10 +623,6 @@ def low_of(t):
 
 
 def index64(k):
-    """zext(k) to 64 bits for a shuffle's byte index k in [0, 15]: a pointer's
-    low bits plus a constant (the page-safe load's iota + (p & 15)) as
-    (p & 15) + the constant, both below 16, so no carry; the block's
-    address plus it then folds to p plus the constant (merge_masks)."""
     f, c = S.linear(k)
     if len(f) == 1:
         (x, v), = f.items()
@@ -710,9 +635,6 @@ def index64(k):
 
 
 def merge_masks(t):
-    """A sum with p & m1 and p & m2 at the same coefficient, m1 and m2
-    disjoint, as one p & (m1 | m2), p itself when that is all of p's bits:
-    an aligned block's address plus the pointer's low bits is the pointer."""
     f, c = S.linear(t)
     groups = {}
     for x, v in f.items():
@@ -738,14 +660,12 @@ def merge_masks(t):
 
 
 def zero_or(t):
-    """(g, y) for a lane ite(g, 0, y) (a shuffle's lane past its block), else (FALSE, t)."""
     if t.op == 'ite' and t.args[1] is const(t.w, 0):
         return t.args[0], t.args[2]
     return S.FALSE, t
 
 
 def lane_conds(st, j, n):
-    """A masked instruction's lane conditions, or None unmasked."""
     k = j.get('op_mask')
     if k in (None, 'none'):
         return None
@@ -754,9 +674,6 @@ def lane_conds(st, j, n):
 
 
 def backward_targets(image, entry):
-    """The targets of the backward branches within a function in the code
-    reachable from entry: every cycle of a linear layout has one, so a path
-    meets one of them before it goes round any loop."""
     spans = sorted((a, a + image.sizes.get(n, 0)) for n, a in image.symbols.items() if image.sizes.get(n))
     def inside(a):
         lo = max((s for s in spans if s[0] <= a), default=None)
@@ -782,7 +699,6 @@ def backward_targets(image, entry):
 
 
 def branch_targets(image):
-    """Every direct branch target in the code: a linear sweep of each function."""
     out = set()
     t = image.text
     for name, start in image.symbols.items():
@@ -805,13 +721,11 @@ def branch_targets(image):
 class Machine:
     def __init__(self, image, bmi=True):
         self.image = image
-        self.bmi = bmi  # False: tzcnt runs as bsf (a CPU without BMI1, the sse2 and sse42 configurations' targets)
+        self.bmi = bmi
         self.fresh_n = 0
-        self.decide = None  # (state, bad) -> whether the path's conditions rule bad out: the prover's solver
+        self.decide = None
 
     def step(self, st):
-        """Execute one instruction: [(state, condition)] successors, where a
-        conditional branch gives two with their conditions (TRUE otherwise)."""
         j = self.image.decode(st.rip)
         st.steps += 1
         mn = j['mnemonic']
@@ -819,7 +733,7 @@ class Machine:
         nxt = j['offset'] + j['len']
         if j.get('op_mask') not in (None, 'none') and mn not in MASKED:
             raise Unsupported('%s with a mask at %#x' % (mn, st.rip))
-        if mn.startswith('nop') or mn in ('endbr64', 'sfence'):  # sfence: the non-temporal stores ordered before the later ones, one thread's state as it was
+        if mn.startswith('nop') or mn in ('endbr64', 'sfence'):
             st.rip = nxt
             return [(st, S.TRUE)]
         if mn == 'ret':
@@ -827,7 +741,7 @@ class Machine:
             if S.is_const(target) and target.val == RET_MARK:
                 st.done = True
                 return [(st, S.TRUE)]
-            if not S.is_const(target) and self.decide is not None:  # stores at computed places since (a frame aligned down): the slot's bytes past them, if they are all
+            if not S.is_const(target) and self.decide is not None:
                 guess = slot_guess(st, S.sub(st.gpr['rsp'], const(64, 8)))
                 if guess is not None and self.decide(st, S.not_(S.eq(target, guess))):
                     target = guess
@@ -871,7 +785,6 @@ class Machine:
         st.rip = nxt
         return [(st, S.TRUE)]
 
-    # --- general purpose
     def i_mov(self, st, j, ops):
         w = ops[0]['size'] if ops[0]['kind'] == 'Register' else ops[0]['mem']['size'] * 8
         op_store(self, st, j, ops[0], op_value(self, st, j, ops[1], w))
@@ -904,8 +817,6 @@ class Machine:
         write_reg(st, ops[0]['reg'], r)
 
     def _bt(self, st, j, ops, fn):
-        """bt/bts/btr/btc on a register: the bit (offset mod the width) into
-        CF, then the bit set, cleared or flipped."""
         if ops[0]['kind'] != 'Register':
             raise Unsupported('%s on memory at %#x' % (j['mnemonic'], st.rip))
         w = opw(ops[0])
@@ -935,7 +846,6 @@ class Machine:
         write_reg(st, ops[0]['reg'], pop64(st))
 
     def i_andn(self, st, j, ops):
-        """andn r1, r2, r3: r1 = ~r2 & r3."""
         w = opw(ops[0])
         r = S.band(S.bnot(op_value(self, st, j, ops[1], w)), op_value(self, st, j, ops[2], w))
         st.flags = {'ZF': S.is_zero(r), 'SF': S.msb(r), 'CF': S.FALSE, 'OF': S.FALSE, 'PF': None}
@@ -948,13 +858,13 @@ class Machine:
         st.flags = {'ZF': S.is_zero(r), 'SF': S.msb(r), 'CF': cf(x), 'OF': S.FALSE, 'PF': None}
         write_reg(st, ops[0]['reg'], r)
 
-    def i_blsr(self, st, j, ops):  # x & (x - 1): the lowest set bit cleared
+    def i_blsr(self, st, j, ops):
         self._bls(st, j, ops, S.band, S.is_zero)
 
-    def i_blsmsk(self, st, j, ops):  # x ^ (x - 1): up to the lowest set bit
+    def i_blsmsk(self, st, j, ops):
         self._bls(st, j, ops, S.bxor, S.is_zero)
 
-    def i_blsi(self, st, j, ops):  # x & -x: the lowest set bit
+    def i_blsi(self, st, j, ops):
         self._bls(st, j, ops, lambda x, xm1: S.band(x, S.neg(x)), lambda x: S.not_(S.is_zero(x)))
 
     def _movs(self, st, j, ops):
@@ -987,9 +897,9 @@ class Machine:
 
     def _cmov(self, st, j, ops, cc):
         w = opw(ops[0])
-        src = op_value(self, st, j, ops[1], w)  # read (and loaded from memory) whatever the condition
+        src = op_value(self, st, j, ops[1], w)
         old = read_reg(st, ops[0]['reg'])
-        write_reg(st, ops[0]['reg'], S.ite(condition(st, cc), src, old))  # a 32-bit cmov zero-extends either way: write_reg does
+        write_reg(st, ops[0]['reg'], S.ite(condition(st, cc), src, old))
 
     def i_movzx(self, st, j, ops):
         w = opw(ops[0])
@@ -1005,7 +915,7 @@ class Machine:
     i_movzb = i_movzw = i_movzbl = i_movzwl = i_movzx
     i_movsw = i_movsx
 
-    def i_movsb(self, st, j, ops):  # the AT&T name of both movsx from a byte and the string move
+    def i_movsb(self, st, j, ops):
         (self.i_movsx if ops else self._movs)(st, j, ops)
 
     def _alu(self, st, j, ops, fn, flags, store=True):
@@ -1053,8 +963,6 @@ class Machine:
         write_reg(st, ops[0]['reg'], r)
 
     def i_bsf(self, st, j, ops):
-        """The lowest set bit; with a zero source the destination is left
-        undefined (an unknown value here) and ZF set."""
         w = opw(ops[0])
         x = op_value(self, st, j, ops[1], w)
         self.fresh_n += 1
@@ -1063,13 +971,11 @@ class Machine:
         write_reg(st, ops[0]['reg'], r)
 
     def i_bsr(self, st, j, ops):
-        """The highest set bit; with a zero source the destination is left
-        undefined (an unknown value here) and ZF set."""
         w = opw(ops[0])
         x = op_value(self, st, j, ops[1], w)
         self.fresh_n += 1
         r = var('%sbsr%d' % (st.fresh, self.fresh_n), w)
-        for i in range(w):  # the last match wins: the highest set bit
+        for i in range(w):
             r = S.ite(S.is_zero(S.extract(x, i, i)), r, S.const(w, i))
         st.flags = {'ZF': S.is_zero(x), 'CF': None, 'SF': None, 'OF': None, 'PF': None}
         write_reg(st, ops[0]['reg'], r)
@@ -1088,7 +994,7 @@ class Machine:
         else:
             n = S.band(S.zext(read_reg(st, cnt['reg']), w), const(w, 63 if w == 64 else 31))
             r = fn(a, n)
-            st.flags = {'CF': None, 'ZF': None, 'SF': None, 'OF': None, 'PF': None}  # unchanged for a count of 0: not modelled
+            st.flags = {'CF': None, 'ZF': None, 'SF': None, 'OF': None, 'PF': None}
         op_store(self, st, j, ops[0], r)
 
     def i_shr(self, st, j, ops):
@@ -1115,7 +1021,6 @@ class Machine:
     def i_sarx(self, st, j, ops):
         self._shiftx(st, j, ops, S.ashr)
 
-    # --- mask registers
     def _kmov(self, st, j, ops, width):
         d, s = ops
         if s['kind'] == 'Register' and s['reg'].startswith('k') and s['reg'][1:].isdigit():
@@ -1154,7 +1059,6 @@ class Machine:
     def i_kortestw(self, st, j, ops):
         self._kortest(st, j, ops, 16)
 
-    # --- vectors
     def _width(self, ops):
         for o in ops:
             if o['kind'] == 'Register' and vec_index(o['reg']):
@@ -1195,7 +1099,7 @@ class Machine:
 
     i_vmovdqa32 = i_vmovdqa = i_vmovaps = i_movdqa = i_movaps = i_vmovdqa64
 
-    def i_vmovntdq(self, st, j, ops):  # a non-temporal store: a store to memory, aligned (#GP otherwise); the order sfence gives
+    def i_vmovntdq(self, st, j, ops):
         self._vmov(st, j, ops, True)
 
     i_movntdq = i_vmovntdq
@@ -1217,7 +1121,7 @@ class Machine:
         conds = lane_conds(st, j, n)
         a = vec_operand(self, st, j, ops[1], n)
         if ops[2]['kind'] == 'Memory' and conds is not None:
-            b = load(self, st, mem_addr(st, j, ops[2]['mem']), n, j['offset'], conds)  # EVEX: no fault for a lane masked off
+            b = load(self, st, mem_addr(st, j, ops[2]['mem']), n, j['offset'], conds)
         else:
             b = vec_operand(self, st, j, ops[2], n)
         bs = [pred(x, y) for x, y in zip(a, b)]
@@ -1285,7 +1189,7 @@ class Machine:
         a = vec_operand(self, st, j, ops[0 if legacy else 1], n)
         b = vec_operand(self, st, j, ops[1 if legacy else 2], n, aligned=legacy)
         out = []
-        for lane in range(0, n, 16):  # per 128-bit lane: the low 8 bytes of each, interleaved
+        for lane in range(0, n, 16):
             for i in range(8):
                 out += [a[lane + i], b[lane + i]]
         write_vec(st, ops[0]['reg'], out, legacy)
@@ -1328,7 +1232,6 @@ class Machine:
             b = load(self, st, mem_addr(st, j, s['mem']), 1, j['offset'])[0]
         write_vec(st, ops[0]['reg'], [b] * n)
 
-    # --- byte arithmetic, shuffles, halves, the SSE4.2 string compare (strspn and strcspn)
     def i_paddb(self, st, j, ops):
         self._lanewise(st, j, ops, S.add)
 
@@ -1341,8 +1244,6 @@ class Machine:
     i_vpaddb, i_vpsubb, i_vpcmpgtb = i_paddb, i_psubb, i_pcmpgtb
 
     def i_pblendvb(self, st, j, ops):
-        """A lane from the second source where the mask's lane has its top
-        bit (legacy: the mask is xmm0)."""
         n = self._width(ops)
         if len(ops) == 4:
             a, b, m, legacy = vec_operand(self, st, j, ops[1], n), vec_operand(self, st, j, ops[2], n), vec_operand(self, st, j, ops[3], n), False
@@ -1353,8 +1254,6 @@ class Machine:
     i_vpblendvb = i_pblendvb
 
     def i_pshufb(self, st, j, ops):
-        """Each lane the byte of its 128-bit half the index's low four bits
-        name, 0 where the index has its top bit."""
         n = self._width(ops)
         legacy = len(ops) == 2
         a = vec_operand(self, st, j, ops[0 if legacy else 1], n)
@@ -1364,7 +1263,7 @@ class Machine:
             half = a[i // 16 * 16:i // 16 * 16 + 16]
             zero, k = shuffle_index(x)
             run = None if S.is_const(k) else consecutive(half)
-            if run is not None:  # the half one array's 16 bytes in a row (a block loaded): the lane its byte at k
+            if run is not None:
                 v = S.select(run[0], merge_masks(S.add(run[1], index64(k))))
             else:
                 v = half[15]
@@ -1428,20 +1327,13 @@ class Machine:
         write_vec(st, ops[0]['reg'], a)
 
     def _pcmpistr(self, st, j, ops):
-        """pcmpistri/m with unsigned bytes and 'equal any' (Intel SDM 4.1):
-        the implicit lengths (up to the first NUL of each), bit i of the
-        result where text byte i (i before the text's length) equals a set
-        byte before the set's length; the polarity; the flags: CF a bit set,
-        ZF the text has a NUL, SF the set has one, OF bit 0."""
         imm = ops[2]['imm']
         if imm & 3 or imm >> 2 & 3:
             raise Unsupported('pcmpistr mode %#x at %#x' % (imm, st.rip))
         a = read_vec(st, ops[0]['reg'])[:16]
-        b = vec_operand(self, st, j, ops[1], 16)  # no alignment needed
-        nul_before = lambda xs, i: S.or_(*[S.is_zero(x) for x in xs[:i]])  # noqa: E731
-        va = [S.not_(nul_before(a, i + 1)) for i in range(16)]  # byte i before the first NUL
-        # a text lane ite(g, 0, y) (the page-safe load's lanes past its block): NUL where g, else y's
-        # tests, so that "y is a valid byte of the set" is a term of y alone (the lane lemma's)
+        b = vec_operand(self, st, j, ops[1], 16)
+        nul_before = lambda xs, i: S.or_(*[S.is_zero(x) for x in xs[:i]])
+        va = [S.not_(nul_before(a, i + 1)) for i in range(16)]
         gb = [zero_or(x) for x in b]
         zb = [S.or_(g, S.is_zero(y)) for g, y in gb]
         vb = [S.not_(S.or_(*zb[:i + 1])) for i in range(16)]
@@ -1480,8 +1372,6 @@ class Machine:
             self.i_pcmpeqb(st, j, ops)
 
     def _pcmpeq_wide(self, st, j, ops, e):
-        """pcmpeq of e-byte elements: an element's lanes all ones where the
-        elements are equal (vpcmpeqd x, x, x: all ones)."""
         if ops[0]['kind'] == 'Register' and ops[0]['reg'].startswith('k'):
             raise Unsupported('%s into a mask register' % j['mnemonic'])
         n = self._width(ops)
@@ -1506,8 +1396,6 @@ class Machine:
     i_vpcmpeqw, i_vpcmpeqd, i_vpcmpeqq = i_pcmpeqw, i_pcmpeqd, i_pcmpeqq
 
     def i_vpternlogd(self, st, j, ops):
-        """Each bit the imm8 entry its three source bits index: a (the
-        destination's old value) the high one, then b, then c."""
         if j.get('op_mask') not in (None, 'none'):
             raise Unsupported('vpternlog with a mask at %#x' % st.rip)
         n = self._width(ops)
@@ -1550,7 +1438,6 @@ class Machine:
     i_vpandn = i_vpandnd = i_vpandnq = i_pandn
 
     def i_ptest(self, st, j, ops):
-        """ZF: no bit set in both; CF: none in the source alone."""
         n = self._width(ops)
         legacy = j.get('encoding') == 'Legacy'
         a = vec_operand(self, st, j, ops[0], n)

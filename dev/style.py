@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""The mechanical part of STYLE.md that this project applies, and nothing
-else: braces around every control-statement body, no braced body on one
-line, and the blank lines as the std library places them. Pointer spacing,
-line length and the like are left as written.
-
-    style.py [--check] [FILE ...]      default: every tracked .c and .h
-
-Braces:
-  - every if, else, for and while body is braced, on its own lines;
-  - a function defined on one line is spread over lines, one statement each.
-Blank lines (the shape of std):
-  - none right after an opening brace, none right before a closing one, never two;
-  - one after a block's closing brace, unless the next line closes another or is
-    the else of this one;
-  - one before a control statement that follows other code; a comment, a label
-    or a NO_UNROLL right in front of the statement goes with it;
-  - one between definitions at the top level.
---check: exit 1 if any file would change."""
 import re
 import subprocess
 import sys
@@ -37,7 +19,6 @@ def tracked_sources(arguments):
 
 
 def split_statements(body):
-    """Top-level statements of a one-line body: split at ; outside parentheses and strings."""
     out, depth, cur, quote = [], 0, '', None
     for ch in body:
         cur += ch
@@ -60,8 +41,6 @@ def split_statements(body):
 
 
 def spread_functions(lines):
-    """A function on one line spread over lines; a function's opening brace on a
-    line of its own attached to the signature."""
     out = []
     i = 0
     while i < len(lines):
@@ -83,7 +62,6 @@ def spread_functions(lines):
 
 
 def block_end(lines, i):
-    """Index of the line closing the braced block that opens on lines[i]."""
     depth = 0
     for k in range(i, len(lines)):
         depth += lines[k].count('{') - lines[k].count('}')
@@ -93,7 +71,6 @@ def block_end(lines, i):
 
 
 def condition_end(lines, i, col):
-    """(line index, column after the closing parenthesis) of the condition that opens at lines[i][col]."""
     depth = 0
     k, c = i, col
     while k < len(lines):
@@ -113,13 +90,10 @@ def condition_end(lines, i, col):
 
 
 def code_of(line):
-    """The line without a trailing comment."""
     return re.sub(r'\s*(/\*.*?\*/|//.*)\s*$', '', line)
 
 
 def statement_end(lines, i):
-    """Index of the last line of the statement starting at lines[i]: lines until one ends in ;
-    (a trailing comment aside) with parentheses balanced (a split call)."""
     depth = 0
     k = i
     while k < len(lines):
@@ -132,7 +106,6 @@ def statement_end(lines, i):
 
 
 def brace_bodies(lines):
-    """One pass: the first unbraced control body found gets its braces. Returns (lines, changed)."""
     for i, line in enumerate(lines):
         m = CONTROL.match(line)
         if not m or line.lstrip().startswith(('#', '/*', '//', '*')):
@@ -155,7 +128,7 @@ def brace_bodies(lines):
             body_start = cond_line + 1
             nested = STARTS_CONTROL.match(lines[body_start]) or lines[body_start].lstrip().startswith('else')
             if nested and not lines[body_start].rstrip().endswith('{'):
-                continue   # a nested header still without braces: it gets them first, this one on a later pass
+                continue
             if nested:
                 body_end = block_end(lines, body_start)
                 shift = len(lines[body_start]) - len(lines[body_start].lstrip())
@@ -176,7 +149,6 @@ def brace_bodies(lines):
             head_lines[-1] = (lines[cond_line][:col] if kind not in ('else', '} else') else line[:m.end()]).rstrip()
             tail = cond_line + 1
         new = head_lines[:-1] + [head_lines[-1] + ' {'] + [indent + '    ' + b for b in body] + [indent + '}']
-        # an else right after the new closing brace joins it
         if tail < len(lines) and re.match(r'^\s*else\b', lines[tail]) and lines[tail].strip() != '':
             new[-1] = indent + '} ' + lines[tail].strip()
             tail += 1
@@ -189,10 +161,10 @@ def blank_lines(lines):
     for i, line in enumerate(lines):
         if line.strip() == '':
             if not out or out[-1].strip() == '' or out[-1].rstrip().endswith('{'):
-                continue   # never two, never right after an opening brace
+                continue
             nxt = next((l for l in lines[i + 1:] if l.strip() != ''), '')
             if nxt.lstrip().startswith('}'):
-                continue   # never right before a closing brace
+                continue
         out.append(line)
     lines, out = out, []
     for i, line in enumerate(lines):
@@ -200,7 +172,6 @@ def blank_lines(lines):
         prev = out[-1] if out else ''
         if STARTS_CONTROL.match(line) and not stripped.startswith('}') and out and prev.strip() != '' \
                 and not prev.rstrip().endswith('{') and not prev.lstrip().startswith('#'):
-            # a control statement after code: a blank line before it, in front of its own comment or label
             k = len(out)
             while k > 0 and ATTACHED.match(out[k - 1]) and not out[k - 1].lstrip().startswith('*/'):
                 k -= 1
@@ -212,7 +183,7 @@ def blank_lines(lines):
             if nxt.strip() != '' and not nxt.lstrip().startswith(('}', 'else', '#')):
                 out.append('')
         if line.startswith('}') and i + 1 < len(lines) and lines[i + 1].strip() != '' and not lines[i + 1].startswith(('}', '#')):
-            out.append('')   # one line between definitions
+            out.append('')
     return out
 
 

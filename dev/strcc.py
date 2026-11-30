@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""The library's compiler (dev/opt): the C dialect to the objects and the archive.
-
-    strcc.py SRC_DIR -o libstr.a [--out DIR] [--abi wasm2o] [--phase P]   the library: DIR/libstr.o, DIR/report.txt
-    strcc.py FILE.c --isa avx2 --dump ir|mir|asm [--function NAME]   one unit's code, for reading
-"""
 import argparse
 import sys
 from pathlib import Path
@@ -11,7 +6,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from opt.source import Error  # noqa: E402
+from opt.source import Error
 
 
 def main():

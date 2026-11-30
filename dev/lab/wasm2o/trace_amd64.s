@@ -1,9 +1,5 @@
 #include "textflag.h"
 
-// Measurement only: the wrappers append a record of a call of lib/str's
-// memcpy, memmove or memset (trace.go) and jump to the function in
-// traceTargets. SI, DI and R8 are free: the code calls lib/str as it calls
-// its own functions, which may change them. R15 is the memory's base.
 TEXT ·w2oTraceMemcpy(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ	$0, SI
 	JMP	w2oTrace<>(SB)

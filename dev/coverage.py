@@ -1,25 +1,6 @@
 #!/usr/bin/env python3
-"""Line and branch coverage of the library's C by the test, with gcc and gcov.
-
-    ./build musl && python3 dev/coverage.py [--musl .build/musl/root] [--out DIR] [--cc gcc] [--min 100]
-    ix run bin/gcc/15 bin/binutils -- python3 dev/coverage.py --cc gcc   # here: ix's gcc (its CC is clang)
-
-The units are compiled with --coverage at -O1 (every source branch keeps
-its own counter), the test is linked against them and run on the musl node's musl as
-./build test runs (its headers and the compiler's own, its startup and
-libc.a: nothing of the host's C library, whose string functions may be str's
-own, ix's), with dev/libgcov.c, built on the same headers, the runtime
---coverage links (a toolchain's libgcov is its C library's), and gcov's JSON gives the
-lines and branches each unit executed. Prints a summary per file and the
-uncovered lines and branches with their source, writes DIR/summary.txt and
-DIR/uncovered.txt, and fails when the total line or branch coverage is below
---min percent. A line commented "uncoverable: <why>" keeps its branches out
-of the count (xgetbv behind the OSXSAVE check, the compiler's own branch in
-ctz for an argument that is never zero). The test exercises every configuration the host can run and
-the decisions for other hosts from cpuid snapshots, so one AVX-512 machine
-covers everything; a host without AVX-512 cannot run the EVEX code and
-reports less."""
 import argparse
+import re
 import json
 import os
 import shlex
@@ -32,8 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
-from units import UNITS  # noqa: E402
-import musl  # noqa: E402  (dev/musl.py: the compiler's own headers and runtime, as ./build test takes them)
+from units import UNITS
+import musl
 
 SOURCES = ['sse2.c', 'sse42.c', 'avx2.c', 'evex.c', 'evex512.c', 'dispatch.c', 'derived.c', 'common.h', 'pcmpistri.h']
 CFLAGS = ['-O1', '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-fno-pie', '-ffunction-sections', '--coverage',
@@ -45,7 +26,6 @@ def run(cmd, **kw):
 
 
 def gcov_runtime(cc, cppflags, obj, ar):
-    """dev/libgcov.c as obj/libgcov.a, with the counter kinds of this gcc."""
     major = int(subprocess.check_output([*cc, '-dumpversion'], text=True).split('.')[0])
     kinds = {12: 8, 13: 8, 14: 9, 15: 10}.get(major)
     if kinds is None:
@@ -81,18 +61,15 @@ def main():
     objects = []
     if not a.no_run:
         ldflags = ldflags + gcov_runtime(cc, cppflags, obj, a.ar)
-        import rules  # dev/rules.py: dispatch.c's configs.inc, the tables its rules make
+        import rules
         (obj / 'configs.inc').write_text(rules.make(ROOT))
         cppflags = [*cppflags, '-I', str(obj)]
         for unit, march in UNITS.items():
             o = obj / (unit + '.o')
             run([*cc, *cppflags, '-I', str(ROOT), *CFLAGS, *march, '-c', str(ROOT / (unit + '.c')), '-o', str(o)])
             objects.append(o)
-            if unit in ('dispatch', 'derived'):   # no configuration names these: no twins
+            if unit in ('dispatch', 'derived'):
                 continue
-            # the *_jcc twins the Skylake-SP configuration names come from the library's
-            # layout (dev/opt/library.py), which has no part here: the unit compiled once more with its global
-            # functions renamed; the counters of both copies add up line by line
             names = [line.split()[-1] for line in subprocess.check_output([a.nm, '-g', '--defined-only', str(o)], text=True).splitlines()
                      if len(line.split()) == 3 and line.split()[1] == 'T']
             twin = obj / (unit + '-jcc.o')
@@ -101,7 +78,6 @@ def main():
             objects.append(twin)
         test = obj / 'test'
         run([*cc, *cppflags, '-I', str(ROOT), '-O1', '-fno-pic', '-fno-pie', '-Wall', '-c', str(ROOT / 'tst/test.c'), '-o', str(obj / 'test.o')])
-        # as dev/musl.py links ./build test: static on musl's startup and libc.a, the runtime of the compiler
         lib = root / 'lib'
         nopie = [] if musl.is_clang(cc[0]) else ['-no-pie']
         lld = ['-fuse-ld=lld'] if not shutil.which('ld') and shutil.which('ld.lld') else []
@@ -110,11 +86,10 @@ def main():
         for f in obj.glob('*.gcda'):
             f.unlink()
         run([str(test)], stdout=open(out / 'test.txt', 'w'))
-    # gcov, JSON: one record per source file the object includes
-    lines = defaultdict(dict)      # file -> line -> count
-    branches = defaultdict(dict)   # file -> (line, index) -> count
+    lines = defaultdict(dict)
+    branches = defaultdict(dict)
     for o in sorted(obj.glob('*.o')):
-        if not o.with_suffix('.gcda').exists():   # the test, the runtime
+        if not o.with_suffix('.gcda').exists():
             continue
         run([a.gcov, '--json-format', '--branch-probabilities', '--stdout', '-o', str(obj), str(o)], stdout=open(o.with_suffix('.json'), 'w'), stderr=subprocess.DEVNULL)
         data = json.load(open(o.with_suffix('.json')))
@@ -129,9 +104,7 @@ def main():
                     key = (n, i)
                     branches[name][key] = branches[name].get(key, 0) + br['count']
     src = {name: (ROOT / name).read_text().split('\n') for name in SOURCES if (ROOT / name).exists()}
-    # a line marked "uncoverable:" with its reason is left out of the branch count: a
-    # branch the hardware of the test host cannot take, or the compiler's own
-    excluded = {name: {n + 1 for n, line in enumerate(text) if 'uncoverable:' in line} for name, text in src.items()}
+    excluded = {name: {n + 1 for n, line in enumerate(text) if re.search(r'\bUNCOVERABLE\b', line)} for name, text in src.items()}
     for name in branches:
         for key in [k for k in branches[name] if k[0] in excluded.get(name, ())]:
             del branches[name][key]

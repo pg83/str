@@ -1,18 +1,3 @@
-"""The optimizer's IR: SSA values of signless types, ops in basic blocks, an
-explicit CFG.
-
-Types are i1 (a branch condition), i8..i64, ptr and v128/v256/v512; how an
-operation treats its operands (signed or not, which shift) is the op's kind,
-not the type's. Every value has one defining op and a list of its uses (the
-ops that read it, once per operand), kept by the methods here; a pass changes
-operands only through them. Constants, parameters, undefined values and the
-addresses of globals are ops outside any block; the rest live in blocks, phis
-first, a terminator last (jmp, br, ret, unreachable). A phi's incoming values
-are parallel to its preds, one per predecessor; a br never names the same
-block twice, so the predecessors of a block are a set.
-"""
-
-
 class Ty:
     __slots__ = ('kind', 'bits')
     _interned = {}
@@ -69,10 +54,8 @@ def signed(value, bits):
 
 
 TERMINATORS = {'jmp', 'br', 'ret', 'unreachable'}
-# no effect but their result: free to remove when unused, to move, to merge
 PURE = {'add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'ashr', 'icmp', 'zext', 'sext', 'trunc',
         'p2i', 'i2p', 'ptradd', 'select', 'cttz', 'bsr', 'bzhi', 'phi', 'udiv', 'urem', 'sdiv', 'srem'}
-# may trap or read memory: not moved past a store, not speculated
 DIVISIONS = {'udiv', 'urem', 'sdiv', 'srem'}
 COMMUTATIVE = {'add', 'mul', 'and', 'or', 'xor'}
 SWAP = {'eq': 'eq', 'ne': 'ne', 'ult': 'ugt', 'ugt': 'ult', 'ule': 'uge', 'uge': 'ule',
@@ -92,7 +75,6 @@ class Value:
 
     @property
     def const(self):
-        """The integer (or bytes) of a constant, else None."""
         return self.op.attrs['value'] if self.op.kind == 'const' else None
 
 
@@ -136,7 +118,6 @@ class Op:
             a.uses.remove(self)
         self.args = []
 
-    # phis
     def incoming(self, pred):
         return self.args[self.preds.index(pred)]
 
@@ -157,7 +138,6 @@ class Op:
 
     @property
     def effects(self):
-        """Writes memory, may trap, or does something besides its result."""
         k = self.kind
         if k in PURE:
             return k in DIVISIONS
@@ -249,7 +229,6 @@ class Function:
         return v
 
     def new(self, kind, args=(), ty=None, attrs=None, tys=None):
-        """An op not yet in a block, with one result of ty (none for None or VOID), or one per tys."""
         op = Op(kind, args, attrs)
         for t in (tys if tys is not None else [ty] if ty is not None and ty is not VOID else []):
             self._value(op, t)
@@ -292,7 +271,6 @@ class Function:
         self.blocks.append(b)
         return b
 
-    # ---------------------------------------------------------------- CFG
 
     def preds(self):
         out = {b: [] for b in self.blocks}
@@ -302,7 +280,6 @@ class Function:
         return out
 
     def rpo(self):
-        """The blocks reachable from the entry, in reverse postorder."""
         seen, post, stack = {self.entry}, [], [(self.entry, iter(self.entry.succs))]
         while stack:
             b, it = stack[-1]
@@ -350,14 +327,12 @@ class Function:
             user.replace_arg(old, new)
 
     def redirect(self, block, old, new):
-        """Make block's edge to old go to new (the phis of both follow)."""
         t = block.term
         t.targets = [new if x is old else x for x in t.targets]
         for phi in old.phis():
             if block in phi.preds:
                 phi.remove_incoming(block)
 
-    # ------------------------------------------------------------- checks
 
     def verify(self):
         dom = Dominators(self)
@@ -447,11 +422,7 @@ def format_op(op):
     return (res + ' = ' if res else '') + op.kind + (' ' + args if args else '') + text
 
 
-# ------------------------------------------------------------- dominators
-
 class Dominators:
-    """Immediate dominators by Cooper, Harvey and Kennedy; the tree's
-    pre/post numbers answer dominates() in constant time."""
 
     def __init__(self, fn):
         order = fn.rpo()
@@ -515,8 +486,6 @@ class Dominators:
         return d
 
 
-# ------------------------------------------------------------------ loops
-
 class Loop:
     def __init__(self, header):
         self.header, self.blocks, self.latches, self.children, self.parent = header, {header}, [], [], None
@@ -530,7 +499,6 @@ class Loop:
         return d
 
     def exits(self, fn=None):
-        """(inside, outside) edges leaving the loop."""
         return [(b, t) for b in self.blocks for t in b.succs if t not in self.blocks]
 
     def __repr__(self):
@@ -538,7 +506,6 @@ class Loop:
 
 
 def find_loops(fn, dom=None):
-    """The natural loops, innermost last in the list; a block's innermost loop in .of."""
     dom = dom or Dominators(fn)
     preds = fn.preds()
     loops = {}

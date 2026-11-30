@@ -1,8 +1,3 @@
-"""Control-flow simplification: branches on constants folded, unreachable
-blocks removed, a block merged into its only predecessor, empty blocks
-bypassed, and jumps threaded: a block whose branch is decided by the values
-a predecessor brings (a phi of constants after inlining, say) is copied for
-that predecessor, the copy jumping straight to the known target."""
 from .ir import Op, Dominators, I1, INVERT
 from .common import fold_conditions, hoist_common
 from .cvp import bound
@@ -12,7 +7,6 @@ from .ssaupdate import repair
 
 
 def to_jmp(fn, block, target):
-    """Replace block's terminator with a jump; the edges dropped lose their phi entries."""
     old = block.term
     for t in old.targets:
         if t is not target:
@@ -37,7 +31,6 @@ def fold_branches(fn):
 
 
 def merge_blocks(fn):
-    """B -> S where S has no other predecessor: S's ops move into B."""
     changed = False
     preds = fn.preds()
     for b in list(fn.blocks):
@@ -70,7 +63,6 @@ def merge_blocks(fn):
 
 
 def skip_empty(fn):
-    """An empty block that only jumps on: its predecessors jump there directly."""
     changed = False
     preds = fn.preds()
     for e in list(fn.blocks):
@@ -81,7 +73,6 @@ def skip_empty(fn):
             continue
         for p in list(preds[e]):
             if p.term.kind == 'br' and t in p.term.targets:
-                # p reaches t both ways: fine only when t's phis agree
                 if any(phi.incoming(p) is not phi.incoming(e) for phi in t.phis()):
                     continue
                 to_jmp(fn, p, t)
@@ -107,7 +98,6 @@ def skip_empty(fn):
 
 
 def evaluate(op, env):
-    """The constant result of a pure op given constants for some values, or None."""
     def val(v):
         c = env.get(v)
         return c if c is not None else v.const
@@ -129,7 +119,6 @@ def evaluate(op, env):
 
 
 def edge_range(facts, v, p, b):
-    """The range of v on the edge p -> b: its own, narrowed by p's branch when that compares v with a constant."""
     lo, hi = facts.range(v)
     t = p.term
     if t.kind == 'br' and t.targets[0] is not t.targets[1] and v.ty.kind in ('i', 'p'):
@@ -149,7 +138,6 @@ def edge_range(facts, v, p, b):
 
 
 def thread(fn, limit=8):
-    """Copy a small block for each predecessor that decides its branch."""
     changed = False
     dom = Dominators(fn)
     preds = fn.preds()
@@ -157,7 +145,7 @@ def thread(fn, limit=8):
         if b is fn.entry or b.term.kind != 'br' or len(preds[b]) < 2 or b not in fn.blocks:
             continue
         if any(dom.dominates(b, p) for p in preds[b]):
-            continue   # a loop header: threading would make the loop irreducible
+            continue
         body = [op for op in b.ops if op.kind != 'phi']
         if len(body) > limit or any(op.effects or op.kind in ('load', 'vop', 'alloca') for op in body):
             continue
@@ -171,7 +159,7 @@ def thread(fn, limit=8):
                 if v.const is None and v.ty.kind == 'i':
                     lo, hi = edge_range(base, v, p, b)
                     if lo == hi:
-                        env[phi.result] = lo       # p's own branch fixes the value it passes
+                        env[phi.result] = lo
             c = None
             if env:
                 for op in body:
@@ -180,7 +168,6 @@ def thread(fn, limit=8):
                         env[op.result] = v
                 c = env.get(cond, cond.const)
             if c is None and cond.op.kind == 'icmp' and phis:
-                # what the incoming values' ranges decide, the predecessor's own branch included
                 facts = Facts(fn, {phi.result: edge_range(base, phi.incoming(p), p, b) for phi in phis})
                 x, y = cond.op.args
                 pred = cond.op.attrs['pred']
@@ -198,7 +185,6 @@ def thread(fn, limit=8):
                 continue
             if p in preds[target]:
                 continue
-            # the copy of b for p
             copy = fn.block(b.name + '.thread')
             mapping = {phi.result: phi.incoming(p) for phi in phis}
             for op in body:
@@ -229,9 +215,6 @@ def thread(fn, limit=8):
 
 
 def split_returns(fn):
-    """A return block that only joins values gets a copy per predecessor:
-    each path returns its own value where it ends (no jump to a shared
-    return, and a call that returns straight away becomes a tail call)."""
     changed = False
     preds = fn.preds()
     for b in list(fn.blocks):
@@ -251,7 +234,7 @@ def split_returns(fn):
             for phi in phis:
                 phi.remove_incoming(p)
             if p.term.kind == 'jmp':
-                p.set_term(ret)      # the path returns where it ends
+                p.set_term(ret)
             else:
                 tail = fn.block('ret')
                 tail.set_term(ret)

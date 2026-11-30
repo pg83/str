@@ -1,26 +1,3 @@
-"""x86-64 decoder for compiler output (clang/gcc, -O0..-O3) of this library.
-
-decode(code, base) -> list of dicts, one per instruction:
-  offset, len, bytes, mnemonic, gas (AT&T text, iced style: operands joined by
-  ',' without spaces, masks as {%k1}{z}), encoding ('Legacy'|'VEX'|'EVEX'),
-  op_mask, zeroing, flow, branch_target (direct jumps/calls), ops (kind:
-  Register/Memory/Immediate/NearBranch), regs ([{name, full, access}]),
-  mems ([{base, index, scale, disp, size, access}]).
-
-Operand specs follow the SDM letters: E = r/m, G = reg, M = memory only,
-I = immediate, J = relative branch, Z = register in the opcode byte, V = vector
-reg in ModRM.reg, W = vector r/m, H = vector in VEX.vvvv, U = vector r/m that
-must be a register, K = mask register (Kr: ModRM.reg, Km: r/m, Kv: vvvv),
-B = GPR in VEX.vvvv. Size letters: b 8, w 16, d 32, q 64, v 16/32/64 by
-operand size, y 32/64 by REX.W, x = vector width by VEX.L / EVEX.L'L, dq =
-xmm, qq = ymm, z = 16/32 immediate (32 sign-extended for 64-bit operands).
-
-The gas text for rip-relative memory operands prints the absolute address
-(end of instruction + displacement), as iced did; emit.py replaces it by the
-relocation symbol. Jump/call targets print as 0x%016X for the same reason.
-
-Access kinds: Read, Write, ReadWrite. uses()/defs() in opt.py key on these.
-"""
 import struct
 
 R64 = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi'] + ['r%d' % i for i in range(8, 16)]
@@ -34,7 +11,6 @@ SUFFIX = {8: 'b', 16: 'w', 32: 'l', 64: 'q'}
 PRED = ['eq', 'lt', 'le', 'false', 'neq', 'nlt', 'nle', 'true']
 
 R, W, RW = 'Read', 'Write', 'ReadWrite'
-# dst = f(x, x) that does not depend on x: a write only, as iced and the hardware treat it
 ZERO_IDIOMS = {'xor', 'sub', 'pxor', 'vpxor', 'vpxord', 'vpxorq', 'xorps', 'xorpd', 'vxorps', 'vxorpd', 'psubb', 'psubw', 'psubd', 'psubq',
                'vpsubb', 'vpsubw', 'vpsubd', 'vpsubq', 'pcmpgtb', 'pcmpgtw', 'pcmpgtd', 'pandn', 'vpandn', 'vpandnd', 'vpandnq', 'andnps', 'andnpd'}
 
@@ -70,20 +46,6 @@ def full_of(name):
         return name
     return gpr_full(name)
 
-
-# ---------------------------------------------------------------- tables
-# Entry: (mnemonic, operand specs, attributes). Attributes (space separated):
-#   acc=W,R,...   access per operand (default: first RW, rest R)
-#   flow=...      ConditionalBranch / UnconditionalBranch / Call / Return / IndirectBranch / IndirectCall / Exception
-#   cc            conditional: mnemonic gets CC[opcode & 15]
-#   nosuffix      integer instruction printed without size suffix
-#   vex           VEX/EVEX form (printed with v prefix already in mnemonic)
-#   imm8s         8-bit immediate sign-extended to the operand size
-#   evexonly      only valid as EVEX
-#   t1            EVEX tuple1 scalar: disp8*N uses the element size
-#   N=<n>         explicit disp8 scale for EVEX
-#   regs=...      extra implicit registers: name:R|W|RW,...
-#   mem=...       implicit memory accesses: rsi:R,rdi:W (base register:access, size = operand size)
 
 ARITH = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp']
 SHIFT = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'sal', 'sar']
@@ -139,7 +101,6 @@ ONE[0xe9] = ('jmp', ['Jz'], 'flow=UnconditionalBranch nosuffix')
 ONE[0xeb] = ('jmp', ['Jb'], 'flow=UnconditionalBranch nosuffix')
 ONE[0xf4] = ('hlt', [], 'nosuffix')
 
-# ModRM.reg groups in the one-byte map: opcode -> [entries by reg field]
 GROUPS = {
     0x80: [(m, ['Eb', 'Ib'], 'acc=R,R' if m == 'cmp' else 'acc=RW,R') for m in ARITH],
     0x81: [(m, ['Ev', 'Iz'], 'acc=R,R' if m == 'cmp' else 'acc=RW,R') for m in ARITH],
@@ -159,7 +120,6 @@ GROUPS = {
            ('jmp', ['Eq'], 'acc=R flow=IndirectBranch'), None, ('push', ['Eq'], 'acc=R regs=rsp:RW stack=push'), None],
 }
 
-# 0F map. Key: (opcode, mandatory prefix) with prefix in ('', '66', 'f3', 'f2'); '*' = any (prefix ignored).
 TWO = {}
 
 
@@ -200,7 +160,6 @@ two(0xc0, '*', 'xadd', ['Eb', 'Gb'], 'acc=RW,RW')
 two(0xc1, '*', 'xadd', ['Ev', 'Gv'], 'acc=RW,RW')
 for i in range(8):
     two(0xc8 + i, '*', 'bswap', ['Zy'], 'acc=RW')
-# SSE moves
 two(0x10, '', 'movups', ['Vdq', 'Wdq'], 'acc=W,R')
 two(0x10, '66', 'movupd', ['Vdq', 'Wdq'], 'acc=W,R')
 two(0x10, 'f3', 'movss', ['Vdq', 'Wd'], 'acc=RW,R')
@@ -241,7 +200,7 @@ SSE2_66 = {0x60: 'punpcklbw', 0x61: 'punpcklwd', 0x62: 'punpckldq', 0x63: 'packs
            0xfd: 'paddw', 0xfe: 'paddd'}
 for op, m in SSE2_66.items():
     two(op, '66', m, ['Vdq', 'Wdq'], 'acc=RW,R')
-two(0x6e, '66', 'movd', ['Vdq', 'Ey'], 'acc=W,R')      # movq with REX.W
+two(0x6e, '66', 'movd', ['Vdq', 'Ey'], 'acc=W,R')
 two(0x7e, '66', 'movd', ['Ey', 'Vdq'], 'acc=W,R')
 two(0x7e, 'f3', 'movq', ['Vdq', 'Wq'], 'acc=W,R')
 two(0xd6, '66', 'movq', ['Wq', 'Vdq'], 'acc=W,R')
@@ -254,18 +213,16 @@ two(0x70, 'f2', 'pshuflw', ['Vdq', 'Wdq', 'Ib'], 'acc=W,R,R')
 two(0x70, 'f3', 'pshufhw', ['Vdq', 'Wdq', 'Ib'], 'acc=W,R,R')
 two(0xc6, '', 'shufps', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
 two(0xd7, '66', 'pmovmskb', ['Gd', 'Udq'], 'acc=W,R nosuffix')
-two(0xc4, '66', 'pinsrw', ['Vdq', 'Ed', 'Ib'], 'acc=RW,R,R nosuffix msize=16')  # clang -O2's 64-bit masks of four pmovmskb
+two(0xc4, '66', 'pinsrw', ['Vdq', 'Ed', 'Ib'], 'acc=RW,R,R nosuffix msize=16')
 two(0xc5, '66', 'pextrw', ['Gd', 'Udq', 'Ib'], 'acc=W,R,R nosuffix')
 two(0xc2, '', 'cmpps', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
-# 0F 71/72/73 shift-by-immediate groups (66 prefix)
 TWO_GROUPS = {
     0x71: [None, None, 'psrlw', None, 'psraw', None, 'psllw', None],
     0x72: [None, None, 'psrld', None, 'psrad', None, 'pslld', None],
     0x73: [None, None, 'psrlq', 'psrldq', None, None, 'psllq', 'pslldq'],
 }
-two(0x01, '*', None, [], '')  # handled specially (xgetbv etc.)
-two(0xba, '*', None, [], '')  # group 8: bt/bts/btr/btc Ev,Ib
-# 0F 38 map
+two(0x01, '*', None, [], '')
+two(0xba, '*', None, [], '')
 THREE8 = {}
 
 
@@ -285,7 +242,6 @@ t38(0xf0, '', 'movbe', ['Gv', 'Mv'], 'acc=W,R')
 t38(0xf1, '', 'movbe', ['Mv', 'Gv'], 'acc=W,R')
 t38(0xf0, 'f2', 'crc32', ['Gy', 'Eb'], 'acc=RW,R')
 t38(0xf1, 'f2', 'crc32', ['Gy', 'Ev'], 'acc=RW,R')
-# 0F 3A map
 THREE_A = {}
 
 
@@ -297,24 +253,21 @@ t3a(0x0f, '66', 'palignr', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
 t3a(0x0e, '66', 'pblendw', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
 t3a(0x14, '66', 'pextrb', ['Ed', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix msize=8')
 t3a(0x15, '66', 'pextrw', ['Ed', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix msize=16')
-t3a(0x16, '66', 'pextrd', ['Ey', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix')   # pextrq with REX.W
+t3a(0x16, '66', 'pextrd', ['Ey', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix')
 t3a(0x17, '66', 'extractps', ['Ed', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix')
 t3a(0x20, '66', 'pinsrb', ['Vdq', 'Ed', 'Ib'], 'acc=RW,R,R nosuffix msize=8')
 t3a(0x21, '66', 'insertps', ['Vdq', 'Wd', 'Ib'], 'acc=RW,R,R')
-t3a(0x22, '66', 'pinsrd', ['Vdq', 'Ey', 'Ib'], 'acc=RW,R,R nosuffix')  # pinsrq with REX.W
+t3a(0x22, '66', 'pinsrd', ['Vdq', 'Ey', 'Ib'], 'acc=RW,R,R nosuffix')
 t3a(0x60, '66', 'pcmpestrm', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=rax:R,rdx:R,xmm0:W')
 t3a(0x61, '66', 'pcmpestri', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=rax:R,rdx:R,rcx:W')
 t3a(0x62, '66', 'pcmpistrm', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=xmm0:W')
 t3a(0x63, '66', 'pcmpistri', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=rcx:W')
 t3a(0x44, '66', 'pclmulqdq', ['Vdq', 'Wdq', 'Ib'], 'acc=RW,R,R')
 
-# VEX / EVEX maps. Key: (map, opcode, prefix, W) with W in ('*', 0, 1).
-# Most AVX ops: dst = ModRM.reg, src1 = vvvv, src2 = r/m. Attribute 'kdst' marks EVEX forms writing a mask.
 VEX = {}
 
 
 def v(map_, op, pfx, w, mnemonic, ops, attrs='', evex=None):
-    """evex: None = same entry for VEX and EVEX; 'only' = EVEX only; 'no' = VEX only; otherwise a (mnemonic, ops, attrs) for the EVEX form."""
     VEX[(map_, op, pfx, w)] = (mnemonic, ops, attrs + ' vex', evex)
 
 
@@ -327,10 +280,8 @@ AVX3 = {0x60: 'vpunpcklbw', 0x61: 'vpunpcklwd', 0x62: 'vpunpckldq', 0x63: 'vpack
         0xe1: 'vpsraw', 0xe2: 'vpsrad', 0xf1: 'vpsllw', 0xf2: 'vpslld', 0xf3: 'vpsllq'}
 for op, m in AVX3.items():
     v(1, op, '66', '*', m, ['Vx', 'Hx', 'Wx'], 'acc=W,R,R')
-# compares: VEX writes a vector, EVEX writes a mask
 for op, m in {0x64: 'vpcmpgtb', 0x65: 'vpcmpgtw', 0x66: 'vpcmpgtd', 0x74: 'vpcmpeqb', 0x75: 'vpcmpeqw', 0x76: 'vpcmpeqd'}.items():
     v(1, op, '66', '*', m, ['Vx', 'Hx', 'Wx'], 'acc=W,R,R', evex=(m, ['Kr', 'Hx', 'Wx'], 'acc=W,R,R vex kdst'))
-# logical: VEX vpxor etc; EVEX vpxord/q by W
 for op, m in {0xdb: 'vpand', 0xdf: 'vpandn', 0xeb: 'vpor', 0xef: 'vpxor'}.items():
     v(1, op, '66', 0, m, ['Vx', 'Hx', 'Wx'], 'acc=W,R,R', evex=(m + 'd', ['Vx', 'Hx', 'Wx'], 'acc=W,R,R vex'))
     v(1, op, '66', 1, m, ['Vx', 'Hx', 'Wx'], 'acc=W,R,R', evex=(m + 'q', ['Vx', 'Hx', 'Wx'], 'acc=W,R,R vex'))
@@ -350,8 +301,8 @@ for pfx, m in (('', 'vorps'), ('66', 'vorpd')):
     v(1, 0x56, pfx, '*', m, ['Vx', 'Hx', 'Wx'], 'acc=W,R,R')
 v(1, 0x6f, '66', '*', 'vmovdqa', ['Vx', 'Wx'], 'acc=W,R', evex='no')
 v(1, 0x7f, '66', '*', 'vmovdqa', ['Wx', 'Vx'], 'acc=W,R', evex='no')
-v(1, 0xe7, '66', '*', 'vmovntdq', ['Wx', 'Vx'], 'acc=W,R', evex='no')   # memory only: a non-temporal store
-v(1, 0x2b, '', '*', 'vmovntps', ['Wx', 'Vx'], 'acc=W,R', evex='no')     # the same in the float domain (clang's for a stream of loaded data)
+v(1, 0xe7, '66', '*', 'vmovntdq', ['Wx', 'Vx'], 'acc=W,R', evex='no')
+v(1, 0x2b, '', '*', 'vmovntps', ['Wx', 'Vx'], 'acc=W,R', evex='no')
 v(1, 0x2b, '66', '*', 'vmovntpd', ['Wx', 'Vx'], 'acc=W,R', evex='no')
 v(1, 0x6f, 'f3', '*', 'vmovdqu', ['Vx', 'Wx'], 'acc=W,R', evex='no')
 v(1, 0x7f, 'f3', '*', 'vmovdqu', ['Wx', 'Vx'], 'acc=W,R', evex='no')
@@ -375,17 +326,15 @@ v(1, 0x12, '', '*', 'vmovlps', ['Vdq', 'Hdq', 'Mq'], 'acc=W,R,R t1')
 v(1, 0x13, '', '*', 'vmovlps', ['Mq', 'Vdq'], 'acc=W,R t1')
 v(1, 0x16, '', '*', 'vmovhps', ['Vdq', 'Hdq', 'Mq'], 'acc=W,R,R t1')
 v(1, 0x17, '', '*', 'vmovhps', ['Mq', 'Vdq'], 'acc=W,R t1')
-# VEX shift-by-immediate groups: 0F 71/72/73 /n with vvvv as destination
 VEX_GROUPS = {
     0x71: [None, None, 'vpsrlw', None, 'vpsraw', None, 'vpsllw', None],
     0x72: [None, None, 'vpsrld', None, 'vpsrad', None, 'vpslld', None],
     0x73: [None, None, 'vpsrlq', 'vpsrldq', None, None, 'vpsllq', 'vpslldq'],
 }
-# mask instructions (VEX map 1)
 for op, m in {0x41: 'kand', 0x42: 'kandn', 0x45: 'kor', 0x46: 'kxnor', 0x47: 'kxor', 0x4a: 'kadd'}.items():
     for pfx, w, sfx in (('', 0, 'w'), ('', 1, 'q'), ('66', 0, 'b'), ('66', 1, 'd')):
         v(1, op, pfx, w, m + sfx, ['Kr', 'Kv', 'Km'], 'acc=W,R,R nosuffix', evex='no')
-for pfx, w, m in (('66', 0, 'kunpckbw'), ('', 0, 'kunpckwd'), ('', 1, 'kunpckdq')):  # the low halves of two masks into one
+for pfx, w, m in (('66', 0, 'kunpckbw'), ('', 0, 'kunpckwd'), ('', 1, 'kunpckdq')):
     v(1, 0x4b, pfx, w, m, ['Kr', 'Kv', 'Km'], 'acc=W,R,R nosuffix vlen=1', evex='no')
 for op, m in {0x44: 'knot', 0x98: 'kortest', 0x99: 'ktest'}.items():
     for pfx, w, sfx in (('', 0, 'w'), ('', 1, 'q'), ('66', 0, 'b'), ('66', 1, 'd')):
@@ -396,7 +345,6 @@ for pfx, w, sfx, size in (('', 0, 'w', 16), ('', 1, 'q', 64), ('66', 0, 'b', 8),
 for pfx, w, sfx in (('', 0, 'w'), ('66', 0, 'b'), ('f2', 0, 'd'), ('f2', 1, 'q')):
     v(1, 0x92, pfx, w, 'kmov' + sfx, ['Kr', 'Ry'], 'acc=W,R nosuffix', evex='no')
     v(1, 0x93, pfx, w, 'kmov' + sfx, ['Gy', 'Km'], 'acc=W,R nosuffix', evex='no')
-# map 2 (0F 38)
 for op, m in {0x00: 'vpshufb', 0x04: 'vpmaddubsw', 0x0b: 'vpmulhrsw', 0x28: 'vpmuldq', 0x2b: 'vpackusdw', 0x38: 'vpminsb', 0x39: 'vpminsd',
               0x3a: 'vpminuw', 0x3b: 'vpminud', 0x3c: 'vpmaxsb', 0x3d: 'vpmaxsd', 0x3e: 'vpmaxuw', 0x3f: 'vpmaxud', 0x40: 'vpmulld',
               0x36: 'vpermd', 0x16: 'vpermps', 0x45: 'vpsrlvd', 0x47: 'vpsllvd', 0x46: 'vpsravd', 0x8c: 'vpmaskmovd'}.items():
@@ -433,7 +381,6 @@ v(2, 0x29, 'f3', 0, 'vpmovb2m', ['Kr', 'Ux'], 'acc=W,R evexonly kdst')
 v(2, 0x29, 'f3', 1, 'vpmovw2m', ['Kr', 'Ux'], 'acc=W,R evexonly kdst')
 v(2, 0x39, 'f3', 0, 'vpmovd2m', ['Kr', 'Ux'], 'acc=W,R evexonly kdst')
 v(2, 0x39, 'f3', 1, 'vpmovq2m', ['Kr', 'Ux'], 'acc=W,R evexonly kdst')
-# BMI (VEX map 2, GPR operands)
 v(2, 0xf2, '', '*', 'andn', ['Gy', 'By', 'Ey'], 'acc=W,R,R', evex='no')
 v(2, 0xf5, '', '*', 'bzhi', ['Gy', 'Ey', 'By'], 'acc=W,R,R', evex='no')
 v(2, 0xf5, 'f2', '*', 'pdep', ['Gy', 'By', 'Ey'], 'acc=W,R,R', evex='no')
@@ -443,13 +390,12 @@ v(2, 0xf7, '', '*', 'bextr', ['Gy', 'Ey', 'By'], 'acc=W,R,R', evex='no')
 v(2, 0xf7, '66', '*', 'shlx', ['Gy', 'Ey', 'By'], 'acc=W,R,R', evex='no')
 v(2, 0xf7, 'f3', '*', 'sarx', ['Gy', 'Ey', 'By'], 'acc=W,R,R', evex='no')
 v(2, 0xf7, 'f2', '*', 'shrx', ['Gy', 'Ey', 'By'], 'acc=W,R,R', evex='no')
-BMI_GROUP17 = [None, 'blsr', 'blsmsk', 'blsi', None, None, None, None]  # VEX map 2 F3 /n: By, Ey
-# map 3 (0F 3A)
+BMI_GROUP17 = [None, 'blsr', 'blsmsk', 'blsi', None, None, None, None]
 v(3, 0x0f, '66', '*', 'vpalignr', ['Vx', 'Hx', 'Wx', 'Ib'], 'acc=W,R,R,R')
 v(3, 0x0e, '66', '*', 'vpblendw', ['Vx', 'Hx', 'Wx', 'Ib'], 'acc=W,R,R,R', evex='no')
 v(3, 0x02, '66', '*', 'vpblendd', ['Vx', 'Hx', 'Wx', 'Ib'], 'acc=W,R,R,R', evex='no')
 v(3, 0x4c, '66', '*', 'vpblendvb', ['Vx', 'Hx', 'Wx', 'Lx'], 'acc=W,R,R,R', evex='no')
-v(3, 0x00, '66', 1, 'vpermq', ['Vqq', 'Wqq', 'Ib'], 'acc=W,R,R')   # W1 only: the encoder keeps it
+v(3, 0x00, '66', 1, 'vpermq', ['Vqq', 'Wqq', 'Ib'], 'acc=W,R,R')
 v(3, 0x01, '66', 1, 'vpermpd', ['Vqq', 'Wqq', 'Ib'], 'acc=W,R,R')
 v(3, 0x14, '66', '*', 'vpextrb', ['Ed', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix msize=8 t1')
 v(3, 0x15, '66', '*', 'vpextrw', ['Ed', 'Vdq', 'Ib'], 'acc=W,R,R nosuffix msize=16 t1')
@@ -477,15 +423,12 @@ v(3, 0x60, '66', '*', 'vpcmpestrm', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=rax:R,
 v(3, 0x61, '66', '*', 'vpcmpestri', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=rax:R,rdx:R,rcx:W', evex='no')
 v(3, 0x62, '66', '*', 'vpcmpistrm', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=xmm0:W', evex='no')
 v(3, 0x63, '66', '*', 'vpcmpistri', ['Vdq', 'Wdq', 'Ib'], 'acc=R,R,R regs=rcx:W', evex='no')
-# mask shifts (VEX map 3)
 for op, m in {0x30: 'kshiftr', 0x32: 'kshiftl'}.items():
     for w, sfx in ((0, 'b'), (1, 'w')):
         v(3, op, '66', w, m + sfx, ['Kr', 'Km', 'Ib'], 'acc=W,R,R nosuffix', evex='no')
     for w, sfx in ((0, 'd'), (1, 'q')):
         v(3, op + 1, '66', w, m + sfx, ['Kr', 'Km', 'Ib'], 'acc=W,R,R nosuffix', evex='no')
 
-
-# ---------------------------------------------------------------- decoder
 
 class Ctx:
     __slots__ = ('code', 'base', 'pos', 'start', 'prefixes', 'rex', 'seg', 'opsize', 'rep', 'vex', 'evex', 'W', 'vvvv', 'L', 'pp',
@@ -500,7 +443,7 @@ class Ctx:
         self.mask, self.zero, self.bcast = 0, False, False
         self.R = self.X = self.B = self.R2 = self.V2 = 0
         self.modrm = None
-        self.pfx = ''      # mandatory prefix of the table entry ('' , '66', 'f3', 'f2')
+        self.pfx = ''
         self.vex2 = False
         self.lock = False
 
@@ -582,7 +525,6 @@ def modrm_fields(c):
 
 
 def decode_memory(c, mod, rm, size, disp8_scale=1):
-    """Memory operand after ModRM (mod != 3). Returns Operand(kind='Memory')."""
     base = index = None
     scale = 1
     disp = 0
@@ -623,7 +565,6 @@ def vec_width(c):
 
 
 def decode_operands(c, specs, attrs, end_hint):
-    """Build Operand objects from specs. end_hint is unused (text needs the final end; done later)."""
     ops = []
     osz = opsize_bits(c)
     ysz = 64 if c.W else 32
@@ -632,7 +573,7 @@ def decode_operands(c, specs, attrs, end_hint):
     if c.evex:
         disp8 = vw // 8
         if 't1' in attrs:
-            disp8 = None  # set from the memory operand size below
+            disp8 = None
         for a in attrs.split():
             if a.startswith('N='):
                 disp8 = int(a[2:])
@@ -640,7 +581,7 @@ def decode_operands(c, specs, attrs, end_hint):
         o = None
         if spec in ('Eb', 'Ew', 'Ed', 'Eq', 'Ev', 'Ey', 'M', 'Mq', 'Mdq', 'Mv', 'Mk'):
             size = {'Eb': 8, 'Ew': 16, 'Ed': 32, 'Eq': 64, 'Ev': osz, 'Ey': ysz, 'M': 0, 'Mq': 64, 'Mdq': 128, 'Mv': osz, 'Mk': 0}[spec]
-            msize = size  # pinsrb & co: a 32-bit register but an 8-bit memory operand
+            msize = size
             for a in attrs.split():
                 if a.startswith('msize='):
                     msize = int(a[6:])
@@ -655,7 +596,7 @@ def decode_operands(c, specs, attrs, end_hint):
             size = {'Gb': 8, 'Gw': 16, 'Gd': 32, 'Gq': 64, 'Gv': osz, 'Gy': ysz}[spec]
             mod, reg, rm = modrm_fields(c)
             o = Operand('Register', reg=gpr(reg | (c.R << 3), size, c.rex if not (c.vex or c.evex) else 0), size=size)
-        elif spec in ('Rd', 'Rq', 'Ry'):  # GPR in r/m, register only
+        elif spec in ('Rd', 'Rq', 'Ry'):
             size = {'Rd': 32, 'Rq': 64, 'Ry': ysz}[spec]
             mod, reg, rm = modrm_fields(c)
             o = Operand('Register', reg=gpr(rm | (c.B << 3), size, 0), size=size)
@@ -703,7 +644,7 @@ def decode_operands(c, specs, attrs, end_hint):
                 if spec == 'Whalf' and c.evex:
                     scale = size // 8
                 o = decode_memory(c, mod, rm, size, scale)
-        elif spec == 'Lx':  # register in imm8[7:4]
+        elif spec == 'Lx':
             val = c.imm(8)
             o = Operand('Register', reg=vec((val >> 4) & 15, vw), size=vw)
         elif spec == 'Kr':
@@ -725,7 +666,6 @@ def decode_operands(c, specs, attrs, end_hint):
 
 
 def lookup(c):
-    """Find the table entry; consumes opcode bytes (and ModRM for groups). Returns (mnemonic, specs, attrs)."""
     if c.vex or c.evex:
         pfx = ['', '66', 'f3', 'f2'][c.pp]
         c.pfx = pfx
@@ -772,15 +712,14 @@ def lookup(c):
         if op == 0x01:
             b = c.byte()
             if b == 0xd0:
-                c.opcode = 0x01d0   # two-byte opcode 0F 01 D0
+                c.opcode = 0x01d0
                 return 'xgetbv', [], 'nosuffix regs=rcx:R,rax:W,rdx:W'
             raise DecodeError('unknown 0F 01 %02x' % b)
         if op == 0xae and c.pos < len(c.code) and c.code[c.pos] == 0xf8:
             c.byte()
-            c.opcode = 0xaef8   # 0F AE F8: sfence
+            c.opcode = 0xaef8
             return 'sfence', [], 'nosuffix'
         if op == 0x1e:
-            # F3 0F 1E FA/FB: endbr64/endbr32 (-fcf-protection); anything else is a reserved nop
             if pfx == 'f3' and c.pos < len(c.code) and c.code[c.pos] in (0xfa, 0xfb):
                 c.rep = None
                 c.pfx = 'f3'
@@ -802,7 +741,6 @@ def lookup(c):
     for key in ((op, pfx), (op, '*')):
         e = table.get(key)
         if e is not None and e[0] is not None:
-            # a 66 prefix used as a mandatory prefix is not an operand-size prefix
             if key[1] == '66':
                 c.opsize = False
             if key[1] in ('f3', 'f2'):
@@ -878,7 +816,6 @@ def finish(c, mnemonic, specs, attrs, ops):
     cc = CC[c.opcode & 15] if 'cc' in attr else None
     if cc:
         mnemonic += cc
-    # mnemonic aliases by operand size / W (the encoder maps them back, see ALIASES)
     if mnemonic == 'cbw':
         mnemonic = {16: 'cbtw', 32: 'cwtl', 64: 'cltq'}[osz]
     elif mnemonic == 'cwd':
@@ -891,11 +828,9 @@ def finish(c, mnemonic, specs, attrs, ops):
         mnemonic = mnemonic[:-1] + 'q'
     elif mnemonic == 'mov' and ops and ops[1].kind == 'Immediate' and ops[1].size == 64:
         mnemonic = 'movabs'
-    # accesses
     for k, o in enumerate(ops):
         a = acc[k] if acc and k < len(acc) else ('RW' if k == 0 else 'R')
         o.access = {'R': R, 'W': W, 'RW': RW, 'A': 'A'}[a]
-    # EVEX merge-masking makes the destination read-modify-write
     if c.evex and c.mask and not c.zero and ops and ops[0].kind == 'Register' and 'kdst' not in attr and ops[0].access == W:
         ops[0].access = RW
     regs = []
@@ -952,7 +887,6 @@ def finish(c, mnemonic, specs, attrs, ops):
             target = (end + o.imm) & 0xffffffffffffffff
             o.target = target
     indirect = mnemonic in ('call', 'jmp') and ops and ops[0].kind != 'NearBranch'
-    # the structured operands
     jops = []
     imm_size = disp_size = 0
     for o in ops:
@@ -986,8 +920,6 @@ def finish(c, mnemonic, specs, attrs, ops):
     return j
 
 
-# ---------------------------------------------------------------- text
-
 NOSUFFIX = {'cbtw', 'cwtl', 'cltq', 'cwtd', 'cltd', 'cqto', 'cpuid', 'xgetbv', 'sfence', 'ret', 'leave', 'int3', 'ud2', 'hlt', 'syscall',
             'endbr64', 'endbr32', 'movslq', 'prefetch', 'nop', 'pause', 'vzeroupper',
             'movsb', 'movsw', 'movsl', 'movsq', 'stosb', 'stosw', 'stosl', 'stosq'}
@@ -1002,7 +934,6 @@ def reg_text(o):
 
 
 def mem_text(m, end=None):
-    """AT&T text of a memory operand. end: the instruction's end offset, to print a rip-relative target as a number."""
     seg = ('%%%s:' % m['seg']) if m.get('seg') else ''
     d = m['disp']
     if m['rip_rel']:
@@ -1026,7 +957,6 @@ def imm_text(o):
 
 
 def format(j):
-    """AT&T text from the structured instruction."""
     mnemonic, ops = j['mnemonic'], j['ops']
     name = mnemonic
     pred = None

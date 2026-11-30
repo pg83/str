@@ -1,9 +1,3 @@
-"""Tokens, source locations and preprocessing for the library's C dialect.
-
-System includes name language builtins; they never open platform headers.
-Local includes and ordinary object/function macros are expanded here, with
-token hide sets so recursive expansion has the same boundaries as C.
-"""
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -68,7 +62,6 @@ def integer(text):
 
 
 def literal(token):
-    """The bytes of a narrow C string or character literal."""
     text, out, i = token.text[1:-1], bytearray(), 0
     escapes = {'a': 7, 'b': 8, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11, '\\': 92, "'": 39, '"': 34, '?': 63}
     while i < len(text):
@@ -120,7 +113,7 @@ class Preprocessor:
     def __init__(self, defines=None, include_dirs=(), made=None):
         self.macros, self.dependencies = {}, set()
         self.include_dirs = [Path(p).resolve() for p in include_dirs]
-        self.made = made or {}  # an included file's name -> what makes its text, of the including file's directory
+        self.made = made or {}
         builtins = {'__STR_CC__': '1', '__x86_64__': '1', 'SIZE_MAX': '0xffffffffffffffffUL',
                     'PTRDIFF_MAX': '0x7fffffffffffffffL', 'NULL': '((void *)0)',
                     '_SIDD_UBYTE_OPS': '0', '_SIDD_CMP_EQUAL_ANY': '0', '_SIDD_NEGATIVE_POLARITY': '16',
@@ -305,7 +298,6 @@ _PREC = {'||': 1, '&&': 2, '|': 3, '^': 4, '&': 5, '==': 6, '!=': 6, '<': 7, '>'
 
 
 class Constant:
-    """Integer preprocessor expressions, including lazy &&, || and ?: ."""
     def __init__(self, tokens):
         self.tokens, self.i = tokens + [Token('eof', '')], 0
 

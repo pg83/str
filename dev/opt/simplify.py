@@ -1,23 +1,14 @@
-"""Local simplification: constants folded, identities applied, operands put
-in a canonical order and form, comparisons decided or narrowed by what is
-known of their operands (facts.py); and dead code removed.
-
-simplify(fn) runs a worklist over every op until nothing changes. A rule
-returns the value that replaces the op's result, or rewrites the op in
-place; new ops go in front of the op they serve."""
 from .facts import Facts
 from .ir import I1, I32, I64, PTR, SWAP, INVERT, COMMUTATIVE, DIVISIONS, Dominators, signed
 
 
 def removable(op):
-    """Nothing but its result: gone when nobody uses that (a division too: by zero it is undefined)."""
     if op.kind in ('alloca',) or op.kind in DIVISIONS:
         return True
     return not op.effects and op.kind not in ('asm', 'call')
 
 
 def dead_code(fn):
-    """Remove every op whose result nobody uses and that has no effect."""
     changed = False
     work = [op for b in fn.blocks for op in b.ops]
     while work:
@@ -34,7 +25,6 @@ def dead_code(fn):
 
 
 def fold_int(kind, a, b, ty):
-    """Constant folding of a binary integer op, or None."""
     n, mask = ty.bits, ty.mask
     if kind == 'add':
         return (a + b) & mask
@@ -77,7 +67,6 @@ def compare(pred, a, b, bits):
 
 
 def decide(pred, lo1, hi1, lo2, hi2):
-    """The truth of an unsigned comparison of values in two ranges, or None."""
     if pred == 'ult':
         return True if hi1 < lo2 else False if lo1 >= hi2 else None
     if pred == 'ule':
@@ -98,8 +87,6 @@ def power_of_two(c):
 
 
 def bit_test(v):
-    """(x, mask, kind) when v tests bits of x: 'all' (x & mask == mask), 'none'
-    (x & mask == 0), 'any' (!= 0) or 'notall' (!= mask); else None."""
     op = v.op
     if op.kind != 'icmp' or op.attrs['pred'] not in ('eq', 'ne'):
         return None
@@ -168,7 +155,6 @@ class Simplifier:
         for r in op.results:
             self.work.extend(r.uses)
 
-    # --------------------------------------------------------------- rules
 
     def visit(self, op):
         k = op.kind
@@ -178,7 +164,6 @@ class Simplifier:
                 v = others.pop()
                 if len(others) + 1 == len({a for a in op.args if a is not op.result}):
                     return v
-                # undefined on the other ways: v stands for the phi where v is defined
                 if v.op.block is None or self.dominators().dominates(v.op.block, op.block):
                     return v
                 return None
@@ -234,9 +219,8 @@ class Simplifier:
                 return None
             if c.op.kind == 'icmp' and c.op.attrs['pred'] in ('eq', 'ne') and c.op.args[1].const == 0 and a.const is not None and b.const is not None \
                     and c.op.args[0].ty is op.ty and self.facts.range(c.op.args[0]) == (0, 1):
-                # x in {0, 1} picks between two constants: arithmetic on x
                 x = c.op.args[0]
-                hi, lo = (a.const, b.const) if c.op.attrs['pred'] == 'ne' else (b.const, a.const)   # x = 1 gives hi
+                hi, lo = (a.const, b.const) if c.op.attrs['pred'] == 'ne' else (b.const, a.const)
                 mask = op.ty.mask
                 if hi == (lo + 1) & mask:
                     return x if lo == 0 else self.new(op, 'add', [x, self.fn.const(op.ty, lo)], op.ty)
@@ -246,7 +230,6 @@ class Simplifier:
                     return self.new(op, 'sub', [self.fn.const(op.ty, lo), x], op.ty)
             t = bit_test(c)
             if t is not None and power_of_two(t[1]) and t[0].ty is op.ty and a.const is not None and b.const is not None:
-                # (x & 2^n) ? 2^k : 0 is the bit shifted into place
                 x, m, kind = t
                 hi, lo = (a.const, b.const) if kind in ('all', 'any') else (b.const, a.const)
                 if lo == 0 and power_of_two(hi):
@@ -326,7 +309,6 @@ class Simplifier:
                 return self.new(op, 'and', [a, self.fn.const(ty, cb - 1)], ty)
             if k in ('shl', 'lshr', 'ashr') and cb >= ty.bits:
                 return None
-            # reassociate the constants of a chain
             inner = a.op
             if inner.kind == k and k in ('add', 'and', 'or', 'xor', 'mul') and inner.args[1].const is not None:
                 c = fold_int(k, inner.args[1].const, cb, ty)
@@ -339,7 +321,7 @@ class Simplifier:
             if k == 'and':
                 z, o = self.facts.bits(a)
                 if (~cb & mask) & ~z == 0:
-                    return a                       # the bits cleared are known zero
+                    return a
                 if cb & ~z == 0:
                     return self.fn.const(ty, 0)
             if k == 'or':
@@ -361,7 +343,6 @@ class Simplifier:
             return a
         if k == 'sub':
             pa, pb = a.op, b.op
-            # (x + y) - x, (p + y) - p through p2i
             if pa.kind == 'add' and pa.args[0] is b:
                 return pa.args[1]
             if pa.kind == 'add' and pa.args[1] is b:
@@ -371,7 +352,6 @@ class Simplifier:
             if pb.kind == 'add' and pb.args[0] is a and pb.args[1].const is not None:
                 return self.fn.const(ty, -pb.args[1].const)
         if k == 'add':
-            # x + (0 - y) -> x - y
             if b.op.kind == 'sub' and b.op.args[0].const == 0:
                 return self.new(op, 'sub', [a, b.op.args[1]], ty)
         if k == 'and' and ty.kind == 'i':
@@ -383,14 +363,12 @@ class Simplifier:
             za, _ = self.facts.bits(a)
             zb, _ = self.facts.bits(b)
             if za | zb == mask:
-                return self.new(op, 'add', [a, b], ty)       # no bit in both: a sum, which a lea can take
+                return self.new(op, 'add', [a, b], ty)
         if k in ('and', 'or') and ty is I1:
             return self.combine_tests(op, k, a, b)
         return None
 
     def combine_tests(self, op, k, a, b):
-        """(x & m1) == m1 && (x & m2) == m2 is (x & (m1|m2)) == (m1|m2); the zero
-        tests alike, and the two kinds' negations under ||."""
         ta, tb = bit_test(a), bit_test(b)
         if ta is None or tb is None or ta[0] is not tb[0]:
             return None
@@ -458,7 +436,6 @@ class Simplifier:
         if k == 'zext' and inner.kind == 'zext':
             return self.new(op, 'zext', [inner.args[0]], ty)
         if k in ('zext', 'sext') and inner.kind == 'trunc' and inner.args[0].ty is ty:
-            # the bits the truncation dropped are known zero (and the sign bit, for sext): the original
             z, _ = self.facts.bits(inner.args[0])
             dropped = ty.mask ^ (a.ty.mask if k == 'zext' else a.ty.mask >> 1)
             if dropped & ~z == 0:
@@ -494,12 +471,10 @@ class Simplifier:
         cb = b.const
         inner = a.op
         if cb is not None:
-            # unsigned comparisons with the ends of the range to equality
             if pred == 'ult' and cb == 1 or pred == 'ule' and cb == 0:
                 return self.new(op, 'icmp', [a, b if cb == 0 else self.fn.const(ty, 0)], I1, pred='eq')
             if pred == 'ugt' and cb == 0 or pred == 'uge' and cb == 1:
                 return self.new(op, 'icmp', [a, self.fn.const(ty, 0)], I1, pred='ne')
-            # signed comparisons of values known nonnegative
             if pred in ('slt', 'sle', 'sgt', 'sge') and hi1 < 1 << (ty.bits - 1) and cb < 1 << (ty.bits - 1):
                 op.attrs['pred'] = 'u' + pred[1:]
                 self.requeue(op)
@@ -508,19 +483,16 @@ class Simplifier:
                 m = inner.args[1].const
                 x = inner.args[0]
                 if cb == m and power_of_two(m):
-                    # the bit set: the bit not clear
                     return self.new(op, 'icmp', [a, self.fn.const(ty, 0)], I1, pred=INVERT[pred])
                 if cb == 0 and x.op.kind in ('lshr', 'shl') and x.op.args[1].const is not None and len(x.uses) == 1:
-                    # a test of shifted bits: the bits themselves
                     n = x.op.args[1].const
                     if x.op.kind == 'lshr' and (m << n) <= mask:
                         return self.new(op, 'icmp', [self.new(op, 'and', [x.op.args[0], self.fn.const(ty, m << n)], ty), b], I1, pred=pred)
                     if x.op.kind == 'shl' and m & ((1 << n) - 1) == 0:
                         return self.new(op, 'icmp', [self.new(op, 'and', [x.op.args[0], self.fn.const(ty, m >> n)], ty), b], I1, pred=pred)
             if pred in ('eq', 'ne') and cb == 0 and inner.kind == 'xor' and inner.args[1].const is None and len(a.uses) == 1:
-                return self.new(op, 'icmp', [inner.args[0], inner.args[1]], I1, pred=pred)   # x ^ y == 0: x == y
+                return self.new(op, 'icmp', [inner.args[0], inner.args[1]], I1, pred=pred)
             if pred in ('eq', 'ne') and cb == 0 and inner.kind == 'lshr' and inner.args[1].const is not None and inner.args[1].const < ty.bits:
-                # x >> n against zero: x against 2^n
                 return self.new(op, 'icmp', [inner.args[0], self.fn.const(ty, 1 << inner.args[1].const)], I1, pred='ult' if pred == 'eq' else 'uge')
             if pred in ('eq', 'ne'):
                 if inner.kind == 'zext':
@@ -532,7 +504,6 @@ class Simplifier:
                             return src
                         return self.new(op, 'xor', [src, self.fn.const(I1, 1)], I1)
                     return self.new(op, 'icmp', [src, self.fn.const(src.ty, cb)], I1, pred=pred)
-                # (the op stays for its other uses otherwise, and its flags serve the compare)
                 if inner.kind == 'xor' and inner.args[1].const is not None and len(a.uses) == 1:
                     return self.new(op, 'icmp', [inner.args[0], self.fn.const(ty, inner.args[1].const ^ cb)], I1, pred=pred)
                 if inner.kind == 'add' and inner.args[1].const is not None and len(a.uses) == 1:
@@ -542,21 +513,18 @@ class Simplifier:
                 z, o = self.facts.bits(a)
                 if cb & z or ~cb & mask & o:
                     return self.fn.const(I1, int(pred == 'ne'))
-            # C - x against K where x <= C: x against C - K, the other way round
             if inner.kind == 'sub' and inner.args[0].const is not None and pred in ('ult', 'ule', 'ugt', 'uge', 'eq', 'ne'):
                 c = inner.args[0].const
                 x = inner.args[1]
                 if self.facts.range(x)[1] <= c and cb <= c:
                     flip = {'ult': 'ugt', 'ule': 'uge', 'ugt': 'ult', 'uge': 'ule', 'eq': 'eq', 'ne': 'ne'}[pred]
                     return self.new(op, 'icmp', [x, self.fn.const(ty, c - cb)], I1, pred=flip)
-            # x + c against K with no wrap either way: x against K - c
             if inner.kind == 'add' and inner.args[1].const is not None and pred in ('ult', 'ule', 'ugt', 'uge'):
                 c = inner.args[1].const
                 x = inner.args[0]
                 xlo, xhi = self.facts.range(x)
                 if xhi + c <= mask and cb >= c:
                     return self.new(op, 'icmp', [x, self.fn.const(ty, cb - c)], I1, pred=pred)
-            # zext x against K below x's width: x against K
             if inner.kind == 'zext' and cb <= inner.args[0].ty.mask and pred not in ('slt', 'sle', 'sgt', 'sge'):
                 src = inner.args[0]
                 return self.new(op, 'icmp', [src, self.fn.const(src.ty, cb)], I1, pred=pred)
@@ -564,19 +532,17 @@ class Simplifier:
             return self.new(op, 'icmp', [a.op.args[0], b.op.args[0]], I1, pred=pred)
         if pred in ('ult', 'ule', 'ugt', 'uge') and a.op.kind == 'zext' and b.op.kind == 'zext' and a.op.args[0].ty is b.op.args[0].ty:
             return self.new(op, 'icmp', [a.op.args[0], b.op.args[0]], I1, pred=pred)
-        # a not of a comparison feeding nothing else
         return None
 
     def vop(self, op):
         name = op.attrs['name']
         args = op.args
         if name == 'cmpistrc':
-            # the carry is set exactly when the index is below 16: one pcmpistri serves the flag and the index
             attrs = dict(op.attrs)
             attrs['name'] = 'cmpistri'
             idx = self.new(op, 'vop', list(args), I32, **attrs)
             below = self.new(op, 'icmp', [idx, self.fn.const(I32, 16)], I1, pred='ult')
-            return self.new(op, 'zext', [below], op.ty)      # (the flag was an int)
+            return self.new(op, 'zext', [below], op.ty)
         if name == 'andnot' and args[0] is args[1]:
             return self.fn.const(op.ty, bytes(op.ty.size))
         if name == 'andnot' and args[0].const is not None and args[0].const == bytes(op.ty.size):
@@ -585,7 +551,6 @@ class Simplifier:
 
 
 def not_of_compare(fn):
-    """xor (icmp p a b), 1 with one use -> icmp (not p) a b."""
     changed = False
     for b in fn.blocks:
         for op in list(b.ops):

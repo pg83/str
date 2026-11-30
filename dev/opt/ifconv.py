@@ -1,7 +1,3 @@
-"""If-conversion: a branch whose arms only compute a few values for a phi
-becomes selects (cmov) when the arms are cheap and cannot trap, unless the
-branch is known to go one way (__builtin_expect); a branch marked
-unpredictable is converted whenever it can be."""
 from .ir import DIVISIONS
 
 ARM_COST = 2
@@ -13,7 +9,6 @@ def speculable(op):
 
 
 def arm(block, preds, join, origin):
-    """The ops of an arm block that only computes and jumps to join, or None."""
     if block is join:
         return []
     if preds[block] != [origin] or block.term.kind != 'jmp' or block.term.targets[0] is not join:
@@ -53,7 +48,6 @@ def ifconv(fn):
         limit = ARM_COST * 2 if unpredictable else ARM_COST
         if len(ops_yes) > limit or len(ops_no) > limit:
             continue
-        # the edge (or arm block) through which each way reaches join
         via_yes = b if yes is join else yes
         via_no = b if no is join else no
         if via_yes is via_no:

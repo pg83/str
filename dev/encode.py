@@ -1,17 +1,3 @@
-"""x86-64 encoder: a structured instruction (as x86.decode produces it, or as
-the compiler's dev/opt/asm.py builds it) -> machine code bytes.
-
-The opcode tables of x86.py are indexed the other way round: for a mnemonic,
-every form that could encode it. The operands are bound to each form's
-operand specs; forms that fit are encoded and the shortest wins, unless the
-instruction carries a 'form' hint (the encoding it was decoded from) that
-still fits: then that one wins, so a decoded instruction encodes back byte
-for byte. Branch displacements are supplied by the caller (rel = target - end).
-
-encode(j, rel=None, branch_size=None) -> (bytes, fields) where fields maps
-'disp', 'imm' and 'branch' to (position, size in bytes) inside the bytes, for
-relocations.
-"""
 import x86
 from x86 import R64, R32, R16, R8, R8_LEGACY, CC
 
@@ -22,13 +8,12 @@ for n in range(16):
     GPR[R16[n]] = (n, 16)
     GPR[R8[n]] = (n, 8)
 for n in range(4):
-    GPR[R8_LEGACY[4 + n]] = (4 + n, 8)   # ah ch dh bh: no REX allowed
+    GPR[R8_LEGACY[4 + n]] = (4 + n, 8)
 HIGH8 = {'ah', 'ch', 'dh', 'bh'}
 NEEDS_REX8 = {'spl', 'bpl', 'sil', 'dil'}
 VEC_WIDTH = {'xmm': 128, 'ymm': 256, 'zmm': 512}
 SEG_BYTE = {'es': 0x26, 'cs': 0x2e, 'ss': 0x36, 'ds': 0x3e, 'fs': 0x64, 'gs': 0x65}
 
-# mnemonic as the decoder names it -> (table mnemonic, forced operand size or None)
 ALIASES = {'cbtw': ('cbw', 16), 'cwtl': ('cbw', 32), 'cltq': ('cbw', 64), 'cwtd': ('cwd', 16), 'cltd': ('cwd', 32), 'cqto': ('cwd', 64),
            'movsw': ('movs', 16), 'movsl': ('movs', 32), 'movsq': ('movs', 64), 'stosw': ('stos', 16), 'stosl': ('stos', 32), 'stosq': ('stos', 64),
            'movabs': ('mov', None), 'pextrq': ('pextrd', None), 'pinsrq': ('pinsrd', None)}
@@ -114,26 +99,23 @@ def build_index():
             add(Candidate(m, 2, 0xf3, '', '*', ['By', 'Ey'], 'vex', group=reg, kind='vex'))
 
 
-# ---------------------------------------------------------------- binding
-
 class Plan:
-    """What one candidate needs to be encoded with these operands."""
 
     def __init__(self):
-        self.osz = None        # operand size of 'v' specs
-        self.ysz = None        # 32/64 of 'y' specs
-        self.vw = None         # vector width (L)
-        self.reg = None        # ModRM.reg: (number, is_vector)
-        self.rm = None         # ('reg', number, is_vector) or ('mem', mem dict)
-        self.vvvv = None       # (number, is_vector)
-        self.imms = []         # (value, size bits, signed)
-        self.branch = None     # size bits
-        self.opreg = None      # register in the opcode byte
+        self.osz = None
+        self.ysz = None
+        self.vw = None
+        self.reg = None
+        self.rm = None
+        self.vvvv = None
+        self.imms = []
+        self.branch = None
+        self.opreg = None
         self.needs_rex = False
         self.no_rex = False
         self.evex_only = False
         self.mem_size = 0
-        self.lreg = None       # register in imm8[7:4]
+        self.lreg = None
 
 
 def vec(name):
@@ -150,7 +132,6 @@ def bind(cand, ops, plan):
     specs = cand.specs
     if len(specs) != len(ops):
         raise NoMatch
-    # vector width from any vector register operand, before the memory operands need it
     for o in ops:
         if o['kind'] == 'Register' and vec(o['reg']):
             plan.vw = max(plan.vw or 0, vec(o['reg'])[1])
@@ -348,10 +329,7 @@ def gpr8(plan, name):
         plan.no_rex = True
 
 
-# ---------------------------------------------------------------- bytes
-
 def imm_fits(value, spec, osz, signed_hint):
-    """Returns the immediate size in bits for the spec, or None."""
     if spec == 'Ib':
         return 8 if -128 <= value <= (127 if signed_hint else 255) else None
     if spec == 'Iw':
@@ -370,8 +348,6 @@ def imm_fits(value, spec, osz, signed_hint):
 
 
 def encode_mem(mem, disp_n, hint_disp):
-    """ModRM mod/rm, SIB, displacement bytes and REX.X/B for a memory operand.
-    disp_n: EVEX disp8*N scale (1 otherwise). Returns (mod, rm, sib, disp_bytes, X, B, disp_size)."""
     base, index, scale, disp = mem['base'], mem['index'], mem['scale'], mem['disp']
     base = None if base in (None, 'none') else base
     index = None if index in (None, 'none') else index
@@ -399,7 +375,6 @@ def encode_mem(mem, disp_n, hint_disp):
         rm = 4
     else:
         rm = b & 7
-    # displacement size
     if hint_disp == 0 and disp == 0 and b & 7 != 5:
         mod, dbytes, dsize = 0, b'', 0
     elif hint_disp == 8 or (hint_disp is None and disp % disp_n == 0 and -128 <= disp // disp_n <= 127 and not (disp == 0 and b & 7 != 5 and hint_disp is None)):
@@ -438,7 +413,6 @@ def try_encode(cand, j, rel, branch_size, hint):
         and (hint['opcode'] == cand.opcode or (cand.cc and hint['opcode'] & 0xf0 == cand.opcode))
     out = bytearray()
     fields = {}
-    # immediates
     imm_bytes = bytearray()
     imm_pos = None
     for value, spec in plan.imms:
@@ -464,7 +438,6 @@ def try_encode(cand, j, rel, branch_size, hint):
             raise NoMatch
         imm_pos = len(imm_bytes)
         imm_bytes += (rel & ((1 << plan.branch) - 1)).to_bytes(plan.branch // 8, 'little')
-    # ModRM / SIB / displacement
     modrm = None
     tail = b''
     X = B = 0
@@ -505,16 +478,15 @@ def try_encode(cand, j, rel, branch_size, hint):
                 disp_pos = 1 + (1 if sib is not None else 0)
     else:
         R = R2 = 0
-    # prefixes and opcode
     seg = next((o['mem'].get('seg') for o in ops if o['kind'] == 'Memory'), None)
     if j.get('notrack'):
         seg = 'ds'
     if cand.kind != 'legacy':
-        opcode_bytes = bytes([cand.opcode & 0xff])   # the map lives in the VEX/EVEX prefix
+        opcode_bytes = bytes([cand.opcode & 0xff])
     else:
         opcode_bytes = {0: bytes([cand.opcode & 0xff]), 1: bytes([0x0f, cand.opcode & 0xff]), 2: bytes([0x0f, 0x38, cand.opcode & 0xff]),
                         3: bytes([0x0f, 0x3a, cand.opcode & 0xff])}[cand.map]
-        if cand.opcode > 0xff:  # two-byte opcode after 0F (xgetbv, endbr)
+        if cand.opcode > 0xff:
             opcode_bytes = bytes([0x0f, cand.opcode >> 8, cand.opcode & 0xff])
     if cand.cc:
         opcode_bytes = opcode_bytes[:-1] + bytes([(cand.opcode & 0xf0) | CC.index(j['cc'])])
@@ -585,7 +557,6 @@ def encode(j, rel=None, branch_size=None):
 
 
 def encode_with_form(j, rel=None, branch_size=None):
-    """Also return the selected table form, for a compiler emitting fresh IR."""
     build_index()
     mnemonic = j['mnemonic']
     if j.get('cc'):
@@ -594,14 +565,11 @@ def encode_with_form(j, rel=None, branch_size=None):
         base = ALIASES.get(mnemonic, (mnemonic, None))[0]
     cands = INDEX.get(base, [])
     if base == 'movq':
-        cands = cands + INDEX['movd']   # 66 REX.W 0F 6E/7E: movd's form with a 64-bit register
+        cands = cands + INDEX['movd']
     if not cands:
         raise NoMatch('no encoding for ' + mnemonic)
     best = None
     for cand in cands:
-        # Rewrites retain the instruction's encoding family (and explicitly
-        # update it when converting a function to EVEX). A shorter compressed
-        # displacement cannot introduce AVX-512 into an SSE/AVX2 function.
         if cand.kind == 'evex' and j.get('encoding') in ('Legacy', 'VEX'):
             continue
         try:
