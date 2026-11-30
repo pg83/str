@@ -155,7 +155,7 @@ ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members) 
 
         from = after_head(s, valid);
 
-        for (size_t blocks = str_params.scan_tables / 16; blocks; blocks--, from += 16) {
+        for (size_t blocks = str_table.scan_tables / 16; blocks; blocks--, from += 16) {
             x = load16a(from);
 
             if (members ? !_mm_cmpistra(set1, x, CSPN_MODE) : _mm_cmpistrc(set1, x, SPN_MODE)) {

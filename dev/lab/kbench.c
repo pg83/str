@@ -13,7 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "common.h"
+#include "dispatch.h"
 #include "dev/lab/kl.h"
 #include "dev/lab/workload.h"
 
@@ -51,7 +51,7 @@ static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                               "fill_nt"};
 #define SLOT(f) ((int)(offsetof(struct str_table, f) / sizeof(void *)))
 #define NSLOTS SLOT(copy)
-#define NPOINTERS ((int)(sizeof(struct str_table) / sizeof(void *)))
+#define NPOINTERS SLOT(scan_tables)
 
 typedef void *(*f_cpy)(void *, const void *, size_t);
 typedef void *(*f_set)(void *, int, size_t);
@@ -188,15 +188,12 @@ typedef struct {
     uint64_t sum;
     double ghz[64];
     double own;
-    int params;
-    struct str_params pv;
     int trusted;
 } Kernel;
 
 static Kernel *K;
 static int NK, CAPK;
 static const struct str_config *base_config;
-static struct str_params host_params;
 
 static Kernel *add_kernel(void) {
     if (NK == CAPK) {
@@ -335,6 +332,10 @@ static int same_slots(const struct str_table *a, const struct str_table *b, int 
         if (((void *const *)a)[sl[i]] != ((void *const *)b)[sl[i]]) {
             return 0;
         }
+    }
+
+    if ((p == P_STRSPN || p == P_STRCSPN) && a->scan_tables != b->scan_tables) {
+        return 0;
     }
 
     return !class_slots(a, p) || !memcmp(class_slots(a, p), class_slots(b, p), STR_CLASSES * sizeof(void *));
@@ -620,11 +621,9 @@ static void build_kernels(void) {
             k->prim = p;
             k->ours = 1;
             k->table = plain;
+            k->table.scan_tables = SHARES[i];
             k->fn = ((void **)&plain)[p];
             k->needs = table_needs(&plain, p);
-            k->params = 1;
-            k->pv = host_params;
-            k->pv.scan_tables = SHARES[i];
         }
 
         if (p == P_MEMCPY || p == P_MEMMOVE || p == P_MEMSET) {
@@ -638,7 +637,6 @@ static void install(const Kernel *k) {
         memcpy(kl_base_table, k->base, kl_base_table_bytes);
     } else if (k->ours) {
         *(k->tgt ? k->tgt : &str_table) = k->table;
-        str_params = k->params ? k->pv : host_params;
     }
 }
 
@@ -2000,8 +1998,6 @@ typedef struct {
     struct str_table *tgt;
     const void *base;
     int whole;
-    int params;
-    struct str_params pv;
     int on;
     double s[64], ghz[64];
     size_t iters;
@@ -2013,10 +2009,6 @@ static Table tables[64];
 static void table_install(const Table *x) {
     if (!x->whole) {
         *(x->tgt ? x->tgt : &str_table) = x->t;
-    }
-
-    if (x->ours && !x->tgt && !x->whole) {
-        str_params = x->params ? x->pv : host_params;
     }
 
     if (x->base) {
@@ -3320,7 +3312,7 @@ static void host_facts(int cpu, unsigned type, int allowed) {
     struct str_cpuid id;
     str_cpuid_read(&id);
     fact("ours.l3_kib", "%u", id.l3_kib);
-    fact("ours.params", "scan_tables=%zu", str_params.scan_tables);
+    fact("ours.params", "scan_tables=%zu", base_config->table.scan_tables);
 
     for (int fill = 0; fill < 2; fill++) {
         void *const *cl = fill ? (void *const *)base_config->table.fill : (void *const *)base_config->table.copy;
@@ -3586,8 +3578,6 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid
 
             const Kernel *k = &K[at_k[at + j]];
             x->t = k->table;
-            x->params = k->params;
-            x->pv = k->pv;
             snprintf(x->name, sizeof x->name, "%s", k->name);
         }
 
@@ -3763,7 +3753,6 @@ static void sweeps(int passes, int quick) {
         }
     }
 
-    str_params = host_params;
     free(ks);
     free(s);
     free(d);
@@ -3956,7 +3945,6 @@ static void usage(void) {
 
 int main(int argc, char **argv) {
     kl_glibc_init();
-    host_params = str_params;
     int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && plan_args(argc, argv), quick = 0, tty = 0, facts_only = 0;
     int sweeps_only = 0;
     const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
@@ -4079,8 +4067,6 @@ int main(int argc, char **argv) {
         as_config = *str_choose_for(as_facts);
         str_classes(&as_config, id.l3_kib);
         str_table = as_config.table;
-        str_params = as_config.params;
-        host_params = str_params;
     }
 
     for (int p = 0; p < P_N; p++) {

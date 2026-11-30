@@ -19,6 +19,15 @@ libstr = command(
 )
 install(libstr)
 
+libstr_test = command(
+    name="libstr_test",
+    inputs=libstr.inputs,
+    outputs=["$(B)/open/libstr.a", "$(B)/open/post/report.txt"],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-D", "STR_TEST", "-o", "$(B)/open/libstr.a", "--out", "$(B)/open/post"],
+    descr="CC",
+    color="cyan",
+)
+
 libstr_wasm2o = command(
     name="libstr_wasm2o",
     inputs=libstr.inputs,
@@ -65,12 +74,12 @@ MUSL_LD = ["python3", "$(S)/dev/musl.py", "link", "--root", "$(B)/musl/root", "-
 
 test = command(
     name="test",
-    inputs=["$(S)/tst/test.c", "$(S)/common.h", "$(S)/dev/musl.py"],
+    inputs=["$(S)/tst/test.c", "$(S)/common.h", "$(S)/dispatch.h", "$(S)/dev/musl.py"],
     outputs=["$(B)/test"],
-    deps=[libstr, musl],
-    cmd=[[*MUSL_CC, "-O3", "-fno-builtin", "-fno-stack-protector", "-fomit-frame-pointer", "-fno-pic", "-fno-pie", "-Wall", "-I", "$(S)", "-c",
+    deps=[libstr_test, musl],
+    cmd=[[*MUSL_CC, "-O3", "-fno-builtin", "-fno-stack-protector", "-fomit-frame-pointer", "-fno-pic", "-fno-pie", "-Wall", "-DSTR_TEST", "-I", "$(S)", "-c",
           "$(S)/tst/test.c", "-o", "$(B)/test.o"],
-         [*MUSL_LD, "-o", "$(B)/test", "$(B)/test.o", "$(B)/libstr.a"]],
+         [*MUSL_LD, "-o", "$(B)/test", "$(B)/test.o", "$(B)/open/libstr.a"]],
     descr="LD",
     color="cyan",
 )
@@ -148,8 +157,8 @@ kbench = command(
     inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/parts.py", "$(S)/dev/lab/deps.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/dev/lab/workload.c",
             "$(S)/dev/lab/workload.h", "$(S)/common.h"],
     outputs=["$(B)/lab/kbench"],
-    deps=[libstr, *SYSROOT, dep_asmlib, lab_freebsd, lab_musl, lab_llvm, lab_kl],
-    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
+    deps=[libstr_test, *SYSROOT, dep_asmlib, lab_freebsd, lab_musl, lab_llvm, lab_kl],
+    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/open/libstr.a", "--post-report", "$(B)/open/post/report.txt", "--work",
          "$(B)/lab/work", "--binary", "$(B)/lab/kbench", *LAB_PARTS],
     descr="LB",
     color="cyan",
@@ -167,7 +176,7 @@ kbench_base = command(
     inputs=[*kbench.inputs, *build.glob("$(S)/.lab/base/libstr.a"), *build.glob("$(S)/.lab/base/rev")],
     outputs=["$(B)/lab/kbench-base"],
     deps=kbench.deps,
-    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
+    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/open/libstr.a", "--post-report", "$(B)/open/post/report.txt", "--work",
          "$(B)/lab/work-base", "--binary", "$(B)/lab/kbench-base", "--base", "$(S)/.lab/base/libstr.a", "--base-rev-file", "$(S)/.lab/base/rev", *LAB_PARTS],
     descr="LB",
     color="cyan",
@@ -178,7 +187,7 @@ kbench_canary = command(
     inputs=kbench.inputs,
     outputs=["$(B)/lab/kbench-canary"],
     deps=[*kbench.deps, lab_canary],
-    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
+    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/open/libstr.a", "--post-report", "$(B)/open/post/report.txt", "--work",
          "$(B)/lab/work-canary", "--binary", "$(B)/lab/kbench-canary", "--canary", *LAB_PARTS, "--part=canary=$(B)/lab/parts/lab_part_canary"],
     descr="LB",
     color="cyan",
@@ -190,7 +199,7 @@ libstr_phases = [command(
     name="libstr_phase%d" % p,
     inputs=libstr.inputs,
     outputs=["$(B)/phase%d/libstr.a" % p],
-    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "--phase", str(p), "-o", "$(B)/phase%d/libstr.a" % p, "--out", "$(B)/phase%d/post" % p],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-D", "STR_TEST", "--phase", str(p), "-o", "$(B)/phase%d/libstr.a" % p, "--out", "$(B)/phase%d/post" % p],
     descr="CC",
     color="cyan",
 ) for p in PHASES]
@@ -199,8 +208,8 @@ strbench = command(
     name="strbench_binary",
     inputs=kbench.inputs,
     outputs=["$(B)/strbench/strbench"],
-    deps=[libstr, *SYSROOT, dep_freebsd, dep_musl, musl, *libstr_phases, lab_freebsd_musl, lab_musl, lab_llvm, lab_island, lab_kl_musl],
-    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/libstr.a", "--post-report", "$(B)/post/report.txt", "--work",
+    deps=[libstr_test, *SYSROOT, dep_freebsd, dep_musl, musl, *libstr_phases, lab_freebsd_musl, lab_musl, lab_llvm, lab_island, lab_kl_musl],
+    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/open/libstr.a", "--post-report", "$(B)/open/post/report.txt", "--work",
          "$(B)/strbench/work", "--binary", "$(B)/strbench/strbench", "--musl", "$(B)/musl/root", *["--alt=p%d=$(B)/phase%d/libstr.a" % (p, p) for p in PHASES],
          "--part=freebsd=$(B)/lab/parts/lab_part_freebsd_musl", "--part=musl=$(B)/lab/parts/lab_part_musl", "--part=llvm=$(B)/lab/parts/lab_part_llvm",
          "--part=island=$(B)/lab/parts/lab_part_island", "--part=kl=$(B)/lab/parts/lab_part_kl_musl"],

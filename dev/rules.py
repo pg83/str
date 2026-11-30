@@ -34,9 +34,9 @@ class Sources:
 
     def __init__(self, root):
         text = (root / 'common.h').read_text()
-        self.bits = {name: int(value) for name, value in re.findall(r'\bSTR_(\w+) = (\d+)', text)}
-        self.params = re.findall(r'size_t (\w+);', re.search(r'struct str_params \{(.*?)\n\};', text, re.S).group(1))
+        self.bits = {name: int(value) for name, value in re.findall(r'\bSTR_(\w+) = (\d+)', (root / 'dispatch.h').read_text())}
         body = re.search(r'struct str_table \{(.*?)\n\};', text, re.S).group(1)
+        self.params = re.findall(r'^\s*size_t (\w+);', body, re.M)
         field = r'^\s*([\w \*]+?)\(\*(\w+)\)\((.*?)\);'
         self.slots = {m[1]: signature(m[0], m[2]) for m in re.findall(field, body, re.M)}
         entries = set(re.findall(r'\bstr_(\w+)\(', text))
@@ -224,41 +224,37 @@ def make(root=ROOT):
             out.append(indent + '.%s = {' % family)
             out += [indent + '    ' + ', '.join(row[i:i + 8]) + ',' for i in range(0, 64, 8)]
             out.append(indent + '},')
+        for s in src.params:
+            v = config['params'].get(s)
+            out.append(indent + '.%s = %s,' % (s, 'SIZE_MAX' if v is None or v in (never, float('inf')) else int(v)))
         return '\n'.join(out)
 
     text = []
     twins = sorted({fn for c in configs if c['jcc'] for fn in list(c['table'].values()) + [fn for by in c['classes'].values() for fn in by.values()]})
     text += [src.twin(fn) for fn in twins] + ['']
-
-    def thresholds(config):
-        fields = []
-        for s in src.params:
-            v = config['params'].get(s)
-            fields.append('.%s = %s' % (s, 'SIZE_MAX' if v is None or v in (never, float('inf')) else int(v)))
-        return '{%s}, %d, %d' % (', '.join(fields), config['shares']['copy'], config['shares']['fill'])
-
     text += ['struct str_table str_table = {', table(configs[0], '    '), '};', '',
-             'struct str_params str_params = %s};' % thresholds(configs[0]).rsplit('}', 1)[0], '',
-             'const struct str_config str_configs[] = {']
+             'STR_INTERNAL const struct str_config str_configs[] = {']
     for c in configs:
-        text += ['    {"%s", %s, {' % (c['name'], mask(c['needs'])), table(c, '        '), '    }, %s},' % thresholds(c)]
-    text += ['};', '', 'const struct str_kind str_kinds[] = {']
+        text += ['    {"%s", %s, {' % (c['name'], mask(c['needs'])), table(c, '        '), '    }, %d, %d},' % (c['shares']['copy'], c['shares']['fill'])]
+    text += ['};', '', 'STR_INTERNAL const struct str_kind str_kinds[] = {']
     for i, c in enumerate(configs):
         for kind in c['kinds']:
             text.append('    {%s, %d},' % (mask(kind['facts']), i))
-    text += ['};', '', 'const struct str_config str_candidates[] = {']
+    text += ['};', '', 'STR_INTERNAL const unsigned str_nkinds = sizeof str_kinds / sizeof str_kinds[0];', '',
+             '#ifdef STR_TEST', 'const unsigned str_nconfigs = sizeof str_configs / sizeof str_configs[0];', '',
+             'const struct str_config str_candidates[] = {']
     for unit, facts in UNITS.items():
         mine = {slot: [fn for fn in fns if src.unit[fn] == unit] for slot, fns in src.candidates.items()}
         for r in range(max(len(fns) for fns in mine.values())):
             row = ['.%s = %s,' % (slot, fns[r]) for slot, fns in mine.items() if len(fns) > r]
             lines = [' '.join(row[i:i + 4]) for i in range(0, len(row), 4)]
-            text += ['    {"%s", %s, {' % (unit, mask(facts))] + ['        ' + line for line in lines] + ['    }, {0}, 0, 0},']
+            text += ['    {"%s", %s, {' % (unit, mask(facts))] + ['        ' + line for line in lines] + ['    }, 0, 0},']
     text += ['};', '', 'const unsigned str_ncandidates = sizeof str_candidates / sizeof str_candidates[0];', '',
              'const struct str_kernel str_kernels[] = {']
     for family in FAMILIES:
         for name, unit, method, lo, hi in src.kernels[family]:
             text.append('    {"%s", "%s", %s, %d, %d, %s},' % (name, method, mask(UNITS[unit]), lo, hi, '%s, 0' % name if family == 'copy' else '0, %s' % name))
-    text += ['};']
+    text += ['};', '', 'const unsigned str_nkernels = sizeof str_kernels / sizeof str_kernels[0];', '#endif']
     return '\n'.join(text + [''])
 
 

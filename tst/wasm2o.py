@@ -184,10 +184,10 @@ CLASSES = 64
 
 def through_table(elf, text, rodata, j):
     by_name = {s.name: s for s in elf.symbols if s.type == 'STT_OBJECT'}
-    table, configs, count = by_name.get('str_table'), by_name.get('str_configs'), by_name.get('str_nconfigs')
+    table, configs = by_name.get('str_table'), by_name.get('str_configs')
     names = j.get('via') or j
     r = next((r for r in elf.relocs.get(text, []) if names['offset'] <= r.offset < names['offset'] + names['len']), None)
-    if r is None or table is None or configs is None or count is None or elf.symbols[r.symbol].name != 'str_table':
+    if r is None or table is None or configs is None or elf.symbols[r.symbol].name != 'str_table':
         return None
     slot = r.addend + names['offset'] + names['len'] - r.offset
     slots = [slot]
@@ -198,7 +198,7 @@ def through_table(elf, text, rodata, j):
         slots = [slot + mem['disp'] + 8 * k for k in range(CLASSES)]
     if any(x % 8 or not 0 <= x < table.size for x in slots):
         return None
-    each = configs.size // int.from_bytes(elf.sections[rodata].data[count.value:count.value + 4], 'little')
+    each = 16 + table.size + 8
     places = {table.value + x for x in slots} | {configs.value + k * each + 16 + x for k in range(configs.size // each) for x in slots}
     return [elf.symbols[q.symbol].value + q.addend for q in elf.relocs.get(rodata, []) if q.offset in places]
 

@@ -52,56 +52,10 @@ struct str_table {
     void *(*fill_nt)(u8 *d, int c, size_t n);
     void *(*copy[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
     void *(*fill[STR_CLASSES])(u8 *d, int c, size_t n);
-};
-
-extern struct str_table str_table;
-
-struct str_params {
     size_t scan_tables;
 };
 
-extern struct str_params str_params;
-
-enum { STR_SSE42 = 1, STR_AVX2 = 2, STR_AVX512 = 4, STR_ZMM = 8, STR_ERMS = 16, STR_AMD = 32 };
-unsigned str_host(void);
-struct str_cpuid {
-    unsigned max_leaf;
-    unsigned vendor_ebx, vendor_edx, vendor_ecx;
-    unsigned eax1, ecx1;
-    unsigned ebx7;
-    unsigned ecx81;
-    unsigned xcr0;
-    unsigned l3_kib;
-    unsigned translated;
-};
-
-void str_cpuid_read(struct str_cpuid *c);
-unsigned str_host_of(const struct str_cpuid *c);
-const struct str_config *str_choose_for(unsigned host);
-struct str_config {
-    const char *name;
-    unsigned needs;
-    struct str_table table;
-    struct str_params params;
-    unsigned copy_nt_l3, fill_nt_l3;
-};
-
-extern const struct str_config str_configs[];
-extern const unsigned str_nconfigs;
-struct str_kind {
-    unsigned facts;
-    unsigned config;
-};
-
-extern const struct str_kind str_kinds[];
-extern const unsigned str_nkinds;
-extern const struct str_config str_candidates[];
-extern const unsigned str_ncandidates;
-void str_select(const struct str_cpuid *c, struct str_config *out, struct str_params *params);
-void str_classes(struct str_config *config, unsigned l3_kib);
-unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d);
-const struct str_config *str_choose(void);
-void str_dispatch(void);
+extern struct str_table str_table;
 
 void *str_memcpy(void *, const void *, size_t);
 void *str_memmove(void *, const void *, size_t);
@@ -213,16 +167,6 @@ STR_FILL(avx2, fill_loop_avx2, loop, 7, 63)
 STR_FILL(avx2, fill_nt_avx2, nt, 8, 63)
 STR_FILL(evex512, fill_256_evex512, ends, 7, 7)
 STR_FILL(evex512, fill_loop_evex512, loop, 8, 63)
-struct str_kernel {
-    const char *name, *method;
-    unsigned needs, from, to;
-    void *(*copy)(u8 *d, const u8 *s, size_t n);
-    void *(*fill)(u8 *d, int c, size_t n);
-};
-
-extern const struct str_kernel str_kernels[];
-extern const unsigned str_nkernels;
-
 static inline size_t page_left(const void *p) {
     return PAGE_SIZE - ((uintptr_t)p & PAGE_MASK);
 }

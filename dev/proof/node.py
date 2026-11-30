@@ -20,8 +20,8 @@ def table_slots():
 
 def slot_implementations(img, k, nslots):
     word = lambda at, n: int.from_bytes(bytes(img.byte(at + i) for i in range(n)), 'little')
-    count = word(img.symbols['str_nconfigs'], 4)
-    stride = img.object_sizes['str_configs'] // count
+    stride = 16 + img.object_sizes['str_table'] + 8
+    count = img.object_sizes['str_configs'] // stride
     assert stride >= 16 + 8 * nslots
     return [img.names.get(word(img.symbols['str_configs'] + stride * j + 16 + 8 * k, 8), '?') for j in range(count)]
 

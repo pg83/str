@@ -6,7 +6,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include "common.h"
+#include "dispatch.h"
 
 static inline int junk(void) {
     __asm__ volatile("movq $0x5a5a5a5a5a5a5a5a, %%rsi\n\tmovq $0x5a5a5a5a5a5a5a5a, %%rdx\n\tmovq $0x5a5a5a5a5a5a5a5a, %%rcx" ::: "rsi", "rdx", "rcx");
@@ -290,11 +290,11 @@ static void suite(int full) {
     }
 
     {
-        const size_t host_tables = str_params.scan_tables;
+        const size_t host_tables = str_table.scan_tables;
         const size_t shares[] = {host_tables, 0, 16, 1024, 2048, SIZE_MAX};
 
         for (size_t share = 0; share < sizeof shares / sizeof *shares; share++) {
-            str_params.scan_tables = shares[share];
+            str_table.scan_tables = shares[share];
             const size_t setlens[] = {1, 2, 3, 15, 16, 17, 31, 32, 33, 64, 200};
 
             for (size_t k = 0; k < sizeof setlens / sizeof *setlens; k++) {
@@ -335,7 +335,7 @@ static void suite(int full) {
             }
         }
 
-        str_params.scan_tables = host_tables;
+        str_table.scan_tables = host_tables;
     }
 
     derived_quick(a, b, ref);
@@ -1074,9 +1074,8 @@ static void hosts(void) {
         }
 
         struct str_config chosen;
-        struct str_params params;
-        str_select(&machines[i].c, &chosen, &params);
-        int known = params.scan_tables == chosen.params.scan_tables;
+        str_select(&machines[i].c, &chosen);
+        int known = 1;
 
         for (size_t j = 0; j < NSLOTS; j++) {
             void *slots[NSLOTS], *fn;
@@ -1113,7 +1112,7 @@ static void hosts(void) {
             }
         }
 
-        int wanted = params.scan_tables == kind->params.scan_tables && !memcmp(&chosen.table, &expect, sizeof expect);
+        int wanted = !memcmp(&chosen.table, &expect, sizeof expect);
 
         if (strcmp(chosen.name, kind->name) || !known || !wanted) {
             fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d (%u classes of the stores around the caches)\n",

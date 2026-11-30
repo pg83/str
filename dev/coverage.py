@@ -63,7 +63,7 @@ def main():
         ldflags = ldflags + gcov_runtime(cc, cppflags, obj, a.ar)
         import rules
         (obj / 'configs.inc').write_text(rules.make(ROOT))
-        cppflags = [*cppflags, '-I', str(obj)]
+        cppflags = [*cppflags, '-DSTR_TEST', '-I', str(obj)]
         for unit, march in UNITS.items():
             o = obj / (unit + '.o')
             run([*cc, *cppflags, '-I', str(ROOT), *CFLAGS, *march, '-c', str(ROOT / (unit + '.c')), '-o', str(o)])

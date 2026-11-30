@@ -1,10 +1,6 @@
-#include "common.h"
+#include "dispatch.h"
 
 #include "configs.inc"
-
-const unsigned str_nconfigs = sizeof str_configs / sizeof str_configs[0];
-const unsigned str_nkinds = sizeof str_kinds / sizeof str_kinds[0];
-const unsigned str_nkernels = sizeof str_kernels / sizeof str_kernels[0];
 
 static inline void cpuid(unsigned leaf, unsigned sub, unsigned r[4]) {
     __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
@@ -14,7 +10,9 @@ static inline int bit(unsigned word, unsigned i) {
     return (word >> i) & 1;
 }
 
-void str_cpuid_read(struct str_cpuid *c) {
+STR_INTERNAL unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d);
+
+STR_INTERNAL void str_cpuid_read(struct str_cpuid *c) {
     unsigned r[4];
     cpuid(0, 0, r);
     c->max_leaf = r[0];
@@ -81,7 +79,7 @@ static unsigned l3_of(const unsigned *leaf) {
     return kib;
 }
 
-unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d) {
+STR_INTERNAL unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d) {
     if (is_amd(c)) {
         unsigned ccx = ext_max >= 0x8000001du ? l3_of(leaf1d) : 0;
         return ccx ? ccx : ext_max >= 0x80000006u ? (edx86 >> 18) * 512 : 0;
@@ -99,7 +97,7 @@ static unsigned model_of(const struct str_cpuid *c) {
     return ((c->eax1 >> 4) & 0xf) | ((c->eax1 >> 12) & 0xf0);
 }
 
-unsigned str_host_of(const struct str_cpuid *c) {
+STR_INTERNAL unsigned str_host_of(const struct str_cpuid *c) {
     unsigned have = is_amd(c) ? STR_AMD : 0;
 
     if (c->max_leaf < 7) {
@@ -141,13 +139,15 @@ unsigned str_host_of(const struct str_cpuid *c) {
     return have;
 }
 
+#ifdef STR_TEST
 unsigned str_host(void) {
     struct str_cpuid c;
     str_cpuid_read(&c);
     return str_host_of(&c);
 }
+#endif
 
-const struct str_config *str_choose_for(unsigned host) {
+STR_INTERNAL const struct str_config *str_choose_for(unsigned host) {
     const unsigned facts = STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD;
     const struct str_kind *best = &str_kinds[0];
     unsigned most = 0;
@@ -168,7 +168,7 @@ const struct str_config *str_choose_for(unsigned host) {
     return &str_configs[best->config];
 }
 
-void str_classes(struct str_config *config, unsigned l3_kib) {
+STR_INTERNAL void str_classes(struct str_config *config, unsigned l3_kib) {
     size_t copy_from = (size_t)l3_kib * 4 * config->copy_nt_l3, fill_from = (size_t)l3_kib * 4 * config->fill_nt_l3;
 
     for (unsigned k = 20; k < STR_CLASSES; k++) {
@@ -182,7 +182,7 @@ void str_classes(struct str_config *config, unsigned l3_kib) {
     }
 }
 
-void str_select(const struct str_cpuid *c, struct str_config *out, struct str_params *params) {
+STR_INTERNAL void str_select(const struct str_cpuid *c, struct str_config *out) {
     unsigned host = str_host_of(c);
 
     if (c->translated) {
@@ -191,7 +191,6 @@ void str_select(const struct str_cpuid *c, struct str_config *out, struct str_pa
 
     *out = *str_choose_for(host);
     str_classes(out, c->l3_kib);
-    *params = out->params;
 }
 
 static struct str_config chosen;
@@ -207,7 +206,7 @@ const struct str_config *str_choose(void) {
 void str_dispatch(void) {
     struct str_cpuid c;
     str_cpuid_read(&c);
-    str_select(&c, &chosen, &str_params);
+    str_select(&c, &chosen);
     str_table = chosen.table;
 }
 

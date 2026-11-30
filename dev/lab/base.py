@@ -17,9 +17,10 @@ def main():
     if not (tree / '.git').exists():
         tree.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(['git', '-C', ROOT, 'worktree', 'add', '--detach', '--force', tree, sha], check=True)
-    subprocess.run(['./build', '-j', args.j, 'libstr'], cwd=tree, check=True)
+    opened = 'libstr_test' in (tree / 'build.py').read_text()
+    subprocess.run(['./build', '-j', args.j, 'libstr_test' if opened else 'libstr'], cwd=tree, check=True)
     out = ROOT / '.lab/base'
-    (out / 'libstr.a').write_bytes((tree / '.build/libstr.a').read_bytes())
+    (out / 'libstr.a').write_bytes((tree / ('.build/open/libstr.a' if opened else '.build/libstr.a')).read_bytes())
     (out / 'rev').write_text(sha[:12] + '\n')
     subprocess.run(['./build', '-j', args.j, 'lab_base'], cwd=ROOT, check=True)
     print('%s: base %s' % (ROOT / '.build/lab/kbench-base', sha[:12]))

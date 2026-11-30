@@ -289,7 +289,7 @@ def main():
         return d[1][len('glibc_'):] if d[0] == 'glibc' and portable else d[1]
 
     defs.sort(key=lambda d: (d[0], PRIMS.index(d[2]), not re.search(r'_(baseline|scalar|x86_64_v2)$', shown(d)), shown(d)))
-    gen = ['#include <stdint.h>', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>', '#include "common.h"',
+    gen = ['#include <stdint.h>', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>', '#include "dispatch.h"',
            '#include "dev/lab/kl.h"']
     for i, d in enumerate(defs):
         gen.append('extern char kl_d%d[] __asm__("%s");' % (i, d[1]))
@@ -341,7 +341,7 @@ def main():
              '-align-all-blocks=6', '-mllvm', '-align-all-functions=6']
     sources = [(HERE / 'kbench.c', 'kbench.o'), (work / 'kernels-gen.c', 'kernels-gen.o')] + ([(Path(island['shim']), 'glibc-shim.o')] if portable else [])
     chains = [[([*base[:2], '-O2', '-march=x86-64', '-fno-pic', '-fno-pie', '-fno-builtin', '-fno-vectorize', '-fno-slp-vectorize', *stand, *cinc,
-                 '-I', ROOT, '-Wall', '-Wextra', '-c', src, '-o', work / name], name)] for src, name in sources]
+                 '-DSTR_TEST', '-I', ROOT, '-Wall', '-Wextra', '-c', src, '-o', work / name], name)] for src, name in sources]
     chains.append([([*base[:2], '-O2', '-march=x86-64', '-fno-pic', '-fno-pie', '-ffp-contract=off', *cinc, '-I', ROOT, '-Wall', '-Wextra', '-c', HERE / 'workload.c',
                      '-o', work / 'workload.o'], 'workload.o')])
     parts.run_all(chains, work)
