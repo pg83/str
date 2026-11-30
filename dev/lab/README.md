@@ -18,7 +18,7 @@ dev/lab/run.py --tag lib-1 -- --prims none --no-matrix --libs   # whole librarie
 dev/lab/libs.py 'lib-*'                             # the platform x library table, glibc = 1
 dev/lab/run.py --tag h-1 --hosts lab3 -- --prims none --no-matrix --libs --hybrid --pmu cycles,branch-misses,r0479
                                                     # ours with each function glibc's in the mix; counters per call
-ix run lib/c bld/compiler -- python3 dev/lab/base.py HEAD   # .build/lab/kbench-base: ours and HEAD's in one binary
+ix run lib/c bld/compiler -- python3 dev/lab/base.py HEAD   # .build/lab/kbench-base and kbench-base-first: ours and HEAD's in one binary, in both link orders
 dev/lab/run.py --tag ab-1 --binary .build/lab/kbench-base -- --prims none --no-matrix --libs && dev/lab/libs.py 'ab-*'
 dev/lab/split.py .build/lab/workload.bin .lab/split.bin --traces memset --edges 0,128,256,512,4096
 dev/lab/run.py --tag s-1 --trace .lab/split.bin -- --prims memset --no-matrix   # a trace per size bucket
@@ -409,8 +409,10 @@ choose the core, `--tty` to print to a terminal):
    candidate's own trace does not show what it costs the other functions; the
    tables' choice counts this as it counts the traces (`fleet.py`, `regrets()`);
 5. **the matrix**: every kernel but the one-slot mixes and the lab's kernels,
-   every scenario, the quick sizes, three alignments (0:0, 1:33, pe:pe; 0, 17,
-   pe), as a line a cell (MK, M); then **every table of ours by size**, the
+   every scenario, the points to 16 KiB below and 64 KiB and 1 MiB, three
+   alignments (0:0, 1:33, pe:pe; 0, 17, pe), as a line a cell (MK, M; before
+   plan 12 at single lengths, which a library's loop was learnt at as ours
+   was); then **every table of ours by size**, the
    one-slot ones too, at those three alignments to 16 KiB and at two, an
    octave a step, from 32 KiB to 1 MiB. To 16 KiB a point is not one length
    (plan 11): it is the lengths from the size before it in the list to its

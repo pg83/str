@@ -181,7 +181,18 @@ kbench_base = command(
     descr="LB",
     color="cyan",
 )
-group("lab_base", kbench_base, trace)
+kbench_base_first = command(
+    name="kbench_base_first",
+    inputs=kbench_base.inputs,
+    outputs=["$(B)/lab/kbench-base-first"],
+    deps=kbench.deps,
+    cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/open/libstr.a", "--post-report", "$(B)/open/post/report.txt", "--work",
+         "$(B)/lab/work-base-first", "--binary", "$(B)/lab/kbench-base-first", "--base", "$(S)/.lab/base/libstr.a", "--base-rev-file", "$(S)/.lab/base/rev",
+         "--base-first", *LAB_PARTS],
+    descr="LB",
+    color="cyan",
+)
+group("lab_base", kbench_base, kbench_base_first, trace)
 kbench_canary = command(
     name="kbench_canary",
     inputs=kbench.inputs,

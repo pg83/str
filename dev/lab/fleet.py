@@ -93,13 +93,9 @@ class Unit:
         self.twice = collections.defaultdict(lambda: collections.defaultdict(list))
         self.sweeps = collections.defaultdict(dict)
         self.sweep_twice = collections.defaultdict(lambda: collections.defaultdict(list))
-        self.fixed = collections.defaultdict(dict)
         self.varied = max([n for prim, scen, regime, n, align, k, v in run.matrix if regime == 'var'], default=-1) if cpu == 'main' else -1
         if cpu == 'main':
             for prim, scen, regime, n, align, k, v in run.matrix:
-                if regime == 'thr' and v > 0:
-                    at = self.fixed[(prim, scen, n, align)]
-                    at[k] = min(v, at.get(k, v))
                 if (regime == 'var' or regime == 'thr' and n > self.varied) and v > 0:
                     at = self.thr[(prim, scen, n, align)]
                     at[k] = min(v, at.get(k, v))
@@ -575,7 +571,7 @@ def align_class(align):
 def gaps(u):
     mine = 'ours/' + u.config
     groups = collections.defaultdict(lambda: collections.defaultdict(list))
-    for (prim, scen, n, align), ks in u.fixed.items():
+    for (prim, scen, n, align), ks in u.thr.items():
         if mine in ks:
             for k, v in ks.items():
                 if not k.startswith(('ours/', 'alt/', 'kl/')):

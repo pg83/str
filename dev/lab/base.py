@@ -23,7 +23,7 @@ def main():
     (out / 'libstr.a').write_bytes((tree / ('.build/open/libstr.a' if opened else '.build/libstr.a')).read_bytes())
     (out / 'rev').write_text(sha[:12] + '\n')
     subprocess.run(['./build', '-j', args.j, 'lab_base'], cwd=ROOT, check=True)
-    print('%s: base %s' % (ROOT / '.build/lab/kbench-base', sha[:12]))
+    print('%s and %s: base %s' % (ROOT / '.build/lab/kbench-base', ROOT / '.build/lab/kbench-base-first', sha[:12]))
 
 if __name__ == '__main__':
     main()

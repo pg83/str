@@ -1489,6 +1489,7 @@ static int cmp_double(const void *a, const void *b) {
 
 static int samples = 5;
 static double target_ns = 40000;
+#define POINTS "4,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,3072,4096,6144,8192,12288,16384"
 #define AGREE 1.01
 #define MOST 63
 
@@ -3042,7 +3043,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 11
+#define PLAN_VERSION 12
 
 static time_t plan_t0;
 
@@ -3989,7 +3990,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     }
 
     fact("pmu", "%s", pmu_n ? "cycles,instructions,branch-misses (those that opened)" : "none");
-    parse_sizes(quick ? "0,1,7,8,16,31,32,63,64,127,128,256,1024,4096,65536" : "quick");
+    parse_sizes(quick ? "64,4096" : POINTS);
     parse_aligns("0:0,1:33,pe:pe", al2, &nal2, 1);
     parse_aligns("0,17,pe", al1, &nal1, 0);
     size_t maxn = 1 << 20;
@@ -4021,6 +4022,8 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
             phase("the matrix");
             compact = 1;
             kexclude = ".t+,kl/,alt/";
+            matrix("var");
+            parse_sizes(quick ? "65536" : "65536,1048576");
             matrix("thr");
             kexclude = "alt/";
             kfilter = "ours/";
@@ -4028,7 +4031,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
             for (int round = 0; round < (quick ? 1 : 2); round++) {
                 phase(round ? "every table of ours by size to 16 KiB again" : "every table of ours by size to 16 KiB");
                 reach_probe = !round;
-                parse_sizes(quick ? "64,4096" : "4,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,3072,4096,6144,8192,12288,16384");
+                parse_sizes(quick ? "64,4096" : POINTS);
                 parse_aligns(quick ? "0:0" : "0:0,1:33,pe:pe", al2, &nal2, 1);
                 parse_aligns(quick ? "0" : "0,17,pe", al1, &nal1, 0);
                 matrix("var");
