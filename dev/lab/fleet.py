@@ -92,15 +92,23 @@ class Unit:
         self.thr = collections.defaultdict(dict)
         self.twice = collections.defaultdict(lambda: collections.defaultdict(list))
         self.sweeps = collections.defaultdict(dict)
+        self.sweep_twice = collections.defaultdict(lambda: collections.defaultdict(list))
+        self.fixed = collections.defaultdict(dict)
+        self.varied = max([n for prim, scen, regime, n, align, k, v in run.matrix if regime == 'var'], default=-1) if cpu == 'main' else -1
         if cpu == 'main':
             for prim, scen, regime, n, align, k, v in run.matrix:
                 if regime == 'thr' and v > 0:
+                    at = self.fixed[(prim, scen, n, align)]
+                    at[k] = min(v, at.get(k, v))
+                if (regime == 'var' or regime == 'thr' and n > self.varied) and v > 0:
                     at = self.thr[(prim, scen, n, align)]
                     at[k] = min(v, at.get(k, v))
                     self.twice[(prim, scen, n, align)][k].append(v)
             for prim, mode, n, k, v in run.sweeps:
                 if v > 0:
-                    self.sweeps[(prim, mode, n)][k] = v
+                    at = self.sweeps[(prim, mode, n)]
+                    at[k] = min(v, at.get(k, v))
+                    self.sweep_twice[(prim, mode, n)][k].append(v)
         self.base, self.pre = 'ours/%s.t' % self.config, 'ours/%s.t+' % self.config
         if not any(k == self.base for (_, _, k) in self.traces):
             self.base = 'ours/' + self.config
@@ -315,6 +323,17 @@ def run_spread(u):
     return u._spread
 
 
+def sweep_spread(u):
+    if not hasattr(u, '_sweep_spread'):
+        ranges = []
+        for ks in u.sweeps.values():
+            same = [v for k, v in ks.items() if k == u.base or k.startswith(u.pre + 'copy_back=')]
+            if len(same) > 1:
+                ranges.append(max(same) / min(same) - 1)
+        u._sweep_spread = max(ranges) if ranges else run_spread(u)
+    return u._sweep_spread
+
+
 def works(u, prim, scen, n, slot, align=None):
     if slot != prim and u.reach:
         got = [slots for (p, s, a, size), slots in u.reach_at.get((prim, scen, n), ()) if align in (None, a)]
@@ -338,7 +357,7 @@ def same_work(u, prim, scen, n, ks, align=None):
 
 def setting_at(u, setting, value, prim, scen, n):
     if setting == 'scan_tables':
-        felt = scen.startswith('set_') and int(scen[4:]) <= 16
+        felt = scen.startswith('set_') and 3 <= int(scen[4:]) <= 16
         return None if not felt else value if value < n else NEVER
     return value
 
@@ -348,7 +367,10 @@ def point(u, prim, scen, n, ks, slot, tables, align=None):
         return None
     if any(settings_of(c)[0] in u.stale_at.get(scen, ()) for c in tables):
         return None
-    same = same_work(u, prim, scen, n, ks, align)
+    again = u.twice.get((prim, scen, n, align), {})
+    runs = lambda k: again.get(k) or [ks[k]]
+    same = [v for k in ks if k == u.base or k.startswith(u.pre) and k.count('+') == 1 and k[len(u.pre):].split('=')[0] not in SETTINGS
+            and not works(u, prim, scen, n, k[len(u.pre):].split('=')[0], align) for v in runs(k)]
     work = {}
     for c in tables:
         fn, sets = settings_of(c)
@@ -357,10 +379,11 @@ def point(u, prim, scen, n, ks, slot, tables, align=None):
         return None
     times = {}
     for c, t in tables.items():
-        alike = [ks[x] for d, x in tables.items() if work[d] == work[c]]
+        alike = [v for d, x in tables.items() if work[d] == work[c] for v in runs(x)]
         if any(tables[d] == u.base for d in tables if work[d] == work[c]):
             alike += same
-        times[c] = min(alike)
+        alike.sort()
+        times[c] = (alike[0], alike[1] if len(alike) > 1 else None)
     return times
 
 
@@ -391,13 +414,15 @@ def losses(u, slot, able=None, at=None):
         solved = point(u, prim, scen, n, ks, slot, tables, align)
         if solved:
             points[(prim, scen)][n].append(solved)
-    spread = run_spread(u)
     for (prim, scen), by in points.items():
-        t = {n: {c: gm([times[c] for times in solved]) for c in tables} for n, solved in by.items()}
+        t = {n: {c: gm([times[c][0] for times in solved]) for c in tables} for n, solved in by.items()}
+        gap = {n: {c: max(times[c][1] / times[c][0] - 1 if times[c][1] else float('inf') for times in solved) for c in tables} for n, solved in by.items()}
+        spread = lambda n, c: gap[n][c] if max(gap[n].values()) < float('inf') else run_spread(u)
         if (prim, scen) in FIRST_BYTES:
-            least_ = {c: min(t[n][c] for n in t) for c in tables}
+            at = {c: min(t, key=lambda n, c=c: t[n][c]) for c in tables}
+            best = min(t[at[c]][c] for c in tables)
             for c in tables:
-                out[c]['%s %s' % (prim, scen)] = (least_[c] / min(least_.values()) - 1 - spread, spread)
+                out[c]['%s %s' % (prim, scen)] = (t[at[c]][c] / best - 1 - spread(at[c], c), spread(at[c], c))
             continue
         first = min(t)
         for n in sorted(t):
@@ -406,11 +431,17 @@ def losses(u, slot, able=None, at=None):
                 loss = t[n][c] / best - 1
                 if slot == prim and prim not in WHOLE and n > first:
                     loss = min(loss, max(0.0, t[first][c] - min(t[first].values())) / best)
-                out[c]['%s %s %s' % (prim, scen, size_name(n))] = (loss - spread, spread)
+                out[c]['%s %s %s%s' % (prim, scen, 'to ' if n <= u.varied else '', size_name(n))] = (loss - spread(n, c), spread(n, c))
     for (prim, mode, n), ks in u.sweeps.items():
         if '.' in slot and all(t in ks for t in tables.values()):
-            for c, t in tables.items():
-                out[c]['%s %s %s' % (prim, mode, size_name(n))] = (ks[t] / min(ks[x] for x in tables.values()) - 1 - spread, spread)
+            again = u.sweep_twice[(prim, mode, n)]
+            same = sorted(v for k in ks if k == u.base or k.startswith(u.pre + 'copy_back=') for v in again[k])
+            runs = {c: same if t == u.base else sorted(again[t]) for c, t in tables.items()}
+            best = min(v[0] for v in runs.values())
+            twice = all(len(v) > 1 for v in runs.values())
+            for c, v in runs.items():
+                spread = v[1] / v[0] - 1 if twice else same[-1] / same[0] - 1 if len(same) > 1 else sweep_spread(u)
+                out[c]['%s %s %s' % (prim, mode, size_name(n))] = (v[0] / best - 1 - spread, spread)
     return out
 
 
@@ -544,7 +575,7 @@ def align_class(align):
 def gaps(u):
     mine = 'ours/' + u.config
     groups = collections.defaultdict(lambda: collections.defaultdict(list))
-    for (prim, scen, n, align), ks in u.thr.items():
+    for (prim, scen, n, align), ks in u.fixed.items():
         if mine in ks:
             for k, v in ks.items():
                 if not k.startswith(('ours/', 'alt/', 'kl/')):

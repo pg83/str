@@ -96,7 +96,7 @@ static NOINLINE size_t truffle_scan_long(const u8 *from, const u8 *s, const u8 *
     return truffle_scan(from, s, low, high, members);
 }
 
-static NOINLINE size_t find_byte_or_nul_avx2(const u8 *from, const u8 *s, u8 c) {
+size_t strcspn_1_avx2(const u8 *from, const u8 *s, u8 c) {
     __m256i needle = _mm256_set1_epi8((char)c);
     const u8 *a = align_down(from, 32);
     __m256i v = load256a(a);
@@ -117,10 +117,11 @@ static NOINLINE size_t find_byte_or_nul_avx2(const u8 *from, const u8 *s, u8 c) 
     }
 }
 
-static NOINLINE size_t skip_byte_avx2(const u8 *from, const u8 *s, u8 c) {
-    __m256i needle = _mm256_set1_epi8((char)c);
+size_t strcspn_2_avx2(const u8 *from, const u8 *s, u8 c0, u8 c1) {
+    __m256i n0 = _mm256_set1_epi8((char)c0), n1 = _mm256_set1_epi8((char)c1);
     const u8 *a = align_down(from, 32);
-    unsigned m = ~mask256(_mm256_cmpeq_epi8(load256a(a), needle)) >> (from - a);
+    __m256i v = load256a(a);
+    unsigned m = mask256(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v, n0), _mm256_cmpeq_epi8(v, n1)), eq_zero(v))) >> (from - a);
 
     if (m) {
         return (size_t)(from - s) + ctz(m);
@@ -128,7 +129,50 @@ static NOINLINE size_t skip_byte_avx2(const u8 *from, const u8 *s, u8 c) {
 
     for (;;) {
         a += 32;
-        m = ~mask256(_mm256_cmpeq_epi8(load256a(a), needle));
+        v = load256a(a);
+        m = mask256(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v, n0), _mm256_cmpeq_epi8(v, n1)), eq_zero(v)));
+
+        if (m) {
+            return (size_t)(a - s) + ctz(m);
+        }
+    }
+}
+
+size_t strspn_1_avx2(const u8 *from, const u8 *s, u8 c) {
+    __m256i needle = _mm256_set1_epi8((char)c);
+    const u8 *a = align_down(from, 32);
+    __m256i v = load256a(a);
+    unsigned m = ~mask256(_mm256_cmpeq_epi8(v, needle)) >> (from - a);
+
+    if (m) {
+        return (size_t)(from - s) + ctz(m);
+    }
+
+    for (;;) {
+        a += 32;
+        v = load256a(a);
+        m = ~mask256(_mm256_cmpeq_epi8(v, needle));
+
+        if (m) {
+            return (size_t)(a - s) + ctz(m);
+        }
+    }
+}
+
+size_t strspn_2_avx2(const u8 *from, const u8 *s, u8 c0, u8 c1) {
+    __m256i n0 = _mm256_set1_epi8((char)c0), n1 = _mm256_set1_epi8((char)c1);
+    const u8 *a = align_down(from, 32);
+    __m256i v = load256a(a);
+    unsigned m = ~mask256(_mm256_or_si256(_mm256_cmpeq_epi8(v, n0), _mm256_cmpeq_epi8(v, n1))) >> (from - a);
+
+    if (m) {
+        return (size_t)(from - s) + ctz(m);
+    }
+
+    for (;;) {
+        a += 32;
+        v = load256a(a);
+        m = ~mask256(_mm256_or_si256(_mm256_cmpeq_epi8(v, n0), _mm256_cmpeq_epi8(v, n1)));
 
         if (m) {
             return (size_t)(a - s) + ctz(m);
@@ -155,17 +199,22 @@ ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members) 
 
         from = after_head(s, valid);
 
+        if (z & 6) {
+            unsigned w = (unsigned)_mm_cvtsi128_si32(set1);
+
+            if (z & 2) {
+                return members ? str_table.strcspn_1(from, s, (u8)w) : str_table.strspn_1(from, s, (u8)w);
+            }
+
+            return members ? str_table.strcspn_2(from, s, (u8)w, (u8)(w >> 8)) : str_table.strspn_2(from, s, (u8)w, (u8)(w >> 8));
+        }
+
         for (size_t blocks = str_table.scan_tables / 16; blocks; blocks--, from += 16) {
             x = load16a(from);
 
             if (members ? !_mm_cmpistra(set1, x, CSPN_MODE) : _mm_cmpistrc(set1, x, SPN_MODE)) {
                 return (size_t)(from - s) + (members ? cspn_stop(set1, x) : (unsigned)_mm_cmpistri(set1, x, SPN_MODE));
             }
-        }
-
-        if (z & 2) {
-            u8 c = (u8)_mm_cvtsi128_si32(set1);
-            return members ? find_byte_or_nul_avx2(from, s, c) : skip_byte_avx2(from, s, c);
         }
 
         return truffle_scan32(from, s, set1, _mm_setzero_si128(), z ? ctz(z) : 16, members);

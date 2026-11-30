@@ -22,8 +22,20 @@
   },
   "changed_at": {
    "set_1": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
     "strspn_avx2",
-    "strcspn_avx2"
+    "strspn_sse2",
+    "strspn_sse42"
+   ],
+   "set_2": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
+    "strspn_avx2",
+    "strspn_sse2",
+    "strspn_sse42"
    ]
   }
  },
@@ -39,8 +51,20 @@
   },
   "changed_at": {
    "set_1": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
     "strspn_avx2",
-    "strcspn_avx2"
+    "strspn_sse2",
+    "strspn_sse42"
+   ],
+   "set_2": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
+    "strspn_avx2",
+    "strspn_sse2",
+    "strspn_sse42"
    ]
   }
  },
@@ -56,8 +80,20 @@
   },
   "changed_at": {
    "set_1": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
     "strspn_avx2",
-    "strcspn_avx2"
+    "strspn_sse2",
+    "strspn_sse42"
+   ],
+   "set_2": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
+    "strspn_avx2",
+    "strspn_sse2",
+    "strspn_sse42"
    ]
   }
  },
@@ -67,14 +103,49 @@
   "changed": [],
   "changed_at": {
    "set_1": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
     "strspn_avx2",
-    "strcspn_avx2"
+    "strspn_sse2",
+    "strspn_sse42"
+   ],
+   "set_2": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
+    "strspn_avx2",
+    "strspn_sse2",
+    "strspn_sse42"
    ]
   }
  },
  "libstr:34ecddf0b801 kbench.c:796ee554cd4d kl.h:88d24b1287a2 workload.c:462678741937 lab.py:dc7f4f2c6843 parts.py:c2616d760a4f": {
   "commit": "74d87a3+",
   "note": "the binary of 2026-11-30, the plan's version 7: a class of a copy or a fill a slot, the table that ran with one class another kernel, at the points that reach the class; an overlapping move's point walks over places of the buffer",
+  "changed": [],
+  "changed_at": {
+   "set_1": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
+    "strspn_avx2",
+    "strspn_sse2",
+    "strspn_sse42"
+   ],
+   "set_2": [
+    "strcspn_avx2",
+    "strcspn_sse2",
+    "strcspn_sse42",
+    "strspn_avx2",
+    "strspn_sse2",
+    "strspn_sse42"
+   ]
+  }
+ },
+ "libstr:136a31c4dfd6 kbench.c:82ccf677c541 kl.h:88d24b1287a2 workload.c:462678741937 lab.py:a737796a6276 parts.py:c2616d760a4f": {
+  "commit": "4684905+",
+  "note": "the binary of 2026-11-30, the plan's version 11: a set of one byte goes on in strspn_1 or strcspn_1 past the first 16 bytes of the text and of two in strspn_2 or strcspn_2; a point to 16 KiB is the lengths of half an octave in a random order; a point's and a sweep's passes go on until each table's two fastest agree, both in the output; the workstation's run with its clock free",
   "changed": []
  }
 }

@@ -47,7 +47,8 @@ static void out(const char *fmt, ...) {
 
 static const char *PN[P_N] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen"};
 static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen",
-                              "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "copy_back"};
+                              "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "copy_back", "strspn_1",
+                              "strspn_2", "strcspn_1", "strcspn_2"};
 #define SLOT(f) ((int)(offsetof(struct str_table, f) / sizeof(void *)))
 #define NSLOTS SLOT(copy)
 #define NPOINTERS SLOT(scan_tables)
@@ -189,6 +190,7 @@ typedef struct {
     double own;
     int at;
     int off;
+    double next;
 } Kernel;
 
 static Kernel *K;
@@ -278,6 +280,8 @@ static int prim_slots(int p, int *out) {
     case P_STRCPY: out[n++] = SLOT(strcpy_long); break;
     case P_STRCAT: out[n++] = SLOT(strlen); out[n++] = SLOT(strcpy); out[n++] = SLOT(strlen_tail); out[n++] = SLOT(strcpy_long); break;
     case P_STRCMP: out[n++] = SLOT(strcmp_tail); break;
+    case P_STRSPN: out[n++] = SLOT(strspn_1); out[n++] = SLOT(strspn_2); break;
+    case P_STRCSPN: out[n++] = SLOT(strcspn_1); out[n++] = SLOT(strcspn_2); break;
     case P_MEMCHR: out[n++] = SLOT(memchr_large); break;
     case P_STRNLEN: out[n++] = SLOT(strnlen_large); break;
     default: break;
@@ -1257,6 +1261,9 @@ static void validate_all(int jobs) {
     free(pipes);
 }
 
+#define VARIANTS 16
+#define TURNS (1u << 20)
+
 typedef struct {
     int prim;
     const char *scenario;
@@ -1265,9 +1272,31 @@ typedef struct {
     u8x *s, *d;
     int c;
     const char *set;
-    size_t strcat_len;
-    size_t step, span;
+    size_t lo;
+    int vary, nv;
+    u8x *vs[VARIANTS], *vd[VARIANTS];
+    size_t vn[VARIANTS];
+    int walk;
+    size_t stride, places;
+    long by[VARIANTS];
+    size_t from;
 } Cell;
+
+static unsigned char *turns;
+static size_t turn_next;
+
+static void turns_make(void) {
+    uint64_t x = 88172645463325252ull;
+    turns = malloc(TURNS);
+    CHECK(turns);
+
+    for (size_t i = 0; i < TURNS; i++) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        turns[i] = (unsigned char)(x >> 32);
+    }
+}
 
 static volatile uintptr_t vzero;
 static volatile uintptr_t vsink;
@@ -1280,40 +1309,48 @@ static uint64_t now(void) {
 
 __attribute__((noinline)) static void run(const Kernel *k, const Cell *c, size_t iters, int lat) {
     uintptr_t acc = 0, off = 0, z = lat ? vzero : 0;
-    u8x *s = c->s, *d = c->d;
-    size_t n = c->n;
-#define LOOP(CALL) do { if (!lat) { for (size_t i = 0; i < iters; i++) { acc += (uintptr_t)(CALL); } } \
-                        else { for (size_t i = 0; i < iters; i++) { uintptr_t r = (uintptr_t)(CALL); acc += r; off = r & z; } } } while (0)
+    u8x *const *vs = (u8x *const *)c->vs, *const *vd = (u8x *const *)c->vd;
+    const size_t *vn = c->vn;
+    const unsigned char *turn = turns;
+    size_t from = c->from;
+    unsigned nv = (unsigned)c->nv;
+#define PICK(OFF) unsigned j = turn[(from + i) % TURNS] * nv >> 8; u8x *s = vs[j] + (OFF), *d = vd[j] + (OFF); size_t n = vn[j]; (void)d; (void)n
+#define LOOP(CALL) do { if (!lat) { for (size_t i = 0; i < iters; i++) { PICK(0); acc += (uintptr_t)(CALL); } } \
+                        else { for (size_t i = 0; i < iters; i++) { PICK(off); uintptr_t r = (uintptr_t)(CALL); acc += r; off = r & z; } } } while (0)
 
     switch (k->prim) {
     case P_MEMCPY: case P_MEMMOVE: {
         f_cpy f = (f_cpy)k->fn;
 
-        if (c->step && !lat) {
-            size_t step = c->step, span = c->span, at = 0;
+        if (c->walk && !lat) {
+            u8x *base = c->vs[0];
+            size_t stride = c->stride, mask = c->places - 1;
+            const long *by = c->by;
 
             for (size_t i = 0; i < iters; i++) {
-                acc += (uintptr_t)f(d + at, s + at, n);
-                at = at + step < span ? at + step : 0;
+                unsigned j = turn[(from + i) % TURNS] * nv >> 8;
+                u8x *s = base + (i & mask) * stride;
+                acc += (uintptr_t)f(s + by[j], s, vn[j]);
             }
         } else {
-            LOOP(f(d + off, s + off, n));
+            LOOP(f(d, s, n));
         }
 
         break;
     }
 
-    case P_MEMSET: { f_set f = (f_set)k->fn; int v = c->c; LOOP(f(d + off, v, n)); break; }
-    case P_MEMCMP: { f_cmp f = (f_cmp)k->fn; LOOP((intptr_t)f(s + off, d + off, n)); break; }
-    case P_STRLEN: { f_len f = (f_len)k->fn; LOOP(f((char *)s + off)); break; }
-    case P_STRCPY: { f_scpy f = (f_scpy)k->fn; LOOP(f((char *)d + off, (char *)s + off)); break; }
-    case P_STRCAT: { f_scpy f = (f_scpy)k->fn; size_t m = c->strcat_len; LOOP((d[m + off] = 0, f((char *)d + off, (char *)s + off))); break; }
-    case P_STRCMP: { f_scmp f = (f_scmp)k->fn; LOOP((intptr_t)f((char *)s + off, (char *)d + off)); break; }
-    case P_STRSPN: case P_STRCSPN: { f_spn f = (f_spn)k->fn; const char *set = c->set; LOOP(f((char *)s + off, set)); break; }
-    case P_MEMCHR: { f_chr f = (f_chr)k->fn; int v = c->c; LOOP(f(s + off, v, n)); break; }
-    case P_STRNLEN: { f_nlen f = (f_nlen)k->fn; size_t lim = c->c ? n : n + 64; LOOP(f((char *)s + off, lim)); break; }
+    case P_MEMSET: { f_set f = (f_set)k->fn; int v = c->c; LOOP(f(d, v, n)); break; }
+    case P_MEMCMP: { f_cmp f = (f_cmp)k->fn; LOOP((intptr_t)f(s, d, n)); break; }
+    case P_STRLEN: { f_len f = (f_len)k->fn; LOOP(f((char *)s)); break; }
+    case P_STRCPY: { f_scpy f = (f_scpy)k->fn; LOOP(f((char *)d, (char *)s)); break; }
+    case P_STRCAT: { f_scpy f = (f_scpy)k->fn; LOOP((d[n] = 0, f((char *)d, (char *)s))); break; }
+    case P_STRCMP: { f_scmp f = (f_scmp)k->fn; LOOP((intptr_t)f((char *)s, (char *)d)); break; }
+    case P_STRSPN: case P_STRCSPN: { f_spn f = (f_spn)k->fn; const char *set = c->set; LOOP(f((char *)s, set)); break; }
+    case P_MEMCHR: { f_chr f = (f_chr)k->fn; int v = c->c; LOOP(f(s, v, n)); break; }
+    case P_STRNLEN: { f_nlen f = (f_nlen)k->fn; size_t more = c->c ? 0 : 64; LOOP(f((char *)s, n + more)); break; }
     }
 #undef LOOP
+#undef PICK
     vsink += acc;
 }
 
@@ -1452,6 +1489,22 @@ static int cmp_double(const void *a, const void *b) {
 
 static int samples = 5;
 static double target_ns = 40000;
+#define AGREE 1.01
+#define MOST 63
+
+static void fastest(const double *v, int n, double out[2]) {
+    out[0] = out[1] = v[0];
+
+    for (int i = 1; i < n; i++) {
+        if (v[i] < out[0]) {
+            out[1] = out[0];
+            out[0] = v[i];
+        } else if (v[i] < out[1] || i == 1) {
+            out[1] = v[i];
+        }
+    }
+}
+
 static int compact;
 
 static const char *num(double v, char *buf, size_t cap) {
@@ -1459,10 +1512,10 @@ static const char *num(double v, char *buf, size_t cap) {
     return buf;
 }
 
-static void time_cell(Kernel **all, int nall, const Cell *c, const char *regime) {
+static void time_cell(Kernel **all, int nall, Cell *c, const char *regime) {
     int lat = !strcmp(regime, "lat"), nk = 0;
     Kernel *ks[1024];
-    CHECK(nall <= 1024 && samples <= 64);
+    CHECK(nall <= 1024 && samples <= MOST);
 
     for (int i = 0; i < nall; i++) {
         if (!all[i]->off) {
@@ -1502,9 +1555,17 @@ static void time_cell(Kernel **all, int nall, const Cell *c, const char *regime)
         }
     }
 
-    int order[1024];
+    int order[1024], taken = 0;
+    size_t longest = 0;
 
-    for (int r = 0; r < samples; r++) {
+    for (int i = 0; i < nk; i++) {
+        longest = ks[i]->iters > longest ? ks[i]->iters : longest;
+    }
+
+    for (int open = 1; taken < MOST && (taken < samples || taken < 2 || open); taken++) {
+        c->from = turn_next;
+        turn_next = (turn_next + longest) % TURNS;
+
         for (int i = 0; i < nk; i++) {
             order[i] = i;
         }
@@ -1515,30 +1576,54 @@ static void time_cell(Kernel **all, int nall, const Cell *c, const char *regime)
             order[j] = t;
         }
 
+        open = 0;
+
         for (int i = 0; i < nk; i++) {
             Kernel *k = ks[order[i]];
-            k->s[r] = measure(k, c, k->iters, lat);
+            double two[2];
+            k->s[taken] = measure(k, c, k->iters, lat);
+            fastest(k->s, taken + 1, two);
+            open |= two[1] > two[0] * AGREE;
         }
     }
 
     for (int i = 0; i < nk; i++) {
         Kernel *k = ks[i];
-        double v[64];
-        memcpy(v, k->s, samples * sizeof *v);
-        qsort(v, samples, sizeof *v, cmp_double);
-        k->est = v[0];
+        double v[64], two[2];
+        memcpy(v, k->s, taken * sizeof *v);
+        qsort(v, taken, sizeof *v, cmp_double);
+        fastest(k->s, taken, two);
+        k->est = two[0];
+        k->next = two[1];
 
         if (!compact) {
-            out("%s,%s,%s,%zu,%s,%s,%.4f,%.4f,%zu,,\n", PN[c->prim], c->scenario, regime, c->n, c->aname, k->name, v[0], v[samples / 2], k->iters);
+            out("%s,%s,%s,%zu,%s,%s,%.4f,%.4f,%zu,,\n", PN[c->prim], c->scenario, regime, c->n, c->aname, k->name, v[0], v[taken / 2], k->iters);
         }
     }
 
-    if (compact) {
+    for (int rep = 0; !compact && pmu_n && rep < 8; rep++) {
+        c->from = turn_next;
+        turn_next = (turn_next + longest) % TURNS;
+
+        for (int i = 0; i < nk; i++) {
+            Kernel *k = ks[(i * 7 + rep * 3) % nk];
+            char pm[256];
+            install(k);
+            pmu_start();
+            uint64_t t0 = now();
+            run(k, c, k->iters, lat);
+            uint64_t t1 = now();
+            pmu_stop(pm, sizeof pm, (double)k->iters);
+            out("X,%s,%s,%zu,%s,%s,%.3f,%s\n", PN[c->prim], c->scenario, c->n, c->aname, k->name, (double)(t1 - t0) / (double)k->iters, pm);
+        }
+    }
+
+    for (int second = 0; compact && second < 2; second++) {
         char line[8192], b[32];
         size_t w = (size_t)snprintf(line, sizeof line, "M,%s,%s,%s,%zu,%s", PN[c->prim], c->scenario, regime, c->n, c->aname);
 
         for (int i = 0; i < nall && w < sizeof line - 32; i++) {
-            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", all[i]->off ? "" : num(all[i]->est, b, sizeof b));
+            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", all[i]->off ? "" : num(second ? all[i]->next : all[i]->est, b, sizeof b));
         }
 
         out("%s\n", line);
@@ -1593,8 +1678,7 @@ static int two_pointer(int p, const char *sc) {
     }
 }
 
-static void setup(Cell *c, const Align *al) {
-    size_t n = c->n;
+static void lay(Cell *c, const Align *al, size_t n, size_t at, long delta) {
     int p = c->prim;
     size_t lens = n + 1, lend = n + 1;
 
@@ -1609,29 +1693,16 @@ static void setup(Cell *c, const Align *al) {
     size_t ao = place(al->ao, lens), bo = place(al->bo, lend);
     c->ao = ao;
     c->bo = bo;
-    snprintf(c->aname, sizeof c->aname, "%s", al->name);
-    u8x *a = bufA + 4096 * 2, *b = bufB + 4096 * 2;
+    u8x *a = bufA + 4096 * 2 + at, *b = bufB + 4096 * 2 + at;
     c->s = a + ao;
     c->d = b + bo;
 
     switch (p) {
     case P_MEMMOVE:
 
-        if (strcmp(c->scenario, "disjoint")) {
-            long delta = !strcmp(c->scenario, "ovl_dst+1") ? 1 : !strcmp(c->scenario, "ovl_dst-1") ? -1
-                       : !strcmp(c->scenario, "ovl_dst+half") ? (long)(n / 2 ? n / 2 : 1) : -(long)(n / 2 ? n / 2 : 1);
-            c->s = a + ((n / 2 + 4095) & ~(size_t)4095) + ao;
+        if (delta) {
+            c->s = a + ((c->n / 2 + 4095) & ~(size_t)4095) + ao;
             c->d = c->s + delta;
-            size_t extent = n + (size_t)(delta < 0 ? -delta : delta) + 2 * AGAIN_GAP, step = 64;
-
-            while (step < extent) {
-                step <<= 1;
-            }
-
-            if (al->ao >= 0 && 2 * step <= AGAIN_SPAN && (size_t)(c->s - bufA) + AGAIN_SPAN + step <= bufcap) {
-                c->step = step;
-                c->span = AGAIN_SPAN;
-            }
         }
 
         fill_pattern(c->s, n, 1);
@@ -1661,7 +1732,6 @@ static void setup(Cell *c, const Align *al) {
         c->s[n] = 0;
         fill_pattern(c->d, n, 4);
         c->d[n] = 0;
-        c->strcat_len = n;
         break;
     case P_STRSPN: case P_STRCSPN: {
         int si = 0;
@@ -1698,6 +1768,63 @@ static void setup(Cell *c, const Align *al) {
         c->c = !strcmp(c->scenario, "cut");
         break;
     }
+}
+
+static long move_by(const Cell *c, size_t n) {
+    if (c->prim != P_MEMMOVE || !strcmp(c->scenario, "disjoint")) {
+        return 0;
+    }
+
+    long half = (long)(n / 2 ? n / 2 : 1);
+    return !strcmp(c->scenario, "ovl_dst+1") ? 1 : !strcmp(c->scenario, "ovl_dst-1") ? -1 : !strcmp(c->scenario, "ovl_dst+half") ? half : -half;
+}
+
+static void setup(Cell *c, const Align *al) {
+    int p = c->prim, moves = move_by(c, c->n) != 0, pe = al->ao < 0 || al->bo < 0, apart = 0, nv = c->vary ? VARIANTS : 1;
+    int plain = p == P_MEMCPY || p == P_MEMSET || (p == P_MEMMOVE && !moves);
+    int prefix = (p == P_MEMCMP && strcmp(c->scenario, "diff_last")) || (p == P_MEMCHR && !strcmp(c->scenario, "absent"));
+    size_t stride = 0, wide = p == P_STRCAT ? 2 * c->n : c->n, taken = 4096 * 4 + c->n / 2 + 2 * wide + 256;
+    snprintf(c->aname, sizeof c->aname, "%s", al->name);
+    c->walk = 0;
+
+    if (!turns) {
+        turns_make();
+    }
+
+    if (moves) {
+        stride = 64;
+
+        while (stride < c->n + c->n / 2 + 2 * AGAIN_GAP) {
+            stride <<= 1;
+        }
+
+        size_t places = AGAIN_SPAN / stride < 4 ? 4 : AGAIN_SPAN / stride;
+        c->walk = !pe && taken + places * stride <= bufcap && places * stride <= 4 * AGAIN_SPAN;
+        c->stride = stride;
+        c->places = places;
+    } else if (c->vary && !plain && !(prefix && !pe)) {
+        stride = pe ? (wide + 2 * AGAIN_GAP + 4096 + 4095) & ~(size_t)4095 : ((wide + 3 * AGAIN_GAP + 63) & ~(size_t)63) | 64;
+        nv = (int)(AGAIN_SPAN / stride);
+        nv = nv < 2 ? 2 : nv > VARIANTS ? VARIANTS : nv;
+        nv = pe && nv > 4 ? 4 : nv;
+        apart = taken + (size_t)nv * stride <= bufcap;
+        nv = apart ? nv : 1;
+    }
+
+    size_t first = c->vary ? c->lo + 1 : c->n, more = c->n - first;
+    nv = more + 1 < (size_t)nv ? (int)more + 1 : nv;
+
+    for (int j = nv - 1; j >= 0; j--) {
+        size_t n = nv > 1 ? first + more * (size_t)j / (size_t)(nv - 1) : c->n;
+        lay(c, al, n, apart ? (size_t)j * stride : 0, move_by(c, n));
+        c->vs[j] = c->s;
+        c->vd[j] = c->d;
+        c->vn[j] = n;
+        c->by[j] = move_by(c, n);
+    }
+
+    c->nv = nv;
+    c->from = 0;
 }
 
 static int want_prim[P_N];
@@ -1789,7 +1916,7 @@ static unsigned reach_cell(int p, const Cell *c) {
     k.ours = 1;
     k.fn = ((void **)&k.table)[p];
     install(&k);
-    run(&k, c, 1, 0);
+    run(&k, c, c->nv > 1 ? 256 : 1, 0);
     unsigned mask = 0;
 
     for (int s = 0; s < NSLOTS; s++) {
@@ -1931,7 +2058,7 @@ static void matrix(const char *regimes) {
                             continue;
                         }
 
-                        Cell c = {.prim = p, .scenario = sc[j], .n = n};
+                        Cell c = {.prim = p, .scenario = sc[j], .n = n, .lo = si ? sizes[si - 1] : (size_t)-1, .vary = !strcmp(regime, "var")};
                         setup(&c, &list[ai]);
                         unsigned mask = reach_probe || classed ? reach_cell(p, &c) : 0;
                         reach_off(ks, nk, reach_probe || classed);
@@ -2915,7 +3042,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 7
+#define PLAN_VERSION 11
 
 static time_t plan_t0;
 
@@ -3717,7 +3844,7 @@ static void sweeps(int passes, int quick) {
         for (size_t z = 0; z < nsz && (modes[m].cold != 2 || SWEEP[z] <= span / 4); z++) {
             size_t n = SWEEP[z];
             u8x *dd = d + modes[m].skew;
-            double best[1024];
+            double best[1024], next[1024];
             size_t calls[1024];
             Kernel **every = ks + NK + 16;
             static Kernel rk;
@@ -3742,12 +3869,12 @@ static void sweeps(int passes, int quick) {
                 double one = sweep_once(ks[i], dd, s, n, span, modes[m].cold, 1);
                 calls[i] = (size_t)(5e6 / (one > 1 ? one : 1)) + 1;
                 calls[i] = calls[i] > 100000 ? 100000 : calls[i];
-                best[i] = 1e300;
+                best[i] = next[i] = 1e300;
             }
 
             int order[1024];
 
-            for (int r = 0; r < passes; r++) {
+            for (int r = 0, open = 1; r < 2 * passes && (r < passes || open); r++) {
                 for (int i = 0; i < nk; i++) {
                     order[i] = i;
                 }
@@ -3758,20 +3885,27 @@ static void sweeps(int passes, int quick) {
                     order[j] = t;
                 }
 
+                open = 0;
+
                 for (int i = 0; i < nk; i++) {
                     int x = order[i];
                     double t = sweep_once(ks[x], dd, s, n, span, modes[m].cold, calls[x]);
+                    next[x] = t < best[x] ? best[x] : t < next[x] ? t : next[x];
                     best[x] = t < best[x] ? t : best[x];
+                    open |= next[x] > best[x] * AGREE;
                 }
             }
 
-            w = (size_t)snprintf(line, sizeof line, "SW,%s,%s,%zu", PN[p], modes[m].mode, n);
+            for (int second = 0; second < 2; second++) {
+                w = (size_t)snprintf(line, sizeof line, "SW,%s,%s,%zu", PN[p], modes[m].mode, n);
 
-            for (int i = 0, at = 0; i < nall && w < sizeof line - 32; i++) {
-                w += (size_t)snprintf(line + w, sizeof line - w, ",%s", every[i]->off ? "" : num(best[at++], b, sizeof b));
+                for (int i = 0, at = 0; i < nall && w < sizeof line - 32; i++) {
+                    w += (size_t)snprintf(line + w, sizeof line - w, ",%s", every[i]->off ? "" : num(second ? next[at++] : best[at++], b, sizeof b));
+                }
+
+                out("%s\n", line);
             }
 
-            out("%s\n", line);
             fflush(stdout);
             memcpy(ks, every, (size_t)nall * sizeof *ks);
             nk = nall;
@@ -3894,12 +4028,10 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
             for (int round = 0; round < (quick ? 1 : 2); round++) {
                 phase(round ? "every table of ours by size to 16 KiB again" : "every table of ours by size to 16 KiB");
                 reach_probe = !round;
-                parse_sizes(quick ? "64,4096"
-                                  : "0,1,2,3,4,5,7,8,9,12,15,16,17,24,31,32,33,48,63,64,65,96,127,128,129,192,255,256,257,384,511,512,513,768,1023,1024,"
-                                    "1025,1536,2047,2048,2049,3072,4095,4096,4097,6144,8191,8192,8193,12288,16384");
+                parse_sizes(quick ? "64,4096" : "4,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,3072,4096,6144,8192,12288,16384");
                 parse_aligns(quick ? "0:0" : "0:0,1:33,pe:pe", al2, &nal2, 1);
                 parse_aligns(quick ? "0" : "0,17,pe", al1, &nal1, 0);
-                matrix("thr");
+                matrix("var");
                 phase(round ? "long inputs through every kernel of ours again" : "long inputs through every kernel of ours");
                 parse_sizes(quick ? "65536" : "32768,65536,131072,262144,524288,1048576");
                 parse_aligns(quick ? "0:0" : "0:0,1:33", al2, &nal2, 1);
@@ -3908,10 +4040,6 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
             }
 
             reach_probe = 0;
-            phase("the set scans by the share of the text pcmpistri has");
-            kfilter = "+scan_tables=";
-            parse_sizes(quick ? "256,1024" : "64,128,256,1024,4096");
-            matrix("thr");
             kfilter = 0;
             compact = 0;
             phase("large copies and fills");

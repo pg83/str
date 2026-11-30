@@ -44,21 +44,13 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
     try:
         if not h['ssh']:
             cpu = h['cpu']
-            state = ROOT / '.lab/freq.state'
-            freq = [sys.executable, str(ROOT / 'dev/lab/freq.py')]
             sudo = ['sudo'] if shutil.which('sudo') else []
-            if sudo:
-                log = subprocess.run([*sudo, *freq, 'fix' if hold else 'restore', '--state', str(state)], capture_output=True, text=True)
-                (out / 'freq.log').write_text(log.stdout + log.stderr)
-            else:
-                (out / 'freq.log').write_text('no sudo here: the clock free, no MSRs\n')
+            (out / 'freq.log').write_text("the workstation's clock is left as it is: one CPU, boost and the governor not touched\n")
             cmd = [*sudo, str(binary), '--cpu', str(cpu), '--jobs', '8', '--meta', str(out / 'meta.json'), '--trace', str(trace), *kargs]
             try:
                 with open(out / 'out.csv', 'w') as o, open(out / 'err.log', 'w') as e:
                     sh(cmd, stdout=o, stderr=e)
             finally:
-                if hold and sudo:
-                    subprocess.run([*sudo, *freq, 'restore', '--state', str(state)], stdout=open(out / 'freq.log', 'a'), stderr=subprocess.STDOUT)
                 if sudo:
                     subprocess.run([*sudo, 'chown', '-R', '%d:%d' % (os.getuid(), os.getgid()), str(out)])
             sh(['gzip', '-f', str(out / 'out.csv')])

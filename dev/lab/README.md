@@ -11,7 +11,7 @@ ix run lib/c bld/compiler -- ./build lab            # .build/lab/kbench, .build/
 .build/lab/kbench --list                            # every kernel, what it needs
 .build/lab/kbench --validate-only --jobs 12
 .build/lab/kbench --cpu 2 --prims strlen --kernels kl/,glibc/__strlen_evex,ours/evex512 --sizes quick --regimes lat
-dev/lab/run.py --tag r1 -- --regimes thr,lat        # local, lab2, lab3 in parallel: .lab/r1/<host>/, the clock held
+dev/lab/run.py --tag r1 -- --regimes thr,lat        # local, lab2, lab3 in parallel: .lab/r1/<host>/, the lab hosts' clock held
 dev/lab/run.py --tag m1 --hosts lab2 --clock free -- --prims none --no-matrix --mixed --table 'old=evex:strlen=strlen_evex_jcc'
 dev/lab/report.py r1 --regime lat                   # winners per size bucket, where ours lose
 dev/lab/run.py --tag lib-1 -- --prims none --no-matrix --libs   # whole libraries on the workload (repeat: lib-2..5)
@@ -44,7 +44,11 @@ NAME=DIR` and makes any it is not given itself.
   configuration through the table (`ours/evex512.t`); and that with one slot
   of the primitive replaced by every other implementation of the slot
   (`ours/evex512.t+strcmp_tail=strcmp_tail_avx2`). A primitive's slots are its
-  entry and the kernels behind it (`strcmp_tail`, `copy_back`, …). A copy's
+  entry and the kernels behind it (`strcmp_tail`, `copy_back`, …). A set
+  function's kernels behind the entry are two more slots a function (plan
+  9): past its first 16 bytes of the text a set of one byte goes on in
+  `strcspn_1` and of two in `strcspn_2` (the SSE2 entry, which has no such
+  first block, passes them on at once). A copy's
   and a fill's kernels are the table's classes, one for each power of two of
   the length, and a class is a slot as any other: `ours/CONFIG.t+copy.12=copy_rep`
   is the table that ran with copy_rep in the class of 4097..8192 bytes.
@@ -171,10 +175,12 @@ caches all of it by content.
   `/dev/cpu/N/msr` can be read (root: the lab hosts; here run.py uses sudo):
   turbo and the AVX-512 licenses in numbers (the `ghz` column).
 
-The clock is held at the nominal frequency for a run (`freq.py`: boost or
-turbo off, the performance governor, or on a host without cpufreq every core's
-HWP request pinned at its guaranteed ratio) and given back after; kbench
-measures it at the start and the end with a chain of dependent adds.
+On the lab's hosts the clock is held at the nominal frequency for a run
+(`freq.py`: boost or turbo off, the performance governor, or on a host
+without cpufreq every core's HWP request pinned at its guaranteed ratio) and
+given back after. The workstation's is left as it is: other work runs there,
+and a run is one CPU; its boost and governor are whatever they were. kbench
+measures the clock at the start and the end with a chain of dependent adds.
 
 `out.csv.gz` has `prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu`;
 `meta.json` the host, its features, glibc's and our dispatch, every kernel and
@@ -404,23 +410,34 @@ choose the core, `--tty` to print to a terminal):
    tables' choice counts this as it counts the traces (`fleet.py`, `regrets()`);
 5. **the matrix**: every kernel but the one-slot mixes and the lab's kernels,
    every scenario, the quick sizes, three alignments (0:0, 1:33, pe:pe; 0, 17,
-   pe), as a line a cell (MK, M); then **every table of ours by size** (plan
-   4), the one-slot ones too: to 16 KiB the powers of two, the sizes a byte
-   to each side of them and the half octaves between (51 sizes from 0) at
-   those three alignments, an octave a step from 32 KiB to 1 MiB at two
-   (before plan 4 a one-slot table had 512 B to 1 MiB, seven sizes at one
-   alignment: what an entry or a kernel does elsewhere was known from the
-   traces alone). An overlapping move's point walks (plan 7): a point is one
-   call again and again, and an overlapping move on the same bytes reads
-   what the call before stored a few cycles ago, so the time said whether
-   the stores of one call line up with the loads of the next, which is the
-   offset to the vector's width and no program's (a Zen 5: the AVX2 entry
-   1.4 ns for 32 bytes moved by 16, 11.5 ns for 24 moved by 12; walking, 1.6
-   ns both). The call goes over places a power of two apart, at least the
-   move and 64 bytes to each side, in 16 KiB, and comes back to a place when
-   its stores are long in the cache; a move too long for two such places
-   stays where it is, and an overlapping move has no point at a page's end,
-   where every place would have the same twelve low bits of the address. With them **the reach** (plan 4; R and RT): the table that
+   pe), as a line a cell (MK, M); then **every table of ours by size**, the
+   one-slot ones too, at those three alignments to 16 KiB and at two, an
+   octave a step, from 32 KiB to 1 MiB. To 16 KiB a point is not one length
+   (plan 11): it is the lengths from the size before it in the list to its
+   own, half an octave (4, 8, 12, 16, 24, 32, 48 ... 16384; regime `var`),
+   and each call takes one of up to sixteen of them by a random byte of a
+   megabyte of such, a stretch of it no pass has had before and every table
+   of the pass has alike. One call again and again is what a branch
+   predictor learns whole: a Broadwell ran strspn over 512 bytes with no
+   branch mispredicted, 56 cycles, where the traces have 0.7 to 1.6
+   mispredicted a call, and now and then did not learn it and took 90, one
+   mispredicted exit of the loop a call, so the same code had two times in
+   a point, 21.3 and 33.7 ns. With the lengths varied it has one, with 0.8 to
+   1.0 mispredicted. A length that is the call's argument varies on the same
+   bytes; a string's is in its bytes, so the strings of a point are copies
+   apart, as many as 16 KiB hold and two at least. An overlapping move also
+   walks (plan 7): on the same bytes it reads what the call before stored a
+   few cycles ago, and the time said whether one call's stores line up with
+   the next call's loads (a Zen 5: 1.4 ns for 32 bytes moved by 16, 11.5 ns
+   for 24 moved by 12; walking, 1.6 ns both), so it goes round places a
+   power of two apart, at least the move and 64 bytes to each side, four of
+   them or 16 KiB of them; one too long for that stays where it is, and an
+   overlapping move has no point at a page's end. A point is measured in
+   passes, the tables in a shuffled order in each, until each table's two
+   fastest passes agree within a percent, 63 passes at most (plan 10; five
+   passes before), and its line is there twice, the fastest and the second:
+   a time is its fastest pass, and how far the second is from it says how
+   well that is known. With them **the reach** (plan 4; R and RT): the table that
    ran with every slot a stub that counts a call and jumps on to what the slot
    held, a call of it at each point of these phases and a pass of it over each
    trace. An entry does a call up to some length itself and passes a longer
@@ -435,13 +452,11 @@ choose the core, `--tty` to print to a terminal):
    bytes), and from plan 6 a table with one class another kernel runs only
    the points that reach the class (an M line has no number for it
    elsewhere);
-   then **the set scans' threshold** (plan 3): the table that ran with
+   **the set scans' threshold** (plan 3) is the table that ran with
    `str_table.scan_tables` 0, 256, 512, 1024, 2048, 4096 and never
    (`ours/CONFIG.t+scan_tables=N`: how much of the text strspn_avx2 and
-   strcspn_avx2 give pcmpistri before the shuffle scan's tables) at 64 B to
-   4 KiB more, so with the sizes before every set from 64 B to 8 KiB under
-   every value; these tables run the traces and the mixed trace of steps 3 and
-   4 too;
+   strcspn_avx2 give pcmpistri before the shuffle scan's tables) at those
+   points, on the traces and on the mixed trace of steps 3 and 4;
 6. **large copies and fills**, 4 KiB to 64 MiB (to half the pool): warm (the
    same bytes again), cold (each call at the next place of a pool four times
    the last level of cache) and, for copies, warm with the objects at
@@ -450,7 +465,9 @@ choose the core, `--tty` to print to a terminal):
    start to pay on that host (from plan 6 at each size the table of ours that
    ran and it with each other kernel in the class of that size:
    `+copy.21=copy_loop_avx2`, `+copy.21=copy_rep`, `+copy.21=copy_nt_avx2` at
-   4 MiB; an SW line has no number for the other classes' tables).
+   4 MiB; an SW line has no number for the other classes' tables). The
+   passes go on, to twice their count, until each table's two fastest
+   agree within a percent, and the line is there twice as a point's is.
 
 Its output is text, a line each, the kind first (strbench.py's docstring
 lists them), a megabyte or a megabyte and a half; the last line has the count of lines

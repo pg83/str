@@ -10,7 +10,18 @@ static size_t strspn_pcmpistri(const u8 *s, __m128i set) {
         return i;
     }
 
-    for (const u8 *p = after_head(s, valid);; p += 16) {
+    const u8 *p = after_head(s, valid);
+    unsigned z = zero_mask16(set), w = (unsigned)_mm_cvtsi128_si32(set);
+
+    if (z & 2) {
+        return str_table.strspn_1(p, s, (u8)w);
+    }
+
+    if (z & 4) {
+        return str_table.strspn_2(p, s, (u8)w, (u8)(w >> 8));
+    }
+
+    for (;; p += 16) {
         i = (unsigned)_mm_cmpistri(set, load16a(p), SPN_MODE);
 
         if (i < 16) {
@@ -28,7 +39,18 @@ static size_t strcspn_pcmpistri(const u8 *s, __m128i set) {
         return i;
     }
 
-    for (const u8 *p = after_head(s, valid);; p += 16) {
+    const u8 *p = after_head(s, valid);
+    unsigned z = zero_mask16(set), w = (unsigned)_mm_cvtsi128_si32(set);
+
+    if (z & 2) {
+        return str_table.strcspn_1(p, s, (u8)w);
+    }
+
+    if (z & 4) {
+        return str_table.strcspn_2(p, s, (u8)w, (u8)(w >> 8));
+    }
+
+    for (;; p += 16) {
         i = cspn_index(set, load16a(p));
 
         if (i < 16) {

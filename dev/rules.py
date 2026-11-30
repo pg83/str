@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = {'sse2': (), 'sse42': ('SSE42',), 'avx2': ('SSE42', 'AVX2'), 'evex': ('SSE42', 'AVX2', 'AVX512'), 'evex512': ('SSE42', 'AVX2', 'AVX512')}
-ROWS = (4, 4, 4, 3, 3, 1)
+ROWS = (4, 4, 4, 3, 3, 1, 4)
 FAMILIES = {'copy': ('void *', 'u8 *d, const u8 *s, size_t n'), 'fill': ('void *', 'u8 *d, int c, size_t n')}
 TYPES = {'void', 'char', 'int', 'unsigned', 'long', 'size_t', 'u8', 'const'}
 

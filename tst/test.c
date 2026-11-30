@@ -853,6 +853,9 @@ static void entries(void) {
     CHECK(str_memset(d, 'x', 5) == d && d[0] == 'x' && d[4] == 'x' && d[5] == 'o');
     CHECK(str_memcmp(s, d, 13) < 0);
     CHECK(str_strspn(s, "ehl") == 4 && str_strcspn(s, ",") == 5);
+    CHECK(str_strspn(s, "") == 0 && str_strcspn(s, "") == 12);
+    CHECK(str_strspn(s, "h") == 1 && str_strspn(s, "he") == 2 && str_strspn(s, "x") == 0);
+    CHECK(str_strcspn(s, "w,") == 5 && str_strcspn(s, " w") == 6 && str_strcspn(s, "xyz") == 12 && str_strcspn(s, "xy") == 12);
     CHECK(str_memchr(s, 'w', 13) == s + 7 && str_memchr(s, 'z', 13) == 0);
     printf("entry points: PASS %zu checks\n", checks);
 }

@@ -34,14 +34,14 @@ size_t strlen_sse2(const char *str) {
     return n != SIZE_MAX ? n : str_table.strlen_tail(next, s);
 }
 
-size_t find_byte_or_nul_sse2(const u8 *s, u8 c) {
+size_t strcspn_1_sse2(const u8 *from, const u8 *s, u8 c) {
     __m128i needle = splat16(c);
-    const u8 *a = align_down(s, 16);
+    const u8 *a = align_down(from, 16);
     __m128i v = load16a(a);
-    unsigned m = (eq_mask16(v, needle) | zero_mask16(v)) >> ((uintptr_t)s & 15);
+    unsigned m = (eq_mask16(v, needle) | zero_mask16(v)) >> (from - a);
 
     if (m) {
-        return ctz(m);
+        return (size_t)(from - s) + ctz(m);
     }
 
     for (;;) {
@@ -55,18 +55,62 @@ size_t find_byte_or_nul_sse2(const u8 *s, u8 c) {
     }
 }
 
-size_t skip_byte_sse2(const u8 *s, u8 c) {
-    __m128i needle = splat16(c);
-    const u8 *a = align_down(s, 16);
-    unsigned m = (eq_mask16(load16a(a), needle) ^ 0xffffu) >> ((uintptr_t)s & 15);
+size_t strcspn_2_sse2(const u8 *from, const u8 *s, u8 c0, u8 c1) {
+    __m128i n0 = splat16(c0), n1 = splat16(c1);
+    const u8 *a = align_down(from, 16);
+    __m128i v = load16a(a);
+    unsigned m = (eq_mask16(v, n0) | eq_mask16(v, n1) | zero_mask16(v)) >> (from - a);
 
     if (m) {
-        return ctz(m);
+        return (size_t)(from - s) + ctz(m);
     }
 
     for (;;) {
         a += 16;
-        m = eq_mask16(load16a(a), needle) ^ 0xffffu;
+        v = load16a(a);
+        m = eq_mask16(v, n0) | eq_mask16(v, n1) | zero_mask16(v);
+
+        if (m) {
+            return (size_t)(a - s) + ctz(m);
+        }
+    }
+}
+
+size_t strspn_1_sse2(const u8 *from, const u8 *s, u8 c) {
+    __m128i needle = splat16(c);
+    const u8 *a = align_down(from, 16);
+    __m128i v = load16a(a);
+    unsigned m = (eq_mask16(v, needle) ^ 0xffffu) >> (from - a);
+
+    if (m) {
+        return (size_t)(from - s) + ctz(m);
+    }
+
+    for (;;) {
+        a += 16;
+        v = load16a(a);
+        m = eq_mask16(v, needle) ^ 0xffffu;
+
+        if (m) {
+            return (size_t)(a - s) + ctz(m);
+        }
+    }
+}
+
+size_t strspn_2_sse2(const u8 *from, const u8 *s, u8 c0, u8 c1) {
+    __m128i n0 = splat16(c0), n1 = splat16(c1);
+    const u8 *a = align_down(from, 16);
+    __m128i v = load16a(a);
+    unsigned m = ((eq_mask16(v, n0) | eq_mask16(v, n1)) ^ 0xffffu) >> (from - a);
+
+    if (m) {
+        return (size_t)(from - s) + ctz(m);
+    }
+
+    for (;;) {
+        a += 16;
+        v = load16a(a);
+        m = (eq_mask16(v, n0) | eq_mask16(v, n1)) ^ 0xffffu;
 
         if (m) {
             return (size_t)(a - s) + ctz(m);
@@ -714,7 +758,11 @@ size_t strspn_sse2(const char *str, const char *accept) {
     }
 
     if (!set[1]) {
-        return skip_byte_sse2(s, set[0]);
+        return str_table.strspn_1(s, s, set[0]);
+    }
+
+    if (!set[2]) {
+        return str_table.strspn_2(s, s, set[0], set[1]);
     }
 
     return strspn_table_sse2(s, set);
@@ -728,7 +776,11 @@ size_t strcspn_sse2(const char *str, const char *reject) {
     }
 
     if (!set[1]) {
-        return find_byte_or_nul_sse2(s, set[0]);
+        return str_table.strcspn_1(s, s, set[0]);
+    }
+
+    if (!set[2]) {
+        return str_table.strcspn_2(s, s, set[0], set[1]);
     }
 
     return strcspn_table_sse2(s, set);

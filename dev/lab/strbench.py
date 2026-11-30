@@ -254,7 +254,6 @@ def cmd_report(args):
 
 def cmd_run(args):
     import shlex
-    import shutil
     import subprocess
     import threading
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -269,19 +268,9 @@ def cmd_run(args):
         try:
             plan = ['--auto', '--cpu', str(h['cpu'])]
             if not h['ssh']:
-                state, freq = ROOT / '.lab/freq.state', [sys.executable, str(ROOT / 'dev/lab/freq.py')]
-                sudo = ['sudo'] if shutil.which('sudo') else []
-                if sudo:
-                    log = subprocess.run([*sudo, *freq, 'fix', '--state', str(state)], capture_output=True, text=True)
-                    (out / 'freq.log').write_text(log.stdout + log.stderr)
-                else:
-                    (out / 'freq.log').write_text('no sudo here: the clock free\n')
-                try:
-                    with open(out / 'strbench.txt', 'w') as o, open(out / 'err.log', 'w') as e:
-                        lab.sh([str(binary), *plan], stdout=o, stderr=e)
-                finally:
-                    if sudo:
-                        subprocess.run([*sudo, *freq, 'restore', '--state', str(state)], stdout=open(out / 'freq.log', 'a'), stderr=subprocess.STDOUT)
+                (out / 'freq.log').write_text("the workstation's clock is left as it is: one CPU, boost and the governor not touched\n")
+                with open(out / 'strbench.txt', 'w') as o, open(out / 'err.log', 'w') as e:
+                    lab.sh([str(binary), *plan], stdout=o, stderr=e)
             else:
                 host, remote = h['ssh'], '/root/lab/' + args.tag
                 lab.sh(lab.ssh(host) + ['mkdir -p %s' % remote])
