@@ -17,8 +17,6 @@ MIX = {'memcpy': 25, 'memmove': 5, 'memset': 10, 'memcmp': 10, 'strlen': 20, 'st
        'memchr': 5, 'strnlen': 1}
 
 
-GRID = ('the thresholds on the mixed trace', "the classes' grid on the mixed trace")
-
 
 class Run:
 
@@ -32,7 +30,6 @@ class Run:
         self.rows = {'main': [], 'second': []}
         self.tuned = {}
         self.mixed = {'main': [], 'second': []}
-        self.mixed_settings = {'main': [], 'second': []}
         self.reach = {}
         self.trace_reach = {}
         self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
@@ -52,8 +49,6 @@ class Run:
                 self.phases.append((int(t), phase))
                 if phase.startswith('the candidates on the mixed trace'):
                     self.mixed[where].append({})
-                elif phase.startswith(GRID):
-                    self.mixed_settings[where].append({})
             elif kind == 'F':
                 _, key, value = line.split(',', 2)
                 self.facts[key] = value
@@ -74,7 +69,8 @@ class Run:
             elif kind == 'M':
                 f = line.split(',')
                 for k, v in zip(kernels_of.get(f[1], []), f[6:]):
-                    self.matrix.append((f[1], f[2], f[3], int(f[4]), f[5], k, float(v)))
+                    if v:
+                        self.matrix.append((f[1], f[2], f[3], int(f[4]), f[5], k, float(v)))
             elif kind == 'R':
                 _, prim, scen, align, slot, ns = line.split(',', 5)
                 for n in ns.split():
@@ -90,7 +86,8 @@ class Run:
             elif kind == 'SW':
                 f = line.split(',')
                 for k, v in zip(sweep_of.get((f[1], f[2]), []), f[4:]):
-                    self.sweeps.append((f[1], f[2], int(f[3]), k, float(v)))
+                    if v:
+                        self.sweeps.append((f[1], f[2], int(f[3]), k, float(v)))
             elif line.count(',') >= 10 and not kind.isupper():
                 f = next(csv.reader([line]))
                 row = dict(zip(HEADER.split(','), f))
@@ -98,8 +95,6 @@ class Run:
                     self.tuned.setdefault(where, ['', [], []])[2].append(row)
                 elif phase.startswith('the candidates on the mixed trace'):
                     self.mixed[where][-1][row['kernel']] = (float(row['min_ns']), float(row['med_ns']))
-                elif phase.startswith(GRID):
-                    self.mixed_settings[where][-1][row['kernel']] = (float(row['min_ns']), float(row['med_ns']))
                 else:
                     self.rows[where].append(row)
         self.body = body

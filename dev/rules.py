@@ -6,9 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = {'sse2': (), 'sse42': ('SSE42',), 'avx2': ('SSE42', 'AVX2'), 'evex': ('SSE42', 'AVX2', 'AVX512'), 'evex512': ('SSE42', 'AVX2', 'AVX512')}
-ROWS = (4, 4, 4, 3, 3, 3)
+ROWS = (4, 4, 4, 3, 3, 1)
 FAMILIES = {'copy': ('void *', 'u8 *d, const u8 *s, size_t n'), 'fill': ('void *', 'u8 *d, int c, size_t n')}
-BEFORE = {'copy': ('copy_large', 'copy_huge', 'memcpy', 4096), 'fill': ('fill_large', 'fill_huge', 'memset', None)}
 TYPES = {'void', 'char', 'int', 'unsigned', 'long', 'size_t', 'u8', 'const'}
 
 
@@ -51,10 +50,10 @@ class Sources:
         longest = sorted(self.slots, key=len, reverse=True)
         self.kernels = {family: [] for family in FAMILIES}
         declared = re.findall(r'^([\w \*]+?)\b(\w+)\((.*?)\);', text, re.M)
-        for macro, unit, name, method, lo, hi in re.findall(r'^STR_(COPY|FILL)\((\w+), (\w+), (\w+), (\d+), (\d+)\)$', text, re.M):
-            assert unit in UNITS and name in defined and defined[name] == unit, '%s is not a function of %s' % (name, unit)
-            self.kernels[macro.lower()].append((name, unit, method, int(lo), int(hi)))
-            self.unit[name], self.prototype[name] = unit, FAMILIES[macro.lower()]
+        for macro, name, lo, hi in re.findall(r'^STR_(COPY|FILL)\((\w+), (\d+), (\d+)\)$', text, re.M):
+            assert name in defined, 'common.h declares the kernel %s, which no unit defines' % name
+            self.kernels[macro.lower()].append((name, int(lo), int(hi)))
+            self.unit[name], self.prototype[name] = defined[name], FAMILIES[macro.lower()]
             declared.append(FAMILIES[macro.lower()][:1] + (name,) + FAMILIES[macro.lower()][1:])
         for ret, name, params in declared:
             slot = next((s for s in longest if re.fullmatch(r'%s_(%s|rep)(_[a-z0-9]+)?' % (s, '|'.join(UNITS)), name)), None)
@@ -72,26 +71,16 @@ class Sources:
     def able(self, slot, facts):
         return [fn for fn in self.candidates[slot] if set(UNITS[self.unit[fn]]) <= set(facts)]
 
-    def classes(self, family, facts, mid, huge, rep):
+    def order(self, slot, facts):
+        family, _, k = slot.partition('.')
+        if not k:
+            return self.able(slot, facts)
         rank = list(UNITS)
-        able = [k for k in self.kernels[family] if set(UNITS[k[1]]) <= set(facts)]
+        fns = [name for name, lo, hi in self.kernels[family] if lo <= int(k) <= hi and set(UNITS[self.unit[name]]) <= set(facts)]
+        return sorted(fns, key=lambda fn: -rank.index(self.unit[fn]))
 
-        def own(unit, k, methods):
-            for u in sorted({x[1] for x in able if rank.index(x[1]) <= rank.index(unit)}, key=rank.index, reverse=True):
-                for method in methods:
-                    for name, ku, m, lo, hi in able:
-                        if ku == u and m == method and lo <= k <= hi:
-                            return name
-            return None
-
-        out = {}
-        for k in range(min(lo for _, _, _, lo, _ in able), 64):
-            below = huge is None or (1 << k) < BEFORE[family][3]
-            out[k] = own(mid if below else huge, k, ('mid', 'ends', 'loop') if below else ('loop', 'ends', 'mid'))
-            if rep is not None and (1 << k) >= rep:
-                out[k] = own(rank[-1], k, ('rep',)) or out[k]
-            assert out[k], 'no kernel of %s for the class %d on a machine with the facts %s' % (family, k, ' '.join(facts))
-        return out
+    def classes(self, facts):
+        return [slot for slot in ('%s.%d' % (family, k) for family in FAMILIES for k in range(64)) if self.order(slot, facts)]
 
     def twin(self, name):
         ret, params = self.prototype[name]
@@ -99,23 +88,6 @@ class Sources:
 
 
 _made = {}
-
-
-def size_text(v):
-    if isinstance(v, tuple):
-        return '%g of the L3' % v[1]
-    return 'never' if v in (None, float('inf')) or v >= sys.modules['str_fleet'].NEVER else sys.modules['str_fleet'].size_name(int(v))
-
-
-def thresholds_text(prim, th):
-    rep = 'rep movsb' if prim == 'memcpy' else 'rep stosb'
-    skew = ', with the objects at different offsets from %s' % size_text(th['rep_skew']) if th['rep_skew'] is not None else ''
-    text = '%s: %s from %s%s, the stores around the caches from %s' % (th['kernel'], rep, size_text(th['rep']), skew, size_text(th['nt']))
-    return text.replace('from never', 'never')
-
-
-def unit_of(name):
-    return name.rsplit('_', 1)[-1] if name.rsplit('_', 1)[-1] in UNITS else next(iter(UNITS))
 
 
 def name_of(facts):
@@ -150,58 +122,43 @@ def decide(root=ROOT):
         at = {s: v[0] for s, v in kind['settings'].items()}
 
         def choose(slot, skip=(), facts=facts, runs=runs, at=at):
-            order = src.able(slot, facts)
+            order = src.order(slot, facts)
             assert order, 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
             return fleet.choose(runs, slot, order, skip, at) + (order,)
 
-        for slot in src.slots:
+        every = list(src.slots) + src.classes(facts)
+        for slot in every:
             kind['slots'][slot] = choose(slot)
-        ran = {slot: {} for slot in src.slots}
+        ran = {slot: {} for slot in every}
         for u in sorted(runs, key=lambda u: u.name):
-            for slot in src.slots:
+            for slot in every:
                 if u.table.get(slot):
                     ran[slot].setdefault(u.name.split('~')[0], fleet.ident(u, fleet.family_of(u.table[slot])))
         kind['without'] = fleet.settle(kind['slots'], ran, choose)
-        kind['thresholds'], kind['classes'], kind['shares'], kind['before'] = {}, {}, {}, {}
-        ok = lambda fn, facts=facts: set(UNITS[unit_of(fn)]) <= set(facts)
-
-        def before(slot, runs=runs, at=at, ok=ok):
-            names = {fleet.settings_of(c)[0] for u in units for c in fleet.candidates(u, slot)}
-            was = sorted((n for n in names if ok(n)), key=lambda n: (-list(UNITS).index(unit_of(n)), n))
-            return (fleet.choose(runs, slot, was, (), at)[0].split('+')[0] if was else None), was
-
-        for family, (mid_slot, huge_slot, prim, _) in BEFORE.items():
-            mid, huge = before(mid_slot)[0], before(huge_slot)[0]
-            able = {fn for fn in fleet.KERNELS[prim] if ok(fn)}
-            th = fleet.choose_thresholds(runs, prim, able)
-            everyone = th is None
-            if everyone:
-                alike = [u for u in units if {fn for fn in fleet.KERNELS[prim] if set(UNITS[unit_of(fn)]) <= {f for f in order if fleet.facts_of(u) & src.bits[f]}} == able]
-                th = fleet.choose_thresholds(alike, prim, able)
-            if th:
-                kind['thresholds'][prim] = dict(th, everyone=everyone)
-                huge = th['kernel']
-            widest = max((x[1] for x in src.kernels[family] if set(UNITS[x[1]]) <= set(facts)), key=list(UNITS).index)
-            rep = (th['rep_skew'] if th['rep_skew'] is not None else th['rep']) if th else float('inf')
-            rep = rep if rep != float('inf') else None
-            kind['before'][family] = (mid, huge)
-            kind['classes'][family] = src.classes(family, facts, unit_of(mid) if mid else widest,
-                                                  (unit_of(huge) if huge else None) if BEFORE[family][3] else None, rep)
-            kind['shares'][family] = round(th['nt'][1] * 256) if th and isinstance(th['nt'], tuple) else 0
+        kind['as'] = {}
+        for slot in src.classes(facts):
+            family, k = slot.split('.')
+            below = '%s.%d' % (family, int(k) - 1)
+            pick, record, able = kind['slots'][slot]
+            if not record and below in kind['slots'] and (kind['slots'][below][1] or below in kind['as']) and kind['slots'][below][0] in able:
+                kind['slots'][slot] = (kind['slots'][below][0], record, able)
+                kind['as'][slot] = kind['as'].get(below, below)
         kinds.append(kind)
     configs = []
     for kind in kinds:
         table = {slot: kind['slots'][slot][0].split('+')[0] for slot in src.slots}
-        params = {s: v[0] for s, v in kind['settings'].items() if set(table.values()) & set(v[2])}
-        made = (table, kind['classes'], kind['shares'], params, kind['jcc'])
-        same = next((c for c in configs if (c['table'], c['classes'], c['shares'], c['params'], c['jcc']) == made), None)
+        classes = {family: {} for family in FAMILIES}
+        for slot in src.classes(kind['facts']):
+            classes[slot.split('.')[0]][int(slot.split('.')[1])] = kind['slots'][slot][0]
+        fns = set(table.values()) | {fn for by in classes.values() for fn in by.values()}
+        params = {s: v[0] for s, v in kind['settings'].items() if fns & set(v[2])}
+        made = (table, classes, params, kind['jcc'])
+        same = next((c for c in configs if (c['table'], c['classes'], c['params'], c['jcc']) == made), None)
         if same:
             same['kinds'].append(kind)
             continue
-        fns = set(table.values()) | {fn for family in kind['classes'].values() for fn in family.values()}
         needs = sorted({f for fn in fns for f in UNITS[src.unit[fn]]}, key=order.index)
-        configs.append({'name': kind['name'], 'needs': needs, 'kinds': [kind], 'table': table, 'classes': kind['classes'], 'shares': kind['shares'],
-                        'params': params, 'jcc': kind['jcc']})
+        configs.append({'name': kind['name'], 'needs': needs, 'kinds': [kind], 'table': table, 'classes': classes, 'params': params, 'jcc': kind['jcc']})
     assert not configs[0]['needs'], 'the table before the constructor needs %s' % ' '.join(configs[0]['needs'])
     _made[root] = (src, kinds, configs)
     return _made[root]
@@ -235,7 +192,7 @@ def make(root=ROOT):
     text += ['struct str_table str_table = {', table(configs[0], '    '), '};', '',
              'STR_INTERNAL const struct str_config str_configs[] = {']
     for c in configs:
-        text += ['    {"%s", %s, {' % (c['name'], mask(c['needs'])), table(c, '        '), '    }, %d, %d},' % (c['shares']['copy'], c['shares']['fill'])]
+        text += ['    {"%s", %s, {' % (c['name'], mask(c['needs'])), table(c, '        '), '    }},']
     text += ['};', '', 'STR_INTERNAL const struct str_kind str_kinds[] = {']
     for i, c in enumerate(configs):
         for kind in c['kinds']:
@@ -248,12 +205,12 @@ def make(root=ROOT):
         for r in range(max(len(fns) for fns in mine.values())):
             row = ['.%s = %s,' % (slot, fns[r]) for slot, fns in mine.items() if len(fns) > r]
             lines = [' '.join(row[i:i + 4]) for i in range(0, len(row), 4)]
-            text += ['    {"%s", %s, {' % (unit, mask(facts))] + ['        ' + line for line in lines] + ['    }, 0, 0},']
+            text += ['    {"%s", %s, {' % (unit, mask(facts))] + ['        ' + line for line in lines] + ['    }},']
     text += ['};', '', 'const unsigned str_ncandidates = sizeof str_candidates / sizeof str_candidates[0];', '',
              'const struct str_kernel str_kernels[] = {']
     for family in FAMILIES:
-        for name, unit, method, lo, hi in src.kernels[family]:
-            text.append('    {"%s", "%s", %s, %d, %d, %s},' % (name, method, mask(UNITS[unit]), lo, hi, '%s, 0' % name if family == 'copy' else '0, %s' % name))
+        for name, lo, hi in src.kernels[family]:
+            text.append('    {"%s", %s, %d, %d, %s},' % (name, mask(UNITS[src.unit[name]]), lo, hi, '%s, 0' % name if family == 'copy' else '0, %s' % name))
     text += ['};', '', 'const unsigned str_nkernels = sizeof str_kernels / sizeof str_kernels[0];', '#endif']
     return '\n'.join(text + [''])
 
@@ -286,14 +243,18 @@ def why(root=ROOT):
             else:
                 say('   %-13s %-22s' % (setting, show(value)))
             rows(record, value, lambda v: (record[v]['worst'], v), show)
-        huge = {'copy_huge': 'memcpy', 'fill_huge': 'memset'}
+        told = None
         for slot, (pick, record, order) in kind['slots'].items():
-            if huge.get(slot) in kind['thresholds']:
-                th = kind['thresholds'][huge[slot]]
-                few = ' (NOT MEASURED on these machines: every kind\'s runs\' together)' if th['everyone'] else ''
-                say('   %-13s %s%s' % (slot, thresholds_text(huge[slot], th), few))
-                say('      worst %7s, mean %6s on %d machines%s' % (pct(th['worst']), pct(th['mean']), th['machines'], ': %s on %s' % th['where'] if th['worst'] > 0 else ''))
+            if not record and '.' in slot:
+                how = 'as %s, the last class measured' % kind['as'][slot] if slot in kind['as'] else 'the only one such a machine executes' if len(order) == 1 \
+                    else 'NOT MEASURED against %s: the widest unit\'s' % ', '.join(order[1:])
+                if told and told[1:] == (slot.split('.')[0], pick, how):
+                    lines[told[0]] = '   %-13s %-22s %s' % ('%s-%s' % (lines[told[0]].split()[0].split('-')[0], slot.split('.')[1]), pick, how)
+                else:
+                    say('   %-13s %-22s %s' % (slot, pick, how))
+                    told = (len(lines) - 1, slot.split('.')[0], pick, how)
                 continue
+            told = None
             if len(order) == 1:
                 say('   %-13s %-22s the only one such a machine executes' % (slot, pick))
                 continue
@@ -318,19 +279,11 @@ def top(root=ROOT, count=40):
         for setting, (value, record, readers, everyone) in kind['settings'].items():
             if value in record:
                 found.append((record[value]['worst'], kind['name'], setting, str(value), record, value))
-        huge = {'copy_huge': 'memcpy', 'fill_huge': 'memset'}
         for slot, (pick, record, order) in kind['slots'].items():
-            if huge.get(slot) in kind['thresholds']:
-                th = kind['thresholds'][huge[slot]]
-                if not th['everyone']:
-                    found.append((th['worst'], kind['name'], slot, thresholds_text(huge[slot], th), None, th))
-            elif pick in record:
+            if pick in record:
                 found.append((record[pick]['worst'], kind['name'], slot, pick, record, pick))
     lines = ['%-27s %-13s %-34s %8s  %s' % ('kind', 'slot', 'choice', 'worst', 'under what, on which machine; then the next candidate')]
     for loss, name, slot, shown, record, pick in sorted(found, key=lambda f: (-f[0], f[1], f[2]))[:count]:
-        if record is None:
-            lines.append('%-27s %-13s %7.1f%%  %s on %s; %s' % ((name, slot, 100 * loss) + pick['where'] + (shown,)))
-            continue
         r = record[pick]
         others = sorted((c for c in record if c != pick and record[c]['machines'] == record[c]['of']), key=lambda c: record[c]['worst'])
         nxt = '; next %s %.1f%% (%s on %s)' % ((others[0], 100 * record[others[0]]['worst']) + record[others[0]]['where']) if others else ''

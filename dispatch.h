@@ -11,7 +11,6 @@ struct str_cpuid {
     unsigned ebx7;
     unsigned ecx81;
     unsigned xcr0;
-    unsigned l3_kib;
     unsigned translated;
 };
 
@@ -19,7 +18,6 @@ struct str_config {
     const char *name;
     unsigned needs;
     struct str_table table;
-    unsigned copy_nt_l3, fill_nt_l3;
 };
 
 struct str_kind {
@@ -28,7 +26,7 @@ struct str_kind {
 };
 
 struct str_kernel {
-    const char *name, *method;
+    const char *name;
     unsigned needs, from, to;
     void *(*copy)(u8 *d, const u8 *s, size_t n);
     void *(*fill)(u8 *d, int c, size_t n);
@@ -51,9 +49,7 @@ unsigned str_host(void);
 void str_cpuid_read(struct str_cpuid *c);
 unsigned str_host_of(const struct str_cpuid *c);
 const struct str_config *str_choose_for(unsigned host);
-void str_select(const struct str_cpuid *c, struct str_config *out);
-void str_classes(struct str_config *config, unsigned l3_kib);
-unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d);
+const struct str_config *str_select(const struct str_cpuid *c);
 #else
 #define STR_INTERNAL static
 #endif

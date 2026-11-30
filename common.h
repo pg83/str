@@ -48,8 +48,6 @@ struct str_table {
     void *(*memchr_large)(const u8 *s, u8 c, size_t n);
     size_t (*strnlen_large)(const u8 *s, const u8 *from, size_t n);
     void *(*copy_back)(u8 *d, const u8 *s, size_t n);
-    void *(*copy_nt)(u8 *d, const u8 *s, size_t n);
-    void *(*fill_nt)(u8 *d, int c, size_t n);
     void *(*copy[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
     void *(*fill[STR_CLASSES])(u8 *d, int c, size_t n);
     size_t scan_tables;
@@ -144,29 +142,29 @@ size_t strnlen_evex512(const char *, size_t);
 size_t strlen_tail_evex512(const u8 *a, const u8 *s);
 int strcmp_tail_evex512(const u8 *a, const u8 *b);
 void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *a);
-#define STR_COPY(unit, name, method, from, to) void *name(u8 *d, const u8 *s, size_t n);
-#define STR_FILL(unit, name, method, from, to) void *name(u8 *d, int c, size_t n);
-STR_COPY(sse2, copy_mid_sse2, mid, 6, 63)
-STR_COPY(sse2, copy_128_sse2, ends, 6, 6)
-STR_COPY(sse2, copy_loop_sse2, loop, 7, 63)
-STR_COPY(sse2, copy_rep, rep, 7, 63)
-STR_COPY(sse2, copy_nt_sse2, nt, 8, 63)
-STR_COPY(avx2, copy_mid_avx2, mid, 6, 63)
-STR_COPY(avx2, copy_128_avx2, ends, 6, 6)
-STR_COPY(avx2, copy_256_avx2, ends, 7, 7)
-STR_COPY(avx2, copy_loop_avx2, loop, 8, 63)
-STR_COPY(avx2, copy_nt_avx2, nt, 8, 63)
-STR_COPY(evex512, copy_128_evex512, ends, 6, 6)
-STR_COPY(evex512, copy_256_evex512, ends, 7, 7)
-STR_COPY(evex512, copy_loop_evex512, loop, 9, 63)
-STR_FILL(sse2, fill_loop_sse2, loop, 7, 63)
-STR_FILL(sse2, fill_rep, rep, 7, 63)
-STR_FILL(sse2, fill_nt_sse2, nt, 8, 63)
-STR_FILL(avx2, fill_256_avx2, ends, 7, 7)
-STR_FILL(avx2, fill_loop_avx2, loop, 7, 63)
-STR_FILL(avx2, fill_nt_avx2, nt, 8, 63)
-STR_FILL(evex512, fill_256_evex512, ends, 7, 7)
-STR_FILL(evex512, fill_loop_evex512, loop, 8, 63)
+#define STR_COPY(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
+#define STR_FILL(name, from, to) void *name(u8 *d, int c, size_t n);
+STR_COPY(copy_mid_sse2, 6, 63)
+STR_COPY(copy_128_sse2, 6, 6)
+STR_COPY(copy_loop_sse2, 7, 63)
+STR_COPY(copy_rep, 7, 63)
+STR_COPY(copy_nt_sse2, 8, 63)
+STR_COPY(copy_mid_avx2, 6, 63)
+STR_COPY(copy_128_avx2, 6, 6)
+STR_COPY(copy_256_avx2, 7, 7)
+STR_COPY(copy_loop_avx2, 8, 63)
+STR_COPY(copy_nt_avx2, 8, 63)
+STR_COPY(copy_128_evex512, 6, 6)
+STR_COPY(copy_256_evex512, 7, 7)
+STR_COPY(copy_loop_evex512, 9, 63)
+STR_FILL(fill_loop_sse2, 7, 63)
+STR_FILL(fill_rep, 7, 63)
+STR_FILL(fill_nt_sse2, 8, 63)
+STR_FILL(fill_256_avx2, 7, 7)
+STR_FILL(fill_loop_avx2, 7, 63)
+STR_FILL(fill_nt_avx2, 8, 63)
+STR_FILL(fill_256_evex512, 7, 7)
+STR_FILL(fill_loop_evex512, 8, 63)
 static inline size_t page_left(const void *p) {
     return PAGE_SIZE - ((uintptr_t)p & PAGE_MASK);
 }

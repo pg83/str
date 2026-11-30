@@ -46,10 +46,10 @@ NAME=DIR` and makes any it is not given itself.
   (`ours/evex512.t+strcmp_tail=strcmp_tail_avx2`). A primitive's slots are its
   entry and the kernels behind it (`strcmp_tail`, `copy_back`, …). A copy's
   and a fill's kernels are the table's classes, one for each power of two of
-  the length (common.h's STR_COPY and STR_FILL list them): a kernel in every
-  class below 4 KiB it may hold is `ours/CONFIG.t+copy.mid=copy_rep`, in those
-  from it `+copy.huge=copy_rep`, a kernel of its own in each class below 4
-  KiB `ours/CONFIG.t+copy.mid=split`.
+  the length, and a class is a slot as any other: `ours/CONFIG.t+copy.12=copy_rep`
+  is the table that ran with copy_rep in the class of 4097..8192 bytes.
+  common.h's STR_COPY and STR_FILL say of a kernel only the classes it is
+  correct in; which kernel a class gets is the measurements'.
 - **FreeBSD** `lib/libc/amd64/string`: scalar, baseline and x86_64_v2 variants.
 - **musl** 1.2.5: its string files (C, and x86_64 `memcpy`/`memmove`/`memset` in asm).
 - **LLVM libc**: the string functions in the Linux configuration, built for
@@ -203,9 +203,19 @@ DISAGREE there is a slot the kind's machines want differently, so a fact
 dispatch.c does not tell yet, or work on the code. A new output in `fleet/`
 (`fleet.py add`) is new tables at the next build.
 
+A class of a copy or a fill is such a slot (`copy.12`, `fill.9`): its
+candidates are the kernels STR_COPY and STR_FILL declare correct in it, and
+the runs have each of them in that one class of the table that ran, on the
+traces that reach the class, on the mixed trace, at the sizes of the class
+by size and in the large copies and fills. A class no run of the kind
+measured takes what the last measured class below it took, if that kernel is
+correct there, and a kind with no run of the classes the widest unit's first
+kernel. Nothing of a machine is read at start for it: the stores around the
+caches are a kernel of a class as the loops and rep movsb are.
+
 A threshold is made the same way where the outputs have it at several values
 (a setting; `scan_tables` is the first): one implementation reads it from
-str_params, the kind's row of str_configs has its value beside the table, and
+str_table, the kind's table has its value, and
 `choose_setting()` takes, of the values every machine of the kind measured,
 the one that loses least. The outputs before plan 3 have two values of it, 1
 and 2 KiB, as the two functions they were then (builds.json's `then`).
@@ -363,25 +373,22 @@ choose the core, `--tty` to print to a terminal):
    LLVM libc, ours with each function glibc's, the empty stand), 9 passes in a
    shuffled order; with the cycles, instructions and branch misses of a pass
    more where perf_event_open allows it (no clock is held: there is no root).
-   Among ours since plan 5: **the classes' kernels one against another** and
-   **the classes' grid**. A copy and a fill are keyed by the length's class
-   (2^k < n <= 2^(k+1)), a kernel a class and each kernel one method: a
-   loop, rep movsb or rep stosb, the stores around the caches. Each kernel
-   the host executes runs in the classes it may hold, those below 4 KiB and
-   those from it apart (`ours/CONFIG.t+copy.mid=KERNEL`, `+copy.huge=KERNEL`),
-   and the grid is the ways they may share the classes from 4 KiB on
-   (`ours/CONFIG.t+copy.huge=LOOP+rep=CLASS+nt=N/256l3`:
-   one of the host's two widest loops; rep from the class 12, 14, 16, 18, 20
-   or 22, a fill's from 11 too, or never; the stores never or from an eighth,
-   a half or the whole of the L3), on memcpy's, memmove's and memset's
-   traces: the sweeps of step 6 have a method in one state of the caches, and
-   those states disagree (a Skylake-SP's rep stosb to its loop at 8 KiB..1
-   MiB: 15..24% ahead with the lines in L3, 10..30% behind with them in no
-   cache); the trace has the states a program's calls come in. (Plan 4 had
-   the same question as thresholds of the kernels then,
-   `+copy_huge=KERNEL+rep=A+skew=B+nt=C`.) The validation runs the grid's
-   tables whose rep begins at the class 13 or below: its sizes end at 12289
-   bytes, and the others are kernels a table above was validated with;
+   Among ours since plan 6: **a class's kernels one against another**. A
+   copy and a fill are keyed by the length's class (2^k < n <= 2^(k+1)), a
+   kernel a class. For each class the table that ran reaches on a trace, the
+   table with that one class another kernel the host executes and
+   STR_COPY/STR_FILL declare correct there (`ours/CONFIG.t+copy.12=copy_rep`,
+   `+copy.12=copy_nt_avx2`, `+fill.9=fill_rep`), on memcpy's, memmove's and
+   memset's traces. Which classes a trace reaches is counted (step 5's
+   reach), not known: an entry does the lengths it does itself, and a class
+   no call of the trace gets to is the table that ran, measured again.
+   (Plan 5 had a kernel in every class it may hold, below 4 KiB and from it
+   apart, and a grid of a loop, rep from a class and the stores from a share
+   of the L3; plan 4 the same as thresholds of the kernels then.) The
+   validation runs such a table at its class's sizes, and none for a class
+   above its sizes (they end at 12289 bytes): a kernel's larger classes are
+   its code in the smaller ones, and the traces compare every table's
+   results with glibc's;
 4. **the tuned table**: tune.py's rule on those traces (a slot's
    implementation whose time over the primitives through it, weighted by the
    mix, gains 3%), then that table on the mixed trace beside the
@@ -389,10 +396,10 @@ choose the core, `--tty` to print to a terminal):
    mixed trace** (plan 2; 36 passes since plan 4): the configuration's table
    through the table with one slot another implementation, twelve at a time
    beside the empty stand and that table itself, twice (its two times: the
-   mix's noise in the run); then **the classes' grid on the mixed trace**
-   (plan 4: the thresholds') in such batches, 18 passes: between a function's large copies the
-   mix has the other functions' calls, and what a copy finds in the caches
-   there is not what its own trace has. A
+   mix's noise in the run); a class's kernels are among them, for the classes
+   the mixed trace reaches: between a function's large copies the mix has the
+   other functions' calls, and what a copy finds in the caches there is not
+   what its own trace has. A
    candidate's own trace does not show what it costs the other functions; the
    tables' choice counts this as it counts the traces (`fleet.py`, `regrets()`);
 5. **the matrix**: every kernel but the one-slot mixes and the lab's kernels,
@@ -403,7 +410,17 @@ choose the core, `--tty` to print to a terminal):
    those three alignments, an octave a step from 32 KiB to 1 MiB at two
    (before plan 4 a one-slot table had 512 B to 1 MiB, seven sizes at one
    alignment: what an entry or a kernel does elsewhere was known from the
-   traces alone). With them **the reach** (plan 4; R and RT): the table that
+   traces alone). An overlapping move's point walks (plan 7): a point is one
+   call again and again, and an overlapping move on the same bytes reads
+   what the call before stored a few cycles ago, so the time said whether
+   the stores of one call line up with the loads of the next, which is the
+   offset to the vector's width and no program's (a Zen 5: the AVX2 entry
+   1.4 ns for 32 bytes moved by 16, 11.5 ns for 24 moved by 12; walking, 1.6
+   ns both). The call goes over places a power of two apart, at least the
+   move and 64 bytes to each side, in 16 KiB, and comes back to a place when
+   its stores are long in the cache; a move too long for two such places
+   stays where it is, and an overlapping move has no point at a page's end,
+   where every place would have the same twelve low bits of the address. With them **the reach** (plan 4; R and RT): the table that
    ran with every slot a stub that counts a call and jumps on to what the slot
    held, a call of it at each point of these phases and a pass of it over each
    trace. An entry does a call up to some length itself and passes a longer
@@ -412,11 +429,14 @@ choose the core, `--tty` to print to a terminal):
    the two are one code measured twice. Which points those are was hand
    knowledge (`fleet.py`, `works()`: copy_huge from 4 KiB, no kernel where the
    first bytes differ) and wrong at a page's end, where strcmp's entry passes
-   strings of 7 bytes on; now it is counted. From plan 5 a class of a copy or
-   a fill is a slot there (RT: `copy.12=625`, the calls of a trace in the
-   class of 4097..8192 bytes);
+   strings of 7 bytes on; now it is counted. A class of a copy or a fill is a
+   slot there (R: `copy.12` with the sizes of an alignment that get to it;
+   RT: `copy.12=625`, the calls of a trace in the class of 4097..8192
+   bytes), and from plan 6 a table with one class another kernel runs only
+   the points that reach the class (an M line has no number for it
+   elsewhere);
    then **the set scans' threshold** (plan 3): the table that ran with
-   `str_params.scan_tables` 0, 256, 512, 1024, 2048, 4096 and never
+   `str_table.scan_tables` 0, 256, 512, 1024, 2048, 4096 and never
    (`ours/CONFIG.t+scan_tables=N`: how much of the text strspn_avx2 and
    strcspn_avx2 give pcmpistri before the shuffle scan's tables) at 64 B to
    4 KiB more, so with the sizes before every set from 64 B to 8 KiB under
@@ -427,9 +447,10 @@ choose the core, `--tty` to print to a terminal):
    the last level of cache) and, for copies, warm with the objects at
    different offsets in their lines, every kernel of memcpy and memset but the
    lab's non-rep ones: where rep movsb and stosb and the non-temporal stores
-   start to pay on that host (from plan 5 each method is a table of ours with
-   that kernel in its classes from 4 KiB: `+copy.huge=copy_loop_avx2`,
-   `+copy.huge=copy_rep`, `+copy.huge=copy_nt_avx2`).
+   start to pay on that host (from plan 6 at each size the table of ours that
+   ran and it with each other kernel in the class of that size:
+   `+copy.21=copy_loop_avx2`, `+copy.21=copy_rep`, `+copy.21=copy_nt_avx2` at
+   4 MiB; an SW line has no number for the other classes' tables).
 
 Its output is text, a line each, the kind first (strbench.py's docstring
 lists them), a megabyte or a megabyte and a half; the last line has the count of lines

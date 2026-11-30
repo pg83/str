@@ -1037,24 +1037,22 @@ static void hosts(void) {
         {"no leaf 7", {6, INTEL, 0, 0, 0, 0, 0}, 0},
         {"core 2", {7, INTEL, 0x6f6, B(0) | B(9) | B(13), 0, 0, 0}, 0},
         {"nehalem", {7, INTEL, 0x106a5, V2_ECX1, 0, V2_ECX81, 0}, STR_SSE42},
-        {"ivy bridge", {0xd, INTEL, 0x306a9, V2_ECX1 | B(27) | B(28) | B(29), ERMS_EBX7, V2_ECX81, 0x7, 6144}, STR_SSE42 | STR_ERMS},
-        {"bulldozer", {0xd, AMD, 0x600f12, V2_ECX1 | B(27) | B(28), 0, V2_ECX81, 0x7, 8192}, STR_SSE42 | STR_AMD},
-        {"rosetta", {0xd, INTEL, 0x206c0, 0x6ed8320f, 0x8, 0x21, 0x3, 0, 1}, STR_SSE42},
+        {"ivy bridge", {0xd, INTEL, 0x306a9, V2_ECX1 | B(27) | B(28) | B(29), ERMS_EBX7, V2_ECX81, 0x7}, STR_SSE42 | STR_ERMS},
+        {"bulldozer", {0xd, AMD, 0x600f12, V2_ECX1 | B(27) | B(28), 0, V2_ECX81, 0x7}, STR_SSE42 | STR_AMD},
+        {"rosetta", {0xd, INTEL, 0x206c0, 0x6ed8320f, 0x8, 0x21, 0x3, 1}, STR_SSE42},
         {"haswell", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
-        {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 56320}, STR_SSE42 | STR_AVX2 | STR_ERMS},
-        {"broadwell-ep, its l3 unknown", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 0}, STR_SSE42 | STR_AVX2 | STR_ERMS},
-        {"kaby lake", {7, INTEL, 0x906e9, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS},
-        {"raptor lake", {7, INTEL, 0xb06a2, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 12288}, STR_SSE42 | STR_AVX2 | STR_ERMS},
-        {"alder lake-n", {7, INTEL, 0xb06e0, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 6144}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"broadwell-ep", {7, INTEL, 0x406f1, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"kaby lake", {7, INTEL, 0x906e9, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"raptor lake", {7, INTEL, 0xb06a2, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
+        {"alder lake-n", {7, INTEL, 0xb06e0, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
         {"haswell, os without ymm", {7, INTEL, 0x306c3, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x1}, STR_SSE42 | STR_ERMS},
         {"avx2 without erms", {7, AMD, 0x800f12, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_AMD},
-        {"zen 2, without erms, its l3 known", {7, AMD, 0x830f10, V3_ECX1, V3_EBX7, V3_ECX81, 0x7, 16384}, STR_SSE42 | STR_AVX2 | STR_AMD},
-        {"zen 3, its l3 known", {7, AMD, 0xa20f10, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7, 32768}, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD},
+        {"zen 2, without erms", {7, AMD, 0x830f10, V3_ECX1, V3_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_AMD},
+        {"zen 3", {7, AMD, 0xa20f10, V3_ECX1, V3_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS | STR_AMD},
         {"skylake-sp", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS},
         {"skylake-sp, os without zmm", {7, INTEL, 0x50654, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0x7}, STR_SSE42 | STR_AVX2 | STR_ERMS},
         {"ice lake", {7, INTEL, 0x606a6, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
         {"zen 4", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD},
-        {"zen 4, its l3 known", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7, 16384}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD},
         {"zen 5", {7, AMD, 0xb20f40, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD},
         {"sapphire rapids", {7, INTEL, 0x806f8, V3_ECX1, V4_EBX7 | ERMS_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS},
         {"avx-512 without erms", {7, AMD, 0xa60f12, V3_ECX1, V4_EBX7, V3_ECX81, 0xe7}, STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_AMD},
@@ -1073,15 +1071,15 @@ static void hosts(void) {
             exit(2);
         }
 
-        struct str_config chosen;
-        str_select(&machines[i].c, &chosen);
+        const struct str_config *chosen = str_select(&machines[i].c);
+        const struct str_config *kind = config_of(machines[i].c.translated ? bits & ~(unsigned)STR_SSE42 : bits);
         int known = 1;
 
         for (size_t j = 0; j < NSLOTS; j++) {
             void *slots[NSLOTS], *fn;
-            slots_of(&chosen.table, slots);
+            slots_of(&chosen->table, slots);
             fn = slots[j];
-            int found = !fn || (j >= NSCALAR && (fn == (void *)chosen.table.copy_nt || fn == (void *)chosen.table.fill_nt));
+            int found = !fn;
 
             for (unsigned k = 0; k < str_nconfigs && !found; k++) {
                 void *other[NSLOTS];
@@ -1092,61 +1090,8 @@ static void hosts(void) {
             known &= found;
         }
 
-        const char *name = machines[i].name;
-        const struct str_config *kind = config_of(machines[i].c.translated ? bits & ~(unsigned)STR_SSE42 : bits);
-        struct str_table expect = kind->table;
-        size_t l3 = (size_t)machines[i].c.l3_kib << 10;
-        unsigned stores = 0;
-
-        for (unsigned k = 0; k < STR_CLASSES; k++) {
-            size_t low = (size_t)1 << k;
-
-            if (kind->copy_nt_l3 && l3 && low >= (1u << 20) && low >= l3 / 256 * kind->copy_nt_l3) {
-                expect.copy[k] = kind->table.copy_nt;
-                stores++;
-            }
-
-            if (kind->fill_nt_l3 && l3 && low >= (1u << 20) && low >= l3 / 256 * kind->fill_nt_l3) {
-                expect.fill[k] = kind->table.fill_nt;
-                stores++;
-            }
-        }
-
-        int wanted = !memcmp(&chosen.table, &expect, sizeof expect);
-
-        if (strcmp(chosen.name, kind->name) || !known || !wanted) {
-            fprintf(stderr, "FAIL hosts: %s: str_select took %s, every slot one the host runs: %d, its own: %d (%u classes of the stores around the caches)\n",
-                    name, chosen.name, known, wanted, stores);
-            exit(2);
-        }
-
-        checks++;
-    }
-
-    {
-        struct str_config made = str_configs[0];
-        const struct str_table *was = &str_configs[0].table;
-        str_classes(&made, 32768);
-        int none = !memcmp(&made.table, was, sizeof *was);
-        made.copy_nt_l3 = 32;
-        made.fill_nt_l3 = 4;
-        str_classes(&made, 32768);
-        int shared = made.table.copy[21] == was->copy[21] && made.table.copy[22] == was->copy_nt && made.table.copy[63] == was->copy_nt &&
-                     made.table.fill[19] == was->fill[19] && made.table.fill[20] == was->fill_nt && made.table.fill[63] == was->fill_nt;
-        made = str_configs[0];
-        made.copy_nt_l3 = 4;
-        made.fill_nt_l3 = 32;
-        str_classes(&made, 32768);
-        int swapped = made.table.copy[19] == was->copy[19] && made.table.copy[20] == was->copy_nt && made.table.fill[21] == was->fill[21] &&
-                      made.table.fill[22] == was->fill_nt && made.table.fill[63] == was->fill_nt;
-        made = str_configs[0];
-        made.copy_nt_l3 = 32;
-        made.fill_nt_l3 = 4;
-        str_classes(&made, 0);
-        int untold = !memcmp(&made.table, was, sizeof *was);
-
-        if (!none || !shared || !swapped || !untold) {
-            fprintf(stderr, "FAIL hosts: a configuration's classes: no share %d, a share of the L3 %d and %d, no L3 told %d\n", none, shared, swapped, untold);
+        if (chosen != kind || !known) {
+            fprintf(stderr, "FAIL hosts: %s: str_select took %s, not %s; every slot one the host runs: %d\n", machines[i].name, chosen->name, kind->name, known);
             exit(2);
         }
 
@@ -1178,25 +1123,6 @@ static void hosts(void) {
         checks++;
     }
 
-    const struct str_cpuid amd = {0x10, AMD}, intel = {0x14, INTEL}, intel_old = {2, INTEL};
-    const unsigned broadwell[24] = {0x21, 0x1c0003f, 63, 0x22, 0x1c0003f, 63, 0x43, 0x1c0003f, 511, 0x63, 0x4c0003f, 45055};
-    unsigned no_l3[24];
-
-    for (int k = 0; k < 8; k++) {
-        no_l3[3 * k] = 0x43;
-        no_l3[3 * k + 1] = 0x1c0003f;
-        no_l3[3 * k + 2] = 511;
-    }
-
-    const unsigned rome[24] = {0x4121, 0x1c0003f, 0x3f, 0x4122, 0x1c0003f, 0x3f, 0x4143, 0x1c0003f, 0x3ff, 0x1c163, 0x3c0003f, 0x3fff};
-    const unsigned none[24] = {0};
-    CHECK(str_l3_kib(&amd, 0x80000021u, 0x08009140u, broadwell, rome) == 16384);
-    CHECK(str_l3_kib(&amd, 0x80000021u, 0x08009140u, broadwell, none) == 262144);
-    CHECK(str_l3_kib(&amd, 0x80000008u, 64u << 18, broadwell, rome) == 32768);
-    CHECK(str_l3_kib(&amd, 0x80000004u, 64u << 18, broadwell, rome) == 0);
-    CHECK(str_l3_kib(&intel, 0x80000008u, 0, broadwell, rome) == 56320);
-    CHECK(str_l3_kib(&intel, 0x80000008u, 0, no_l3, rome) == 0);
-    CHECK(str_l3_kib(&intel_old, 0x80000008u, 0, broadwell, rome) == 0);
     CHECK(chosen_first && !strcmp(chosen_first, str_choose()->name));
     printf("hosts: PASS %zu machines\n", checks);
 }

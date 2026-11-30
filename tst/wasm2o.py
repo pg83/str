@@ -198,7 +198,7 @@ def through_table(elf, text, rodata, j):
         slots = [slot + mem['disp'] + 8 * k for k in range(CLASSES)]
     if any(x % 8 or not 0 <= x < table.size for x in slots):
         return None
-    each = 16 + table.size + 8
+    each = 16 + table.size
     places = {table.value + x for x in slots} | {configs.value + k * each + 16 + x for k in range(configs.size // each) for x in slots}
     return [elf.symbols[q.symbol].value + q.addend for q in elf.relocs.get(rodata, []) if q.offset in places]
 

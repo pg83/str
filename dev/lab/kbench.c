@@ -47,8 +47,7 @@ static void out(const char *fmt, ...) {
 
 static const char *PN[P_N] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen"};
 static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen",
-                              "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "copy_back", "copy_nt",
-                              "fill_nt"};
+                              "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "copy_back"};
 #define SLOT(f) ((int)(offsetof(struct str_table, f) / sizeof(void *)))
 #define NSLOTS SLOT(copy)
 #define NPOINTERS SLOT(scan_tables)
@@ -188,7 +187,8 @@ typedef struct {
     uint64_t sum;
     double ghz[64];
     double own;
-    int trusted;
+    int at;
+    int off;
 } Kernel;
 
 static Kernel *K;
@@ -373,124 +373,36 @@ static void **classes_in(struct str_table *t, int fill) {
 
 static int jcc_config(const char *name);
 
+static const size_t SWEEP[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20, 64u << 20};
+#define NSWEEP (sizeof SWEEP / sizeof *SWEEP)
+
 static void class_variants(int p, const struct str_table *plain) {
-    static const int reps[] = {11, 12, 14, 16, 18, 20, 22, -1};
-    static const unsigned shares[] = {0, 32, 128, 256};
-    int fill = p == P_MEMSET, jcc = jcc_config(base_config->name), nloops = 0;
-    const char *family = fill ? "fill" : "copy";
-    const struct str_kernel *rep = 0, *loops[8];
-    struct str_cpuid id;
-    str_cpuid_read(&id);
-    size_t l3 = (size_t)id.l3_kib << 10;
+    int fill = p == P_MEMSET, jcc = jcc_config(base_config->name);
 
-    for (unsigned i = 0; i < str_nkernels; i++) {
-        const struct str_kernel *kn = &str_kernels[i];
-
-        if (!!kn->fill != fill || (kernel_needs(kn) & ~host)) {
-            continue;
-        }
-
-        if (!strcmp(kn->method, "rep")) {
-            rep = kn;
-        } else if (!strcmp(kn->method, "loop") && nloops < 8) {
-            loops[nloops++] = kn;
-        }
-
-        for (int huge = 0; huge < 2; huge++) {
+    for (unsigned c = 0; c <= size_class(SWEEP[NSWEEP - 1]); c++) {
+        for (unsigned i = 0; i < str_nkernels; i++) {
+            const struct str_kernel *kn = &str_kernels[i];
             struct str_table t = *plain;
 
-            for (unsigned c = kn->from < 12 && huge ? 12 : kn->from; c <= (huge || kn->to < 11 ? kn->to : 11); c++) {
-                classes_in(&t, fill)[c] = kernel_fn(kn, jcc);
+            if (!!kn->fill != fill || (kernel_needs(kn) & ~host) || c < kn->from || c > kn->to || !classes_in(&t, fill)[c]) {
+                continue;
             }
+
+            classes_in(&t, fill)[c] = kernel_fn(kn, jcc);
 
             if (have_ours(p, &t)) {
                 continue;
             }
 
             Kernel *k = add_kernel();
-            snprintf(k->name, sizeof k->name, "ours/%s.t+%s.%s=%s", base_config->name, family, huge ? "huge" : "mid", kn->name);
+            snprintf(k->name, sizeof k->name, "ours/%s.t+%s.%u=%s", base_config->name, fill ? "fill" : "copy", c, kn->name);
             k->origin = "ours";
             k->prim = p;
             k->ours = 1;
             k->table = t;
+            k->at = (fill ? SLOT(fill) : SLOT(copy)) + (int)c;
             k->fn = ((void **)&t)[p];
             k->needs = table_needs(&t, p);
-        }
-    }
-
-    if (!fill) {
-        struct str_table t = *plain;
-
-        for (unsigned c = 6; c < 12; c++) {
-            const struct str_kernel *best = 0;
-
-            for (unsigned i = 0; i < str_nkernels; i++) {
-                const struct str_kernel *kn = &str_kernels[i];
-                int ends = !strcmp(kn->method, "ends");
-
-                if (kn->copy && !(kernel_needs(kn) & ~host) && c >= kn->from && c <= kn->to && (ends || !strcmp(kn->method, "loop")) &&
-                    (!best || ends >= !strcmp(best->method, "ends"))) {
-                    best = kn;
-                }
-            }
-
-            t.copy[c] = best ? kernel_fn(best, jcc) : t.copy[c];
-        }
-
-        if (!have_ours(p, &t)) {
-            Kernel *k = add_kernel();
-            snprintf(k->name, sizeof k->name, "ours/%s.t+copy.mid=split", base_config->name);
-            k->origin = "ours";
-            k->prim = p;
-            k->ours = 1;
-            k->table = t;
-            k->fn = ((void **)&t)[p];
-            k->needs = table_needs(&t, p);
-        }
-    }
-
-    for (int q = nloops > 2 ? nloops - 2 : 0; q < nloops; q++) {
-        for (unsigned a = 0; a < sizeof reps / sizeof *reps; a++) {
-            if ((reps[a] >= 0 && !rep) || (reps[a] == 11 && !fill)) {
-                continue;
-            }
-
-            for (unsigned b = 0; b < sizeof shares / sizeof *shares; b++) {
-                if (shares[b] && !l3) {
-                    continue;
-                }
-
-                struct str_table t = *plain;
-                void **cl = classes_in(&t, fill);
-                size_t from = shares[b] ? l3 / 256 * shares[b] : 0;
-                from = from && from < (1u << 20) ? 1u << 20 : from;
-
-                for (unsigned c = 12; c < STR_CLASSES; c++) {
-                    cl[c] = c >= loops[q]->from ? kernel_fn(loops[q], jcc) : cl[c];
-                }
-
-                for (unsigned c = reps[a] < 0 ? STR_CLASSES : (unsigned)reps[a]; c < STR_CLASSES; c++) {
-                    cl[c] = kernel_fn(rep, jcc);
-                }
-
-                for (unsigned c = 20; from && c < STR_CLASSES; c++) {
-                    cl[c] = ((size_t)1 << c) >= from ? (fill ? (void *)plain->fill_nt : (void *)plain->copy_nt) : cl[c];
-                }
-
-                Kernel *k = add_kernel();
-                char ra[24], rn[24];
-                snprintf(ra, sizeof ra, reps[a] < 0 ? "never" : "%d", reps[a]);
-                snprintf(rn, sizeof rn, shares[b] ? "%u/256l3" : "never", shares[b]);
-                snprintf(k->name, sizeof k->name, "ours/%s.t+%s.huge=%s+rep=%s+nt=%s", base_config->name, family, loops[q]->name, ra, rn);
-                k->origin = "ours";
-                k->prim = p;
-                k->ours = 1;
-                k->table = t;
-                k->trusted = reps[a] < 0 || reps[a] > 13 || shares[b];
-                k->status = k->trusted;
-                k->fn = ((void **)&k->table)[p];
-                k->needs = table_needs(&k->table, p);
-            }
         }
     }
 }
@@ -1075,6 +987,14 @@ static int vspan(const Kernel *k, u8x *s, size_t p, const u8x *set, size_t room)
     return 1;
 }
 
+static int class_of(const Kernel *k) {
+    return k->at - (k->at >= SLOT(fill) ? SLOT(fill) : SLOT(copy));
+}
+
+static int vskip(const Kernel *k, size_t n) {
+    return k->at && (n < 2 || (int)size_class(n) != class_of(k));
+}
+
 static int validate_kernel(Kernel *k) {
     Area A = area_new(8), B = area_new(8);
     size_t span = (size_t)(A.hi - A.lo);
@@ -1120,6 +1040,11 @@ static int validate_kernel(Kernel *k) {
     for (int si = 0; si < nvsizes; si++) {
         size_t n = vsizes[si];
         int big = n > 1100;
+
+        if (vskip(k, n)) {
+            continue;
+        }
+
         const size_t *offs = big ? VOFF_BIG : VOFF;
         size_t noffs = big ? 5 : NVOFF;
         size_t need = (k->prim == P_STRCAT ? 2 * n + 200 : n + 64);
@@ -1184,7 +1109,7 @@ static int validate_kernel(Kernel *k) {
         int two = k->prim == P_MEMCPY || k->prim == P_MEMMOVE || k->prim == P_MEMCMP || k->prim == P_STRCPY || k->prim == P_STRCAT || k->prim == P_STRCMP;
 
         for (size_t n = 0; n <= 300; n += (n < 140 ? 1 : 7)) {
-            for (size_t i = 0; i < sizeof ks / sizeof *ks; i++) {
+            for (size_t i = 0; i < sizeof ks / sizeof *ks && !vskip(k, n); i++) {
                 for (size_t j = 0; j < (two ? sizeof kd / sizeof *kd : 1); j++) {
                     u8x *s = A.lo + 4096 - ks[i], *d = B.lo + 2 * 4096 - (two ? kd[j] : ks[i]);
 
@@ -1199,6 +1124,10 @@ static int validate_kernel(Kernel *k) {
     for (size_t n = 0; n <= 8192; n += (n < 300 ? 1 : n < 1100 ? 37 : 511)) {
         if (k->prim == P_STRCAT) {
             break;
+        }
+
+        if (vskip(k, n)) {
+            continue;
         }
 
         int str = k->prim == P_STRLEN || k->prim == P_STRNLEN || k->prim == P_STRCPY || k->prim == P_STRCMP;
@@ -1248,7 +1177,13 @@ static void validate_all(int jobs) {
         while (running < jobs && next < NK) {
             Kernel *k = &K[next];
 
-            if (k->status == -2 || k->trusted) {
+            if (k->status == -2) {
+                next++;
+                continue;
+            }
+
+            if (k->at && class_of(k) > (int)size_class(vsizes[nvsizes - 1])) {
+                k->status = 1;
                 next++;
                 continue;
             }
@@ -1331,6 +1266,7 @@ typedef struct {
     int c;
     const char *set;
     size_t strcat_len;
+    size_t step, span;
 } Cell;
 
 static volatile uintptr_t vzero;
@@ -1350,7 +1286,23 @@ __attribute__((noinline)) static void run(const Kernel *k, const Cell *c, size_t
                         else { for (size_t i = 0; i < iters; i++) { uintptr_t r = (uintptr_t)(CALL); acc += r; off = r & z; } } } while (0)
 
     switch (k->prim) {
-    case P_MEMCPY: case P_MEMMOVE: { f_cpy f = (f_cpy)k->fn; LOOP(f(d + off, s + off, n)); break; }
+    case P_MEMCPY: case P_MEMMOVE: {
+        f_cpy f = (f_cpy)k->fn;
+
+        if (c->step && !lat) {
+            size_t step = c->step, span = c->span, at = 0;
+
+            for (size_t i = 0; i < iters; i++) {
+                acc += (uintptr_t)f(d + at, s + at, n);
+                at = at + step < span ? at + step : 0;
+            }
+        } else {
+            LOOP(f(d + off, s + off, n));
+        }
+
+        break;
+    }
+
     case P_MEMSET: { f_set f = (f_set)k->fn; int v = c->c; LOOP(f(d + off, v, n)); break; }
     case P_MEMCMP: { f_cmp f = (f_cmp)k->fn; LOOP((intptr_t)f(s + off, d + off, n)); break; }
     case P_STRLEN: { f_len f = (f_len)k->fn; LOOP(f((char *)s + off)); break; }
@@ -1507,8 +1459,16 @@ static const char *num(double v, char *buf, size_t cap) {
     return buf;
 }
 
-static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
-    int lat = !strcmp(regime, "lat");
+static void time_cell(Kernel **all, int nall, const Cell *c, const char *regime) {
+    int lat = !strcmp(regime, "lat"), nk = 0;
+    Kernel *ks[1024];
+    CHECK(nall <= 1024 && samples <= 64);
+
+    for (int i = 0; i < nall; i++) {
+        if (!all[i]->off) {
+            ks[nk++] = all[i];
+        }
+    }
 
     for (int i = 0; i < nk; i++) {
         Kernel *k = ks[i];
@@ -1543,7 +1503,6 @@ static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
     }
 
     int order[1024];
-    CHECK(nk <= 1024 && samples <= 64);
 
     for (int r = 0; r < samples; r++) {
         for (int i = 0; i < nk; i++) {
@@ -1578,8 +1537,8 @@ static void time_cell(Kernel **ks, int nk, const Cell *c, const char *regime) {
         char line[8192], b[32];
         size_t w = (size_t)snprintf(line, sizeof line, "M,%s,%s,%s,%zu,%s", PN[c->prim], c->scenario, regime, c->n, c->aname);
 
-        for (int i = 0; i < nk && w < sizeof line - 32; i++) {
-            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", num(ks[i]->est, b, sizeof b));
+        for (int i = 0; i < nall && w < sizeof line - 32; i++) {
+            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", all[i]->off ? "" : num(all[i]->est, b, sizeof b));
         }
 
         out("%s\n", line);
@@ -1593,6 +1552,9 @@ static Align al2[64], al1[64];
 static int nal2, nal1;
 static u8x *bufA, *bufB;
 static size_t bufcap;
+
+#define AGAIN_SPAN 16384
+#define AGAIN_GAP 64
 
 static size_t place(int off, size_t len) {
     if (off >= 0) {
@@ -1660,6 +1622,16 @@ static void setup(Cell *c, const Align *al) {
                        : !strcmp(c->scenario, "ovl_dst+half") ? (long)(n / 2 ? n / 2 : 1) : -(long)(n / 2 ? n / 2 : 1);
             c->s = a + ((n / 2 + 4095) & ~(size_t)4095) + ao;
             c->d = c->s + delta;
+            size_t extent = n + (size_t)(delta < 0 ? -delta : delta) + 2 * AGAIN_GAP, step = 64;
+
+            while (step < extent) {
+                step <<= 1;
+            }
+
+            if (al->ao >= 0 && 2 * step <= AGAIN_SPAN && (size_t)(c->s - bufA) + AGAIN_SPAN + step <= bufcap) {
+                c->step = step;
+                c->span = AGAIN_SPAN;
+            }
         }
 
         fill_pattern(c->s, n, 1);
@@ -1783,16 +1755,18 @@ __asm__(".pushsection .text\n"
         ".endr\n"
         ".endr\n"
         ".popsection\n");
-#define REACH_COPY 30
-#define REACH_FILL 31
 
 static int reach_probe;
 static int reach_traces;
 static unsigned reach_masks[64][1024];
 static char reach_seen[64][1024];
+static signed char reach_class[2][64][1024];
+static int reached[2];
+static uint64_t mixed_reach[REACH_STUBS];
+static int mixed_probed;
 
 static void reach_table(struct str_table *t) {
-    CHECK(NSLOTS <= REACH_COPY && NPOINTERS <= REACH_STUBS);
+    CHECK(NSLOTS <= 32 && NPOINTERS <= REACH_STUBS);
     *t = base_config->table;
     through_table(t, base_config->name);
 
@@ -1822,32 +1796,48 @@ static unsigned reach_cell(int p, const Cell *c) {
         mask |= kb_reach_count[s] ? 1u << s : 0;
     }
 
-    for (int c = 0; c < STR_CLASSES; c++) {
-        mask |= (kb_reach_count[SLOT(copy) + c] ? 1u << REACH_COPY : 0) | (kb_reach_count[SLOT(fill) + c] ? 1u << REACH_FILL : 0);
+    for (int fill = 0; fill < 2; fill++) {
+        reached[fill] = -1;
+
+        for (int cl = 0; cl < STR_CLASSES; cl++) {
+            reached[fill] = kb_reach_count[(fill ? SLOT(fill) : SLOT(copy)) + cl] ? cl : reached[fill];
+        }
     }
 
     return mask;
 }
 
+static void reach_off(Kernel **ks, int nk, int probed) {
+    for (int i = 0; i < nk; i++) {
+        ks[i]->off = probed && ks[i]->at && !kb_reach_count[ks[i]->at];
+    }
+}
+
 static void reach_lines(int p, const char *scenario, const Align *list, int nal) {
     for (int ai = 0; ai < nal && ai < 64; ai++) {
-        for (int s = -1; s <= REACH_FILL; s++) {
-            char line[8192];
+        for (int s = -1; s < NSLOTS + 2 * STR_CLASSES; s++) {
+            char line[8192], name[32];
             size_t w = 0;
-            int any = 0;
+            int any = 0, fill = s >= NSLOTS + STR_CLASSES, cl = s - NSLOTS - (fill ? STR_CLASSES : 0);
 
-            if (s >= NSLOTS && s < REACH_COPY) {
-                continue;
+            if (s < 0) {
+                snprintf(name, sizeof name, "*");
+            } else if (s < NSLOTS) {
+                snprintf(name, sizeof name, "%s", SLOTN[s]);
+            } else {
+                snprintf(name, sizeof name, "%s.%d", fill ? "fill" : "copy", cl);
             }
 
             for (int si = 0; si < nsizes && si < 1024; si++) {
-                if (reach_seen[ai][si] && (s < 0 || reach_masks[ai][si] >> s & 1) && w < sizeof line - 32) {
+                int hit = s < 0 || (s < NSLOTS ? (int)(reach_masks[ai][si] >> s & 1) : reach_class[fill][ai][si] == cl);
+
+                if (reach_seen[ai][si] && hit && w < sizeof line - 32) {
                     w += (size_t)snprintf(line + w, sizeof line - w, "%s%zu", any++ ? " " : "", sizes[si]);
                 }
             }
 
             if (any) {
-                out("R,%s,%s,%s,%s,%s\n", PN[p], scenario, list[ai].name, s < 0 ? "*" : s == REACH_COPY ? "copy" : s == REACH_FILL ? "fill" : SLOTN[s], line);
+                out("R,%s,%s,%s,%s,%s\n", PN[p], scenario, list[ai].name, name, line);
             }
         }
     }
@@ -1905,10 +1895,14 @@ static void matrix(const char *regimes) {
         }
 
         const char *sc[16];
-        int nsc = scenarios(p, sc);
+        int nsc = scenarios(p, sc), classed = 0;
         char rbuf[64];
         snprintf(rbuf, sizeof rbuf, "%s", regimes);
         char *sv;
+
+        for (int i = 0; i < nk; i++) {
+            classed |= ks[i]->at != 0;
+        }
 
         for (char *regime = strtok_r(rbuf, ",", &sv); regime; regime = strtok_r(0, ",", &sv)) {
             for (int j = 0; j < nsc; j++) {
@@ -1933,16 +1927,20 @@ static void matrix(const char *regimes) {
                     int nal = two ? nal2 : nal1;
 
                     for (int ai = 0; ai < nal; ai++) {
-                        if (ovl && ai >= 3) {
-                            break;
+                        if (ovl && (ai >= 3 || list[ai].ao < 0)) {
+                            continue;
                         }
 
                         Cell c = {.prim = p, .scenario = sc[j], .n = n};
                         setup(&c, &list[ai]);
+                        unsigned mask = reach_probe || classed ? reach_cell(p, &c) : 0;
+                        reach_off(ks, nk, reach_probe || classed);
                         time_cell(ks, nk, &c, regime);
 
                         if (reach_probe && ai < 64 && si < 1024) {
-                            reach_masks[ai][si] = reach_cell(p, &c);
+                            reach_masks[ai][si] = mask;
+                            reach_class[0][ai][si] = (signed char)reached[0];
+                            reach_class[1][ai][si] = (signed char)reached[1];
                             reach_seen[ai][si] = 1;
                         }
                     }
@@ -2451,6 +2449,8 @@ static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x 
         memcpy(dst, image, dsz);
         vsink += mixed_run(&rx, recs, count, src, dst);
         reach_trace_line(name, count);
+        memcpy(mixed_reach, kb_reach_count, sizeof mixed_reach);
+        mixed_probed = 1;
     }
 
     for (int i = 0; i < ntables; i++) {
@@ -2688,15 +2688,16 @@ static void traces(const Workload *w, int zero, int passes) {
             continue;
         }
 
-        int nk = 0;
+        int nk = 0, classed = 0;
 
         for (int i = 0; i < NK; i++) {
             if (K[i].prim == p && kernel_wanted(&K[i])) {
                 ks[nk++] = &K[i];
+                classed |= K[i].at != 0;
             }
         }
 
-        if (reach_traces) {
+        if (reach_traces || classed) {
             static Kernel rk;
             memset(&rk, 0, sizeof rk);
             reach_table(&rk.table);
@@ -2706,7 +2707,18 @@ static void traces(const Workload *w, int zero, int passes) {
             install(&rk);
             memcpy(dst, image, reset);
             vsink += trace_run(&rk, recs, count, src, dst);
-            reach_trace_line(name, count);
+            int all = nk;
+            nk = 0;
+
+            for (int i = 0; i < all; i++) {
+                if (!ks[i]->at || kb_reach_count[ks[i]->at]) {
+                    ks[nk++] = ks[i];
+                }
+            }
+
+            if (reach_traces) {
+                reach_trace_line(name, count);
+            }
         }
 
         uint64_t want = 0;
@@ -2903,7 +2915,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 5
+#define PLAN_VERSION 7
 
 static time_t plan_t0;
 
@@ -3309,9 +3321,6 @@ static void host_facts(int cpu, unsigned type, int allowed) {
         fact("ours.as", "%#x", as_facts);
     }
 
-    struct str_cpuid id;
-    str_cpuid_read(&id);
-    fact("ours.l3_kib", "%u", id.l3_kib);
     fact("ours.params", "scan_tables=%zu", base_config->table.scan_tables);
 
     for (int fill = 0; fill < 2; fill++) {
@@ -3331,8 +3340,6 @@ static void host_facts(int cpu, unsigned type, int allowed) {
 
         fact(fill ? "ours.fill" : "ours.copy", "%s", line);
     }
-
-    fact("ours.nt_l3", "copy=%u;fill=%u", base_config->copy_nt_l3, base_config->fill_nt_l3);
 
     for (int p = 0; p < P_N; p++) {
         char key[64];
@@ -3521,7 +3528,7 @@ static void tuned_on_mixed(const Workload *w, const char *spec, int passes) {
 
 #define MIX_BATCH 12
 
-static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid) {
+static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
     static Table saved[64];
     int nsaved = ntables, stand = -1, n = 0, batch = 0;
     int *at_k = malloc((size_t)(NK + 1) * sizeof *at_k);
@@ -3545,7 +3552,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid
             j++;
         }
 
-        if (j == n && !strncmp(K[i].name, pre, pl) && !strstr(K[i].name + pl, "+rep=") == !grid && K[i].status == 1) {
+        if (j == n && !strncmp(K[i].name, pre, pl) && K[i].status == 1 && !(K[i].at && mixed_probed && !mixed_reach[K[i].at])) {
             at_k[n++] = i;
         }
     }
@@ -3581,7 +3588,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu, int grid
             snprintf(x->name, sizeof x->name, "%s", k->name);
         }
 
-        phase(grid ? "the classes' grid on the mixed trace on cpu %d, batch %d" : "the candidates on the mixed trace on cpu %d, batch %d", cpu, ++batch);
+        phase("the candidates on the mixed trace on cpu %d, batch %d", cpu, ++batch);
         traces(w, 0, passes);
     }
 
@@ -3645,9 +3652,7 @@ static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span,
 }
 
 static void sweeps(int passes, int quick) {
-    static const size_t sizes_[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20,
-                                    64u << 20};
-    size_t nsz = sizeof sizes_ / sizeof *sizes_ - (quick ? 6 : 0);
+    size_t nsz = NSWEEP - (quick ? 6 : 0);
     size_t pool = 4 * llc_bytes(), avail = 0;
     char v[256];
 
@@ -3661,7 +3666,7 @@ static void sweeps(int passes, int quick) {
         pool = avail / 8;
     }
 
-    while (sizes_[nsz - 1] > pool / 2 && nsz > 1) {
+    while (SWEEP[nsz - 1] > pool / 2 && nsz > 1) {
         nsz--;
     }
 
@@ -3681,7 +3686,7 @@ static void sweeps(int passes, int quick) {
         {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "l3", 2, 0}};
     static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
                                  "kl/kl_memset_sse2_rep"};
-    Kernel **ks = malloc((NK + 16) * sizeof *ks);
+    Kernel **ks = malloc(2 * (NK + 16) * sizeof *ks);
 
     for (size_t m = 0; m < sizeof modes / sizeof *modes; m++) {
         int nk = 0, p = modes[m].prim;
@@ -3693,7 +3698,7 @@ static void sweeps(int passes, int quick) {
                 keepit |= !strncmp(K[i].name, keep[j], strlen(keep[j]));
             }
 
-            if (K[i].prim == p && K[i].status == 1 && keepit && !strstr(K[i].name, "+rep=")) {
+            if (K[i].prim == p && K[i].status == 1 && keepit) {
                 ks[nk++] = &K[i];
             }
         }
@@ -3709,11 +3714,29 @@ static void sweeps(int passes, int quick) {
 
         size_t span = modes[m].cold == 2 ? llc_bytes() / 2 : pool;
 
-        for (size_t z = 0; z < nsz && (modes[m].cold != 2 || sizes_[z] <= span / 4); z++) {
-            size_t n = sizes_[z];
+        for (size_t z = 0; z < nsz && (modes[m].cold != 2 || SWEEP[z] <= span / 4); z++) {
+            size_t n = SWEEP[z];
             u8x *dd = d + modes[m].skew;
             double best[1024];
             size_t calls[1024];
+            Kernel **every = ks + NK + 16;
+            static Kernel rk;
+            memset(&rk, 0, sizeof rk);
+            reach_table(&rk.table);
+            rk.prim = p;
+            rk.ours = 1;
+            rk.fn = ((void **)&rk.table)[p];
+            sweep_once(&rk, dd, s, n, span, modes[m].cold, 1);
+            int nall = nk;
+            memcpy(every, ks, (size_t)nall * sizeof *ks);
+            reach_off(every, nall, 1);
+            nk = 0;
+
+            for (int i = 0; i < nall; i++) {
+                if (!every[i]->off) {
+                    ks[nk++] = every[i];
+                }
+            }
 
             for (int i = 0; i < nk; i++) {
                 double one = sweep_once(ks[i], dd, s, n, span, modes[m].cold, 1);
@@ -3744,12 +3767,14 @@ static void sweeps(int passes, int quick) {
 
             w = (size_t)snprintf(line, sizeof line, "SW,%s,%s,%zu", PN[p], modes[m].mode, n);
 
-            for (int i = 0; i < nk && w < sizeof line - 32; i++) {
-                w += (size_t)snprintf(line + w, sizeof line - w, ",%s", num(best[i], b, sizeof b));
+            for (int i = 0, at = 0; i < nall && w < sizeof line - 32; i++) {
+                w += (size_t)snprintf(line + w, sizeof line - w, ",%s", every[i]->off ? "" : num(best[at++], b, sizeof b));
             }
 
             out("%s\n", line);
             fflush(stdout);
+            memcpy(ks, every, (size_t)nall * sizeof *ks);
+            nk = nall;
         }
     }
 
@@ -3856,15 +3881,14 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
         char spec[2048];
         tune(spec, sizeof spec);
         tuned_on_mixed(&w, spec, 2 * passes);
-        candidates_on_mixed(&w, 4 * passes, cpus[c], 0);
-        candidates_on_mixed(&w, 2 * passes, cpus[c], 1);
+        candidates_on_mixed(&w, 4 * passes, cpus[c]);
 
         if (!c) {
             phase("the matrix");
             compact = 1;
             kexclude = ".t+,kl/,alt/";
             matrix("thr");
-            kexclude = "alt/,+rep=";
+            kexclude = "alt/";
             kfilter = "ours/";
 
             for (int round = 0; round < (quick ? 1 : 2); round++) {
@@ -4058,14 +4082,11 @@ int main(int argc, char **argv) {
     host = detect();
 
     if (as_facts != ~0u) {
-        struct str_cpuid id;
-        str_cpuid_read(&id);
         host &= ~(as_facts & STR_SSE42 ? 0u : F_SSSE3 | F_SSE42 | F_AVX | F_AVX2 | F_AVX512 | F_MOVBE | F_RTM);
         host &= ~(as_facts & STR_AVX2 ? 0u : F_AVX | F_AVX2 | F_AVX512 | F_MOVBE | F_RTM);
         host &= ~(as_facts & STR_AVX512 ? 0u : (unsigned)F_AVX512);
         host &= ~(as_facts & STR_ERMS ? 0u : F_ERMS | F_FSRM);
         as_config = *str_choose_for(as_facts);
-        str_classes(&as_config, id.l3_kib);
         str_table = as_config.table;
     }
 

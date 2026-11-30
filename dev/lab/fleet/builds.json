@@ -71,5 +71,10 @@
     "strcspn_avx2"
    ]
   }
+ },
+ "libstr:34ecddf0b801 kbench.c:796ee554cd4d kl.h:88d24b1287a2 workload.c:462678741937 lab.py:dc7f4f2c6843 parts.py:c2616d760a4f": {
+  "commit": "74d87a3+",
+  "note": "the binary of 2026-11-30, the plan's version 7: a class of a copy or a fill a slot, the table that ran with one class another kernel, at the points that reach the class; an overlapping move's point walks over places of the buffer",
+  "changed": []
  }
 }

@@ -10,8 +10,6 @@ static inline int bit(unsigned word, unsigned i) {
     return (word >> i) & 1;
 }
 
-STR_INTERNAL unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d);
-
 STR_INTERNAL void str_cpuid_read(struct str_cpuid *c) {
     unsigned r[4];
     cpuid(0, 0, r);
@@ -27,24 +25,10 @@ STR_INTERNAL void str_cpuid_read(struct str_cpuid *c) {
     cpuid(0x80000001u, 0, r);
     c->ecx81 = r[2];
     c->xcr0 = 0;
-    unsigned ext[4], amd[4], leaf4[24], leaf1d[24], brand[4];
+    unsigned ext[4], brand[4];
     cpuid(0x80000000u, 0, ext);
-    cpuid(0x80000006u, 0, amd);
     cpuid(0x80000002u, 0, brand);
     c->translated = (ext[0] >= 0x80000004u) & (brand[0] == 0x74726956) & (brand[1] == 0x416c6175) & (brand[2] == 0x656c7070);
-
-    for (unsigned sub = 0; sub < 8; sub++) {
-        cpuid(4, sub, r);
-        leaf4[3 * sub] = r[0];
-        leaf4[3 * sub + 1] = r[1];
-        leaf4[3 * sub + 2] = r[2];
-        cpuid(0x8000001du, sub, r);
-        leaf1d[3 * sub] = r[0];
-        leaf1d[3 * sub + 1] = r[1];
-        leaf1d[3 * sub + 2] = r[2];
-    }
-
-    c->l3_kib = str_l3_kib(c, ext[0], amd[3], leaf4, leaf1d);
 
     if (UNCOVERABLE bit(c->ecx1, 27)) {
         unsigned lo, hi;
@@ -59,33 +43,6 @@ static int is_intel(const struct str_cpuid *c) {
 
 static int is_amd(const struct str_cpuid *c) {
     return c->vendor_ebx == 0x68747541 && c->vendor_edx == 0x69746e65 && c->vendor_ecx == 0x444d4163;
-}
-
-static unsigned l3_of(const unsigned *leaf) {
-    unsigned kib = 0;
-
-    for (unsigned sub = 0; sub < 8; sub++) {
-        const unsigned *r = leaf + 3 * sub;
-
-        if (!(r[0] & 31)) {
-            break;
-        }
-
-        if ((r[0] >> 5 & 7) == 3) {
-            kib = (unsigned)(((r[1] >> 22) + 1ull) * ((r[1] >> 12 & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1) >> 10);
-        }
-    }
-
-    return kib;
-}
-
-STR_INTERNAL unsigned str_l3_kib(const struct str_cpuid *c, unsigned ext_max, unsigned edx86, const unsigned *leaf4, const unsigned *leaf1d) {
-    if (is_amd(c)) {
-        unsigned ccx = ext_max >= 0x8000001du ? l3_of(leaf1d) : 0;
-        return ccx ? ccx : ext_max >= 0x80000006u ? (edx86 >> 18) * 512 : 0;
-    }
-
-    return c->max_leaf >= 4 ? l3_of(leaf4) : 0;
 }
 
 static unsigned family_of(const struct str_cpuid *c) {
@@ -168,46 +125,31 @@ STR_INTERNAL const struct str_config *str_choose_for(unsigned host) {
     return &str_configs[best->config];
 }
 
-STR_INTERNAL void str_classes(struct str_config *config, unsigned l3_kib) {
-    size_t copy_from = (size_t)l3_kib * 4 * config->copy_nt_l3, fill_from = (size_t)l3_kib * 4 * config->fill_nt_l3;
-
-    for (unsigned k = 20; k < STR_CLASSES; k++) {
-        if (copy_from && ((size_t)1 << k) >= copy_from) {
-            config->table.copy[k] = config->table.copy_nt;
-        }
-
-        if (fill_from && ((size_t)1 << k) >= fill_from) {
-            config->table.fill[k] = config->table.fill_nt;
-        }
-    }
-}
-
-STR_INTERNAL void str_select(const struct str_cpuid *c, struct str_config *out) {
+STR_INTERNAL const struct str_config *str_select(const struct str_cpuid *c) {
     unsigned host = str_host_of(c);
 
     if (c->translated) {
         host &= ~(unsigned)STR_SSE42;
     }
 
-    *out = *str_choose_for(host);
-    str_classes(out, c->l3_kib);
+    return str_choose_for(host);
 }
 
-static struct str_config chosen;
+static const struct str_config *chosen;
 
 const struct str_config *str_choose(void) {
-    if (!chosen.name) {
+    if (!chosen) {
         str_dispatch();
     }
 
-    return &chosen;
+    return chosen;
 }
 
 void str_dispatch(void) {
     struct str_cpuid c;
     str_cpuid_read(&c);
-    str_select(&c, &chosen);
-    str_table = chosen.table;
+    chosen = str_select(&c);
+    str_table = chosen->table;
 }
 
 __attribute__((constructor)) static void select_table(void) {

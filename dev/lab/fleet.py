@@ -20,7 +20,6 @@ BUILDS = json.loads((FLEET / 'builds.json').read_text()) if (FLEET / 'builds.jso
 X = 0.10
 TIE = 0.02
 CLEAN = 0.03
-MODES = ('warm', 'cold', 'l3', 'warm_skew')
 BUCKETS = ((0, 16, '0-16'), (17, 64, '17-64'), (65, 256, '65-256'), (257, 1024, '257-1K'), (1025, 8192, '2-8K'), (8193, 1 << 30, '32K-1M'))
 
 INTEL = {
@@ -74,6 +73,10 @@ class Unit:
         self.vm = run.hypervisor()
         self.config = f.get('ours.config', '')
         self.table = {k[10:]: v.split('.')[-1] for k, v in f.items() if k.startswith('ours.slot.')}
+        for family in ('copy', 'fill'):
+            for fn, span in (part.split(':') for part in f.get('ours.' + family, '').split(';') if ':' in part):
+                for k in range(int(span.split('-')[0]), int(span.split('-')[-1]) + 1):
+                    self.table['%s.%d' % (family, k)] = fn
         self.params = dict(kv.split('=') for kv in f.get('ours.params', '').split(';') if '=' in kv)
         self.llc = int(f.get('sweeps.llc', 0) or 0)
         self.build = run.build or ''
@@ -116,17 +119,6 @@ class Unit:
                 elif k.startswith('ours/%s.t' % self.config):
                     same.append(tuple(v[i] - stand[i] for i in (0, 1)))
         self.mix_noise = max(spread([v[0] for v in same]), spread([v[1] for v in same])) if len(same) > 1 else float('nan')
-        self.mix_settings, same = {}, []
-        for batch in getattr(run, 'mixed_settings', {}).get(cpu, []):
-            stand, ref = batch.get('noop', (0.0, 0.0)), batch.get('ours/%s.t' % self.config)
-            if not ref:
-                continue
-            for k, v in batch.items():
-                if k.startswith('ours/%s.t+' % self.config):
-                    self.mix_settings[k] = tuple((v[i] - stand[i]) / (ref[i] - stand[i]) for i in (0, 1))
-                elif k.startswith('ours/%s.t' % self.config):
-                    same.append(tuple(v[i] - stand[i] for i in (0, 1)))
-        self.mix_settings_noise = max(spread([v[0] for v in same]), spread([v[1] for v in same])) if len(same) > 1 else float('nan')
         self.reach, self.trace_reach, self.reach_at = getattr(run, 'reach', {}), getattr(run, 'trace_reach', {}), collections.defaultdict(list)
         for key, slots in self.reach.items():
             self.reach_at[(key[0], key[1], key[3])].append((key, slots))
@@ -176,9 +168,6 @@ def load(only=None):
         unique = name if seen[name] == 1 else '%s~%d' % (name, seen[name])
         units += [Unit(unique, run, cpu) for cpu in ('main', 'second') if run.rows[cpu]]
     return sorted(units, key=lambda u: u.name)
-
-
-THRESHOLD_SLOTS = ('copy_huge', 'fill_huge')
 
 
 def family_of(fn):
@@ -233,7 +222,7 @@ def slots(u):
         if not k.startswith(u.pre) or k.count('+') != 1:
             continue
         slot, fn = k[len(u.pre):].split('=', 1)
-        if slot in THRESHOLD_SLOTS or family_of(fn) == family_of(u.table.get(slot, '')):
+        if family_of(fn) == family_of(u.table.get(slot, '')):
             continue
         if fn != family_of(fn) + pad and u.pre + '%s=%s' % (slot, family_of(fn) + pad) in names:
             continue
@@ -281,7 +270,7 @@ def settings_of(candidate):
 
 
 def candidates(u, slot, able=None, at=None):
-    names = {k for (_, _, k) in u.traces} | {k for ks in u.thr.values() for k in ks}
+    names = {k for (_, _, k) in u.traces} | {k for ks in u.thr.values() for k in ks} | {k for ks in u.sweeps.values() for k in ks}
     pad = '_jcc' if any(v.endswith('_jcc') for v in u.table.values()) else ''
     ran = family_of(u.table.get(slot, ''))
     out = {ident(u, ran): u.base} if ran else {}
@@ -419,7 +408,7 @@ def losses(u, slot, able=None, at=None):
                     loss = min(loss, max(0.0, t[first][c] - min(t[first].values())) / best)
                 out[c]['%s %s %s' % (prim, scen, size_name(n))] = (loss - spread, spread)
     for (prim, mode, n), ks in u.sweeps.items():
-        if slot in THRESHOLD_SLOTS and all(t in ks for t in tables.values()):
+        if '.' in slot and all(t in ks for t in tables.values()):
             for c, t in tables.items():
                 out[c]['%s %s %s' % (prim, mode, size_name(n))] = (ks[t] / min(ks[x] for x in tables.values()) - 1 - spread, spread)
     return out
@@ -534,230 +523,6 @@ def settle(chosen, ran, again):
     return out
 
 
-NT_FROM = 1 << 20
-COPY = {'loop': ['copy_huge=copy_huge_avx2%s+rep=never+nt=never'], 'rep': ['copy_huge=copy_huge_avx2%s+rep=4k+nt=never'],
-        'nt': ['copy_huge=copy_huge_avx2%s+rep=never+nt=1m'], 'loop64': ['copy_huge=copy_huge_evex512%s+rep=never'], 'loop16': ['copy_huge=copy_huge_sse2']}
-FILL = {'loop': ['fill_huge=fill_huge_avx2%s+rep=never', 'fill_huge=fill_huge_sse2'],
-        'rep': ['fill_huge=fill_huge_avx2%s+rep=4k+nt=never', 'fill_huge=fill_huge_avx2%s+nt=never', 'fill_huge=fill_huge_rep%s'],
-        'nt': ['fill_huge=fill_huge_avx2%s+rep=4k+nt=1m', 'fill_huge=fill_huge_avx2%s+nt=1m']}
-KERNELS = {'memcpy': {'copy_huge_avx2': ('loop', 1, 1), 'copy_huge_evex512': ('loop64', 1, 0), 'copy_huge_sse2': ('loop16', 0, 0)},
-           'memset': {'fill_huge_avx2': ('loop', 1, 1), 'fill_huge_rep': ('loop', 1, 0)}}
-
-
-class Sweep:
-
-    def __init__(self, u, prim):
-        self.u, self.prim = u, prim
-        self.sizes = sorted({n for (p, m, n) in u.sweeps if p == prim})
-        self.modes = [m for m in MODES if any((prim, m, n) in u.sweeps for n in self.sizes)]
-        self.cells = [(m, n) for m in self.modes for n in self.sizes if (prim, m, n) in u.sweeps]
-        self.methods, self.names = {}, {}
-        for method, names in (COPY if prim == 'memcpy' else FILL).items():
-            for name in (n % pad if '%s' in n else n for n in names for pad in ('', '_jcc')):
-                c = self.curve(u.pre + name)
-                if c and method not in self.methods:
-                    self.methods[method], self.names[method] = c, name
-        own = 'loop16' if prim == 'memcpy' else 'loop'
-        if own not in self.methods and u.table.get(THRESHOLD_SLOTS[prim == 'memset'], '').endswith('_sse2'):
-            self.methods[own], self.names[own] = self.curve(u.base), 'what ran'
-        self.methods = {k: v for k, v in self.methods.items() if v}
-        self.best = {c: min(v[c] for k, v in self.methods.items() if k != 'nt' or c[1] >= NT_FROM) for c in self.cells} if self.methods else {}
-        self.ok = 'rep' in self.methods and len(self.methods) > 1
-
-    def curve(self, name):
-        c = {(m, n): self.u.sweeps[(self.prim, m, n)][name] for m, n in self.cells if name in self.u.sweeps.get((self.prim, m, n), {})}
-        return c if c and len(c) == len(self.cells) else None
-
-    def kernels(self):
-        return [k for k, (loop, rep, nt) in KERNELS[self.prim].items() if loop in self.methods]
-
-    def regrets(self, kernel, a, nt, skew):
-        loop, has_rep, has_nt = KERNELS[self.prim][kernel]
-        nt = nt[1] * self.u.llc if isinstance(nt, tuple) else nt
-        out = []
-        for m, n in self.cells:
-            if (m == 'warm_skew') != skew:
-                continue
-            method = 'nt' if has_nt and 'nt' in self.methods and n >= max(nt, NT_FROM) else 'rep' if has_rep and n >= a else loop
-            out.append((self.methods[method][(m, n)] / self.best[(m, n)], m, n))
-        return out
-
-    def envelope(self, mode):
-        runs = []
-        for n in self.sizes:
-            if (mode, n) not in self.best:
-                continue
-            m = min((v[(mode, n)], k) for k, v in self.methods.items() if k != 'nt' or n >= NT_FROM)[1]
-            if runs and runs[-1][0] == m:
-                runs[-1][2] = n
-            else:
-                runs.append([m, n, n])
-        return ', '.join('%s %s%s' % (m, size_name(a), '' if a == b else '..' + size_name(b)) for m, a, b in runs)
-
-    def ran(self):
-        r = [(self.u.sweeps[(self.prim, m, n)][self.u.base] / self.best[(m, n)], m, n) for m, n in self.cells if self.u.base in self.u.sweeps[(self.prim, m, n)]]
-        return summary(r) if r else None
-
-
-def summary(regrets):
-    here = [r for r in regrets if r[1] != 'cold'] or [(1.0, '-', 0)]
-    cold = [r for r in regrets if r[1] == 'cold'] or [(1.0, '-', 0)]
-    w, c = max(here), max(cold)
-    return {'worst': w[0], 'where': '%s %s' % (w[1], size_name(w[2])), 'cold': c[0], 'cold_where': size_name(c[2]), 'mean': gm([r[0] for r in regrets])}
-
-
-def rank(per):
-    over = max(v['worst'] for v in per) - 1 - X
-    return (max(0, math.ceil(over / TIE)), round(max(v['cold'] for v in per) / TIE), round(gm([v['mean'] for v in per]) / 0.005))
-
-
-def setting(sweeps):
-    sweeps = [s for s in sweeps if s.ok]
-    if not sweeps:
-        return None
-    prim = sweeps[0].prim
-    grid = sorted({n for s in sweeps for n in s.sizes}) + [math.inf]
-    found = None
-    for kernel in KERNELS[prim]:
-        if not all(kernel in s.kernels() for s in sweeps):
-            continue
-        loop, has_rep, has_nt = KERNELS[prim][kernel]
-        nts = [math.inf]
-        if has_nt and all('nt' in s.methods for s in sweeps):
-            nts += [n for n in reversed(grid) if NT_FROM <= n < math.inf]
-            nts += [('llc', f) for f in (2.0, 1.0, 0.75, 0.5, 0.25, 0.125)] if all(s.u.llc for s in sweeps) else []
-        for nt in nts:
-            picked = []
-            for skew in (False, True):
-                if skew and not any('warm_skew' in s.modes for s in sweeps):
-                    picked.append(None)
-                    continue
-                options = []
-                for i, a in enumerate(grid if has_rep else [math.inf]):
-                    per = [summary(r) for r in (s.regrets(kernel, a, nt, skew) for s in sweeps) if r]
-                    options.append((rank(per), -i, a))
-                picked.append(min(options)[2])
-            a, a_skew = picked[0], picked[1] if picked[1] is not None else picked[0]
-            per = {s.u.name: summary(s.regrets(kernel, a, nt, False) + s.regrets(kernel, a_skew, nt, True)) for s in sweeps}
-            key = rank(list(per.values())) + (nt != math.inf, kernel != list(KERNELS[prim])[0])
-            if found is None or key < found[0]:
-                found = (key, {'kernel': kernel, 'rep': a, 'rep_skew': a_skew if any('warm_skew' in s.modes for s in sweeps) else None, 'nt': nt, 'runs': per})
-    return found[1] if found else None
-
-
-def setting_of(u, prim, table):
-    slot = 'fill_huge' if prim == 'memset' else 'copy_huge'
-    if not table.startswith(u.pre + slot + '=') or '+rep=' not in table:
-        return None
-    size = lambda t: math.inf if t == 'never' else int(t)
-    parts = dict(x.split('=', 1) for x in table[len(u.pre):].split('+'))
-    nt = math.inf if parts['nt'] == 'never' else ('llc', int(parts['nt'].split('/')[0]) / 256)
-    return family_of(parts[slot]), size(parts['rep']), size(parts['skew']) if 'skew' in parts else None, nt
-
-
-def trace_settings(u, prim):
-    gross = collections.defaultdict(dict)
-    for (p, trace, k), v in u.traces.items():
-        setting = setting_of(u, prim, k) if trace == p and p in (('memset',) if prim == 'memset' else ('memcpy', 'memmove')) else None
-        if setting:
-            gross[trace][setting] = v[0]
-    out = collections.defaultdict(dict)
-    for trace, by in gross.items():
-        stand, noise = u.lib.get((trace, 'noop')), u.noise.get(trace, float('nan'))
-        if not stand or math.isnan(noise):
-            continue
-        best = min(by.values())
-        spread = noise * best
-        if best - stand[0] > spread:
-            for setting, ns in by.items():
-                out[setting]['trace %s' % trace] = ((ns - best - spread) / (best - stand[0]), spread / (best - stand[0]))
-    mix = {setting_of(u, prim, k): r[0] for k, r in u.mix_settings.items() if setting_of(u, prim, k)}
-    if mix and not math.isnan(u.mix_settings_noise):
-        best = min(mix.values())
-        for setting, r in mix.items():
-            out[setting]['the mixed trace'] = (r / best - 1 - u.mix_settings_noise, u.mix_settings_noise)
-    return out
-
-
-def lexmin(vectors, order):
-    left = list(vectors)
-    for i in range(min(len(v) for v in vectors.values())):
-        if len(left) < 2:
-            break
-        best = min(left, key=lambda c: vectors[c][i][0])
-        left = [c for c in left if vectors[c][i][0] - vectors[best][i][0] <= vectors[c][i][1] + vectors[best][i][1]]
-    return min(left, key=order)
-
-
-def choose_thresholds(runs, prim, able):
-    sweeps = [s for s in (Sweep(u, prim) for u in runs) if s.ok]
-    if prim == 'memset' and 'fill_huge_avx2' in able:
-        sweeps = [s for s in sweeps if s.names.get('loop', '').startswith('fill_huge=fill_huge_avx2')]
-    kernels = [k for k in KERNELS[prim] if k in able and KERNELS[prim][k][1] and sweeps and all(k in s.kernels() for s in sweeps)]
-    if not kernels:
-        return None
-    grid = sorted({n for s in sweeps for n in s.sizes}) + [math.inf]
-    spread = {s.u.name: run_spread(s.u) for s in sweeps}
-    skews = any('warm_skew' in s.modes for s in sweeps)
-    traced = {s.u.name: t for s, t in ((s, trace_settings(s.u, prim)) for s in sweeps) if t}
-
-    def conditions(kernel, a, a_skew, nt, parts=(False, True)):
-        conds = collections.defaultdict(dict)
-
-        def put(m, cond, loss, sp):
-            if cond not in conds[m] or loss < conds[m][cond][0]:
-                conds[m][cond] = (max(0.0, loss), sp)
-
-        for s in sweeps:
-            for skewed, x in ((False, a), (True, a_skew)):
-                if skewed in parts and (skews or not skewed):
-                    for ratio, mode, n in s.regrets(kernel, x, nt, skewed):
-                        put(s.u.name.split('~')[0], '%s %s %s' % (prim, mode, size_name(n)), ratio - 1 - spread[s.u.name], spread[s.u.name])
-        for name, settings in traced.items():
-            for cond, (loss, sp) in settings.get((kernel, a, a_skew if prim == 'memcpy' else None, nt), {}).items():
-                put(name.split('~')[0], cond, loss, sp)
-        return conds
-
-    def judged(kernel, a, a_skew, nt, parts=(False, True)):
-        conds = conditions(kernel, a, a_skew, nt, parts)
-        per = {m: max(((loss, cond) for cond, (loss, _) in cs.items()), default=(0.0, '-')) for m, cs in conds.items()}
-        if not per:
-            return 0.0, ('-', '-'), 0.0, {}
-        top = max(per.items(), key=lambda kv: (kv[1][0], kv[0]))
-        return top[1][0], (top[1][1], top[0]), statistics.mean(v[0] for v in per.values()), per
-
-    def record(kernel, a, a_skew, nt):
-        worst_, where, mean, per = judged(kernel, a, a_skew, nt)
-        every = sorted(((loss, cond, m) for m, cs in conditions(kernel, a, a_skew, nt).items() for cond, (loss, _) in cs.items()), reverse=True)
-        return {'kernel': kernel, 'rep': a, 'rep_skew': a_skew if prim == 'memcpy' and skews else None, 'nt': nt, 'worst': worst_, 'where': where,
-                'mean': mean, 'machines': len(per), 'traced': len({n.split('~')[0] for n in traced}), 'top': every[:4]}
-
-    late = lambda x: (kernels.index(x[0]), -x[1], -(x[2] or 0), x[3] != math.inf, -x[3][1] if x[3] != math.inf else 0)
-    if traced:
-        settings = [x for x in set.intersection(*[set(t) for t in traced.values()]) if x[0] in kernels]
-        if settings:
-            vectors = {}
-            for x in settings:
-                conds = conditions(x[0], x[1], x[2] if x[2] is not None else x[1], x[3])
-                vectors[x] = sorted(((loss, sp, cond, m) for m, cs in conds.items() for cond, (loss, sp) in cs.items()), key=lambda t: (-t[0], t[3], t[2]))
-            pick = lexmin(vectors, late)
-            return record(pick[0], pick[1], pick[2] if pick[2] is not None else pick[1], pick[3])
-    found = None
-    for kernel in kernels:
-        loop, has_rep, has_nt = KERNELS[prim][kernel]
-        nts = [math.inf]
-        if has_nt and all('nt' in s.methods for s in sweeps) and all(s.u.llc for s in sweeps):
-            nts += [('llc', f) for f in (2.0, 1.0, 0.75, 0.5, 0.25, 0.125)]
-        for nt in nts:
-            a = min(((judged(kernel, a, a, nt, (False,))[::2], -i, a) for i, a in enumerate(grid)))[2]
-            a_skew = min(((judged(kernel, a, x, nt, (True,))[::2], -i, x) for i, x in enumerate(grid) if x >= a))[2] if skews else a
-            worst_, where, mean, per = judged(kernel, a, a_skew, nt)
-            key = (worst_, mean, nt != math.inf, kernels.index(kernel))
-            if found is None or key < found[0]:
-                found = (key, (kernel, a, a_skew, nt))
-    return record(*found[1]) if found else None
-
-
 def places(u):
     out = {}
     for prim in MIX:
@@ -839,22 +604,6 @@ def fmt_verdict(j):
         '; STALE: %s changed since' % ', '.join(j['stale']) if j['stale'] else '')
 
 
-def fmt_setting(t):
-    nt = t['nt']
-    return '%srep from %s%s, around the caches from %s' % (
-        t['kernel'] + ': ' if t['kernel'].startswith('copy') else '', size_name(t['rep']),
-        '' if t['rep_skew'] is None else ' (the objects at different offsets: %s)' % size_name(t['rep_skew']),
-        '%g of the last cache' % nt[1] if isinstance(nt, tuple) else size_name(nt))
-
-
-def from_name(v):
-    return v if v == 'never' else size_name(v)
-
-
-def fmt_regret(v):
-    return 'in the caches worst %.2f at %s, cold worst %.2f at %s, mean %.3f' % (v['worst'], v['where'], v['cold'], v['cold_where'], v['mean'])
-
-
 def class_slots(us, solved):
     choices = collections.defaultdict(dict)
     for u in us:
@@ -912,8 +661,7 @@ def cmd_solve(args):
     solved = {}
     for u in units:
         classes[u.uarch].append(u)
-        solved[u.name] = {'slots': slots(u), 'whole': whole(u), 'places': places(u), 'gaps': gaps(u),
-                          'copies': Sweep(u, 'memcpy') if u.sweeps else None, 'fills': Sweep(u, 'memset') if u.sweeps else None}
+        solved[u.name] = {'slots': slots(u), 'whole': whole(u), 'places': places(u), 'gaps': gaps(u)}
     data = {'bound': X, 'tie': TIE, 'clean': CLEAN, 'classes': {}}
     body = []
     say_b = body.append
@@ -953,43 +701,6 @@ def cmd_solve(args):
                     say_b('         %-30s %s' % (n, fmt_verdict(j)))
         if not taken and not work and not open_:
             say_b('   -- the slots: what ran stays, no candidate passes')
-        for what in ('copies', 'fills'):
-            sweeps = [solved[u.name][what] for u in us if solved[u.name][what] and solved[u.name][what].ok]
-            if not sweeps:
-                continue
-            able = [s for s in sweeps if not s.u.cell_noise > X]
-            both = setting(able or sweeps)
-            row[what] = None
-            if not both:
-                continue
-            for s in sweeps:
-                if s.u.name not in both['runs'] and both['kernel'] in s.kernels():
-                    both['runs'][s.u.name] = summary(s.regrets(both['kernel'], both['rep'], both['nt'], False) +
-                                                     s.regrets(both['kernel'], both['rep_skew'] or both['rep'], both['nt'], True))
-            row[what] = {k: (list(v) if isinstance(v, tuple) else 'never' if v == math.inf else v) for k, v in both.items() if k != 'runs'}
-            say_b('   -- the %s by the sweeps (%s): %s%s' % (what, ', '.join(m for m in MODES if any(m in s.modes for s in sweeps)), fmt_setting(both),
-                                                         '' if able else '; no run of the class tells the bound from its noise: provisional'))
-            if able and len(able) < len(sweeps):
-                say_b('      decided by %s; too noisy to: %s' % (', '.join(s.u.name for s in able), ', '.join(s.u.name for s in sweeps if s not in able)))
-            proxy = [s.u.name for s in sweeps if 'fill_huge_sse2' in s.names.get('loop', '') or s.names.get('loop') == 'what ran']
-            if what == 'fills' and proxy:
-                say_b("      (the loop is fill_huge_sse2's, 16 bytes a step, not fill_large's own, which these outputs have not: %s)" % ', '.join(proxy))
-            wide = []
-            for s in sweeps:
-                own, ran, here = setting([s]), s.ran(), both['runs'].get(s.u.name)
-                say_b('      %-30s with it: %s' % (s.u.name, fmt_regret(here) if here else 'its kernel not measured here'))
-                if len(sweeps) > 1:
-                    say_b('      %-30s its own: %s: %s' % ('', fmt_setting(own), fmt_regret(own['runs'][s.u.name])))
-                    if s in able and here and here['worst'] > own['runs'][s.u.name]['worst'] + X:
-                        wide.append(s.u.name)
-                say_b('      %-30s the best method of each size: %s' % ('', '; '.join('%s: %s' % (m, s.envelope(m)) for m in s.modes)))
-                if ran:
-                    mine = ';'.join('%s=%s' % (k, 'never' if int(v) >= 1 << 62 else size_name(int(v))) for k, v in sorted(s.u.params.items())
-                                    if k.startswith(('copy_', 'fill_')[what == 'fills']))
-                    say_b('      %-30s what ran (%s): %s' % ('', mine, fmt_regret(ran)))
-            if wide:
-                say_b('      THE CLASS IS TOO WIDE for one setting: %s lose more than %d%% to their own' % (', '.join(wide), 100 * X))
-                row[what]['too_wide'] = wide
         table = collections.defaultdict(list)
         for u in us:
             for (prim, b, a), (r, who) in solved[u.name]['gaps'].items():
@@ -1051,12 +762,6 @@ def cmd_solve(args):
     for cls in sorted(classes):
         row = data['classes'][cls]
         bits = [row['base']] + ['%s=%s' % (s, f) for _, s, f in row['slots']['taken']]
-        for what in ('copies', 'fills'):
-            if row.get(what):
-                t = row[what]
-                bits.append('%s:%s rep %s%s nt %s' % (what, ' ' + t['kernel'] if what == 'copies' else '', from_name(t['rep']),
-                                                      '/%s' % from_name(t['rep_skew']) if t['rep_skew'] is not None else '',
-                                                      '%gxLLC' % t['nt'][1] if isinstance(t['nt'], list) else from_name(t['nt'])))
         say('   %-16s %s' % (cls, '; '.join(bits) or '-'))
     text = '\n'.join(lines + body) + '\n'
     if args.out:
