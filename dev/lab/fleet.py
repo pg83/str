@@ -283,6 +283,8 @@ def candidates(u, slot, able=None, at=None):
             continue
         what, value = k[len(u.pre):].split('=', 1)
         value = str(NEVER) if value == 'never' else value
+        if what == slot and value == 'stub':
+            continue
         if what == slot:
             if family_of(value) == ran or value != family_of(value) + pad and u.pre + '%s=%s' % (slot, family_of(value) + pad) in names:
                 continue
@@ -398,9 +400,10 @@ def losses(u, slot, able=None, at=None):
         gross = {c: u.traces[(p, trace, t)][0] for c, t in tables.items()}
         best = min(gross.values())
         spread = noise * best
-        if best - stand[0] > spread:
+        own = best - u.traces.get((p, trace, u.pre + slot + '=stub'), stand)[0]
+        if own > spread:
             for c in tables:
-                out[c]['trace %s' % trace] = ((gross[c] - best - spread) / (best - stand[0]), spread / (best - stand[0]))
+                out[c]['trace %s' % trace] = ((gross[c] - best - spread) / own, spread / own)
     if u.mix and not math.isnan(u.mix_noise) and all(t == u.base or t in u.mix for t in tables.values()) and reached('mixed'):
         r = {c: 1.0 if t == u.base else u.mix[t][0] for c, t in tables.items()}
         for c in tables:

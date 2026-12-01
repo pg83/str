@@ -338,7 +338,7 @@ def main():
         len(defs), ', '.join('%s %d' % kv for kv in sorted(counts.items())), len(slots), len(derived)))
 
     stand = ['-ffunction-sections', '-mllvm', '-x86-align-branch-boundary=32', '-mllvm', '-x86-align-branch=fused+jcc+jmp+call+ret+indirect', '-mllvm',
-             '-align-all-blocks=6', '-mllvm', '-align-all-functions=6']
+             '-align-all-nofallthru-blocks=6', '-mllvm', '-align-all-functions=6', '-falign-loops=64']
     sources = [(HERE / 'kbench.c', 'kbench.o'), (work / 'kernels-gen.c', 'kernels-gen.o')] + ([(Path(island['shim']), 'glibc-shim.o')] if portable else [])
     chains = [[([*base[:2], '-O2', '-march=x86-64', '-fno-pic', '-fno-pie', '-fno-builtin', '-fno-vectorize', '-fno-slp-vectorize', *stand, *cinc,
                  '-DSTR_TEST', '-I', ROOT, '-Wall', '-Wextra', '-c', src, '-o', work / name], name)] for src, name in sources]

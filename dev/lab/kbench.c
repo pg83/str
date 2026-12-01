@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <emmintrin.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -191,6 +192,7 @@ typedef struct {
     int at;
     int off;
     double next;
+    int stub;
 } Kernel;
 
 static Kernel *K;
@@ -380,10 +382,36 @@ static int jcc_config(const char *name);
 static const size_t SWEEP[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20, 64u << 20};
 #define NSWEEP (sizeof SWEEP / sizeof *SWEEP)
 
+static void *stub_copy(u8 *d, const u8 *s, size_t n) {
+    (void)s;
+    (void)n;
+    return d;
+}
+
+static void *stub_fill(u8 *d, int c, size_t n) {
+    (void)c;
+    (void)n;
+    return d;
+}
+
 static void class_variants(int p, const struct str_table *plain) {
     int fill = p == P_MEMSET, jcc = jcc_config(base_config->name);
 
     for (unsigned c = 0; c <= size_class(SWEEP[NSWEEP - 1]); c++) {
+        if ((fill ? (void *const *)plain->fill : (void *const *)plain->copy)[c]) {
+            Kernel *k = add_kernel();
+            snprintf(k->name, sizeof k->name, "ours/%s.t+%s.%u=stub", base_config->name, fill ? "fill" : "copy", c);
+            k->origin = "ours";
+            k->prim = p;
+            k->ours = 1;
+            k->table = *plain;
+            classes_in(&k->table, fill)[c] = fill ? (void *)stub_fill : (void *)stub_copy;
+            k->at = (fill ? SLOT(fill) : SLOT(copy)) + (int)c;
+            k->fn = ((void **)&k->table)[p];
+            k->needs = table_needs(plain, p);
+            k->stub = 1;
+        }
+
         for (unsigned i = 0; i < str_nkernels; i++) {
             const struct str_kernel *kn = &str_kernels[i];
             struct str_table t = *plain;
@@ -1186,7 +1214,7 @@ static void validate_all(int jobs) {
                 continue;
             }
 
-            if (k->at && class_of(k) > (int)size_class(vsizes[nvsizes - 1])) {
+            if (k->stub || (k->at && class_of(k) > (int)size_class(vsizes[nvsizes - 1]))) {
                 k->status = 1;
                 next++;
                 continue;
@@ -1314,7 +1342,7 @@ __attribute__((noinline)) static void run(const Kernel *k, const Cell *c, size_t
     const unsigned char *turn = turns;
     size_t from = c->from;
     unsigned nv = (unsigned)c->nv;
-#define PICK(OFF) unsigned j = turn[(from + i) % TURNS] * nv >> 8; u8x *s = vs[j] + (OFF), *d = vd[j] + (OFF); size_t n = vn[j]; (void)d; (void)n
+#define PICK(OFF) unsigned j = turn[(from + i) % TURNS] * nv >> 8; u8x *s = vs[j] + (OFF), *d = vd[j] + (OFF); size_t n = vn[j]; (void)s; (void)d; (void)n
 #define LOOP(CALL) do { if (!lat) { for (size_t i = 0; i < iters; i++) { PICK(0); acc += (uintptr_t)(CALL); } } \
                         else { for (size_t i = 0; i < iters; i++) { PICK(off); uintptr_t r = (uintptr_t)(CALL); acc += r; off = r & z; } } } while (0)
 
@@ -1937,7 +1965,7 @@ static unsigned reach_cell(int p, const Cell *c) {
 
 static void reach_off(Kernel **ks, int nk, int probed) {
     for (int i = 0; i < nk; i++) {
-        ks[i]->off = probed && ks[i]->at && !kb_reach_count[ks[i]->at];
+        ks[i]->off = ks[i]->stub || (probed && ks[i]->at && !kb_reach_count[ks[i]->at]);
     }
 }
 
@@ -2869,7 +2897,7 @@ static void traces(const Workload *w, int zero, int passes) {
         }
 
         for (int i = 0; i < nk; i++) {
-            if (have_want && ks[i]->sum != want) {
+            if (have_want && ks[i]->sum != want && !ks[i]->stub) {
                 fprintf(stderr, "TRACE %s: %s checksum %" PRIu64 " != glibc %" PRIu64 "\n", name, ks[i]->name, ks[i]->sum, want);
             }
         }
@@ -3043,7 +3071,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 12
+#define PLAN_VERSION 15
 
 static time_t plan_t0;
 
@@ -3680,7 +3708,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
             j++;
         }
 
-        if (j == n && !strncmp(K[i].name, pre, pl) && K[i].status == 1 && !(K[i].at && mixed_probed && !mixed_reach[K[i].at])) {
+        if (j == n && !strncmp(K[i].name, pre, pl) && K[i].status == 1 && !K[i].stub && !(K[i].at && mixed_probed && !mixed_reach[K[i].at])) {
             at_k[n++] = i;
         }
     }
@@ -3759,6 +3787,45 @@ static size_t llc_bytes(void) {
     return best ? best : 32u << 20;
 }
 
+static u8x *soil;
+static size_t soil_n;
+
+static void soil_all(void) {
+    for (size_t i = 0; i < soil_n; i += 64) {
+        soil[i]++;
+    }
+}
+
+static void evict(u8x *p, size_t n) {
+    for (size_t i = 0; i < n; i += 16) {
+        _mm_stream_si128((__m128i *)(p + i), _mm_load_si128((const __m128i *)(p + i)));
+    }
+
+    _mm_sfence();
+}
+
+static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls);
+
+static double sweep_batch(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls) {
+    if (cold == 1) {
+        soil_all();
+    }
+
+    double t = sweep_once(k, d, s, n, span, cold, calls);
+
+    if (cold == 3) {
+        size_t step = (n + 4095) & ~(size_t)4095, m = (calls - 1) * step + step;
+        m = m > span ? span : m;
+        evict(d, m);
+
+        if (k->prim != P_MEMSET) {
+            evict(s, m);
+        }
+    }
+
+    return t;
+}
+
 static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls) {
     install(k);
     size_t step = (n + 4095) & ~(size_t)4095, off = 0;
@@ -3805,13 +3872,21 @@ static void sweeps(int passes, int quick) {
         return;
     }
 
+    soil_n = llc_bytes() + llc_bytes() / 4;
+
+    if (posix_memalign((void **)&soil, 4096, soil_n + 4096)) {
+        fact("sweeps", "no memory for %zu bytes of other data", soil_n);
+        return;
+    }
+
     memset(s, 1, pool + 4096);
     memset(d, 2, pool + 4096);
+    memset(soil, 3, soil_n + 4096);
     fact("sweeps.pool", "%zu", pool);
     fact("sweeps.llc", "%zu", llc_bytes());
     static const struct { int prim; const char *mode; int cold, skew; } modes[] = {
-        {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "l3", 2, 0}, {P_MEMCPY, "warm_skew", 0, 33},
-        {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "l3", 2, 0}};
+        {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "clean", 3, 0}, {P_MEMCPY, "l3", 2, 0}, {P_MEMCPY, "warm_skew", 0, 33},
+        {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "clean", 3, 0}, {P_MEMSET, "l3", 2, 0}};
     static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
                                  "kl/kl_memset_sse2_rep"};
     Kernel **ks = malloc(2 * (NK + 16) * sizeof *ks);
@@ -3842,7 +3917,13 @@ static void sweeps(int passes, int quick) {
 
         size_t span = modes[m].cold == 2 ? llc_bytes() / 2 : pool;
 
-        for (size_t z = 0; z < nsz && (modes[m].cold != 2 || SWEEP[z] <= span / 4); z++) {
+        if (modes[m].cold == 3) {
+            evict(soil, soil_n);
+            evict(d, pool);
+            evict(s, pool);
+        }
+
+        for (size_t z = 0; z < nsz && (modes[m].cold != 2 || SWEEP[z] <= span / 4) && (modes[m].cold != 3 || SWEEP[z] <= llc_bytes() / 4); z++) {
             size_t n = SWEEP[z];
             u8x *dd = d + modes[m].skew;
             double best[1024], next[1024];
@@ -3854,7 +3935,7 @@ static void sweeps(int passes, int quick) {
             rk.prim = p;
             rk.ours = 1;
             rk.fn = ((void **)&rk.table)[p];
-            sweep_once(&rk, dd, s, n, span, modes[m].cold, 1);
+            sweep_batch(&rk, dd, s, n, span, modes[m].cold, 1);
             int nall = nk;
             memcpy(every, ks, (size_t)nall * sizeof *ks);
             reach_off(every, nall, 1);
@@ -3867,9 +3948,11 @@ static void sweeps(int passes, int quick) {
             }
 
             for (int i = 0; i < nk; i++) {
-                double one = sweep_once(ks[i], dd, s, n, span, modes[m].cold, 1);
+                double one = sweep_batch(ks[i], dd, s, n, span, modes[m].cold, 1);
+                size_t few = llc_bytes() / 8 / ((n + 4095) & ~(size_t)4095);
                 calls[i] = (size_t)(5e6 / (one > 1 ? one : 1)) + 1;
                 calls[i] = calls[i] > 100000 ? 100000 : calls[i];
+                calls[i] = modes[m].cold == 3 && calls[i] > few ? few + !few : calls[i];
                 best[i] = next[i] = 1e300;
             }
 
@@ -3890,7 +3973,7 @@ static void sweeps(int passes, int quick) {
 
                 for (int i = 0; i < nk; i++) {
                     int x = order[i];
-                    double t = sweep_once(ks[x], dd, s, n, span, modes[m].cold, calls[x]);
+                    double t = sweep_batch(ks[x], dd, s, n, span, modes[m].cold, calls[x]);
                     next[x] = t < best[x] ? best[x] : t < next[x] ? t : next[x];
                     best[x] = t < best[x] ? t : best[x];
                     open |= next[x] > best[x] * AGREE;
@@ -3916,6 +3999,7 @@ static void sweeps(int passes, int quick) {
     free(ks);
     free(s);
     free(d);
+    free(soil);
 }
 
 static void pmu_try(char *list, size_t cap) {

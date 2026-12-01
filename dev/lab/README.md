@@ -142,10 +142,19 @@ caches all of it by content.
   stand, not the change.
 - **The stand**, the loops over a trace, is in every number: built with
   every branch clear of 32-byte boundaries (Skylake's JCC erratum: a branch
-  cut by one leaves the uop cache) and every block on a 64-byte line of its
-  own (the switch's first case right after its jump cost the empty stand
-  5.4 legacy-decoded uops a call of the memcpy trace on Broadwell; now none
-  on any trace), and linked first in `.text` with
+  cut by one leaves the uop cache) and every block a jump lands on and
+  every loop's head on a 64-byte line (the switch's first case right after
+  its jump cost the empty stand 5.4 legacy-decoded uops a call of the
+  memcpy trace on Broadwell; now none on any trace). Before plan 13 every
+  block was on a line of its own, the ones fallen into too, and the path
+  of a record ran through the padding: 12 of the empty stand's 29
+  instructions were NOPs, 13 cycles a record on a Broadwell and 10 on a
+  Skylake-SP where it is 8 and 7 now, still with no uop decoded. What is
+  left is the loop's own taken branches, the switch's jump, the call, the
+  return and the jump back: on a Zen 5 some two cycles each, 8.3 a record
+  with strspn_avx2 over a short string and with nothing in its place
+  alike, so a function that short the trace does not time there, and a
+  time net of the stand is not one. It is linked first in `.text` with
   glibc's variants after it in a fixed order (`order.txt`), so that neither
   moves with a change of ours or of kbench. `--stand 0..3` runs one of four
   copies 16 bytes apart. Before, moving the stand by 16 bytes took its
@@ -387,7 +396,12 @@ choose the core, `--tty` to print to a terminal):
    `+copy.12=copy_nt_avx2`, `+fill.9=fill_rep`), on memcpy's, memmove's and
    memset's traces. Which classes a trace reaches is counted (step 5's
    reach), not known: an entry does the lengths it does itself, and a class
-   no call of the trace gets to is the table that ran, measured again.
+   no call of the trace gets to is the table that ran, measured again. From
+   plan 14 each class the trace reaches also runs with a stub that returns
+   at once (`+copy.22=stub`, never in a table): the trace's time less the
+   stub's is the class's own time there, and a kernel's loss on the trace is
+   taken against it, not against the whole trace, where a class of a few
+   calls was lost in the time of all the others.
    (Plan 5 had a kernel in every class it may hold, below 4 KiB and from it
    apart, and a grid of a loop, rep from a class and the stores from a share
    of the L3; plan 4 the same as thresholds of the kernels then.) The
@@ -461,7 +475,14 @@ choose the core, `--tty` to print to a terminal):
    points, on the traces and on the mixed trace of steps 3 and 4;
 6. **large copies and fills**, 4 KiB to 64 MiB (to half the pool): warm (the
    same bytes again), cold (each call at the next place of a pool four times
-   the last level of cache) and, for copies, warm with the objects at
+   the last level of cache, and before each batch of calls a line in every 64
+   bytes of other data, a quarter more than the last level, written, so the
+   cache is full of lines to write back whichever kernel ran before: from
+   plan 15; before it the state was what the kernel before had left, and on
+   a Broadwell one loop of stores filled 256 KiB at 110 or 133 ns a KiB by
+   which), clean (to a quarter of the last level: the batch's place and the
+   other data stored around the caches before each batch, nothing of them
+   cached and nothing to write back) and, for copies, warm with the objects at
    different offsets in their lines, every kernel of memcpy and memset but the
    lab's non-rep ones: where rep movsb and stosb and the non-temporal stores
    start to pay on that host (from plan 6 at each size the table of ours that
