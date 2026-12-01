@@ -1400,6 +1400,9 @@ class ISel:
         elif code == 'xgetbv':
             ins = self.emit('xgetbv')
             ins.imp_use, ins.imp_def = {'rcx'}, {'rax', 'rdx'}
+        elif code == 'rdtsc':
+            ins = self.emit('rdtsc')
+            ins.imp_use, ins.imp_def = set(), {'rax', 'rdx'}
         elif code == 'rep movsb':
             ins = self.emit('movsb', rep='rep')
             ins.imp_use, ins.imp_def = {'rdi', 'rsi', 'rcx'}, {'rdi', 'rsi', 'rcx'}
@@ -1408,8 +1411,8 @@ class ISel:
             ins = self.emit('stosb', rep='rep')
             ins.imp_use, ins.imp_def = {'rdi', 'rcx', 'rax'}, {'rdi', 'rcx'}
             ins.kind = 'string'
-        elif code == 'sfence':
-            ins = self.emit('sfence')
+        elif code in ('sfence', 'mfence', 'lfence'):
+            ins = self.emit(code)
             ins.kind = 'string'
         else:
             raise Unsupported('asm ' + code)

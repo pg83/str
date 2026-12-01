@@ -132,6 +132,8 @@ two(0x0b, '*', 'ud2', [], 'nosuffix flow=Exception')
 two(0x1f, '*', 'nop', ['Ev'], 'acc=A')
 two(0x18, '*', 'prefetch', ['M'], 'acc=A nosuffix')
 two(0xa2, '*', 'cpuid', [], 'nosuffix regs=rax:RW,rcx:RW,rbx:W,rdx:W')
+two(0x31, '*', 'rdtsc', [], 'nosuffix regs=rax:W,rdx:W')
+FENCES = {0xe8: 'lfence', 0xf0: 'mfence', 0xf8: 'sfence'}
 for i in range(16):
     two(0x40 + i, '*', 'cmov', ['Gv', 'Ev'], 'cc acc=RW,R')
     two(0x80 + i, '*', 'j', ['Jz'], 'cc flow=ConditionalBranch nosuffix')
@@ -715,10 +717,9 @@ def lookup(c):
                 c.opcode = 0x01d0
                 return 'xgetbv', [], 'nosuffix regs=rcx:R,rax:W,rdx:W'
             raise DecodeError('unknown 0F 01 %02x' % b)
-        if op == 0xae and c.pos < len(c.code) and c.code[c.pos] == 0xf8:
-            c.byte()
-            c.opcode = 0xaef8
-            return 'sfence', [], 'nosuffix'
+        if op == 0xae and c.pos < len(c.code) and c.code[c.pos] in FENCES:
+            c.opcode = 0xae00 | c.byte()
+            return FENCES[c.opcode & 0xff], [], 'nosuffix'
         if op == 0x1e:
             if pfx == 'f3' and c.pos < len(c.code) and c.code[c.pos] in (0xfa, 0xfb):
                 c.rep = None
@@ -920,7 +921,7 @@ def finish(c, mnemonic, specs, attrs, ops):
     return j
 
 
-NOSUFFIX = {'cbtw', 'cwtl', 'cltq', 'cwtd', 'cltd', 'cqto', 'cpuid', 'xgetbv', 'sfence', 'ret', 'leave', 'int3', 'ud2', 'hlt', 'syscall',
+NOSUFFIX = {'cbtw', 'cwtl', 'cltq', 'cwtd', 'cltd', 'cqto', 'cpuid', 'xgetbv', 'rdtsc', 'sfence', 'mfence', 'lfence', 'ret', 'leave', 'int3', 'ud2', 'hlt', 'syscall',
             'endbr64', 'endbr32', 'movslq', 'prefetch', 'nop', 'pause', 'vzeroupper',
             'movsb', 'movsw', 'movsl', 'movsq', 'stosb', 'stosw', 'stosl', 'stosq'}
 
