@@ -756,6 +756,19 @@ void *memmove_avx2(void *dst, const void *src, size_t n) {
     return copy(dst, src, n);
 }
 
+enum { BY_AROUND, BY_LOOP, BY_REP, BY_WAYS };
+
+#define PROBE_PART 4096
+#define PROBE_SPAN ((size_t)512 << 10)
+
+static inline unsigned long long fenced_ticks(void) {
+    unsigned lo, hi;
+    __asm__ volatile("mfence" : : : "memory");
+    __asm__ volatile("lfence" : : : "memory");
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) : : "memory");
+    return (unsigned long long)hi << 32 | lo;
+}
+
 void *copy_nt_avx2(u8 *d, const u8 *s, size_t n) {
     if (overlap_backward(d, s, n)) {
         return str_table.copy_back(d, s, n);
@@ -844,6 +857,136 @@ void *fill_nt_avx2(u8 *d, int c, size_t n) {
         p += 128;
     }
 
+    __asm__ volatile("sfence" : : : "memory");
+    store256(end, v);
+    store256(end + 32, v);
+    store256(end + 64, v);
+    store256(end + 96, v);
+    RETURN_OPAQUE(d);
+}
+
+static inline void copy_by(int way, u8 *p, u8 *stop, const u8 *s) {
+    if (way == BY_REP) {
+        rep_movsb(p, s, (size_t)(stop - p));
+    } else if (way == BY_AROUND) {
+        NO_UNROLL
+        for (; p < stop; p += 128, s += 128) {
+            __m256i x0 = load256(s), x1 = load256(s + 32), x2 = load256(s + 64), x3 = load256(s + 96);
+            _mm256_stream_si256((__m256i *)p, x0);
+            _mm256_stream_si256((__m256i *)(p + 32), x1);
+            _mm256_stream_si256((__m256i *)(p + 64), x2);
+            _mm256_stream_si256((__m256i *)(p + 96), x3);
+        }
+    } else {
+        NO_UNROLL
+        for (; p < stop; p += 128, s += 128) {
+            __m256i x0 = load256(s), x1 = load256(s + 32), x2 = load256(s + 64), x3 = load256(s + 96);
+            store256a(p, x0);
+            store256a(p + 32, x1);
+            store256a(p + 64, x2);
+            store256a(p + 96, x3);
+        }
+    }
+}
+
+void *copy_probe_avx2(u8 *d, const u8 *s, size_t n) {
+    if (overlap_backward(d, s, n)) {
+        return str_table.copy_back(d, s, n);
+    }
+
+    __m256i h0 = load256(s), h1 = load256(s + 32);
+    __m256i t0 = load256(s + n - 128), t1 = load256(s + n - 96), t2 = load256(s + n - 64), t3 = load256(s + n - 32);
+    size_t skew = 64 - ((uintptr_t)d & 63);
+    u8 *dp = d + skew, *end = d + n - 128;
+    const u8 *sp = s + skew;
+    int way = BY_LOOP;
+
+    while (end - dp >= BY_WAYS * PROBE_PART) {
+        unsigned long long t = fenced_ticks(), least = ~0ull;
+
+        for (int w = 0; w < BY_WAYS; w++) {
+            copy_by(w, dp, dp + PROBE_PART, sp);
+            dp += PROBE_PART;
+            sp += PROBE_PART;
+            unsigned long long u = fenced_ticks();
+
+            if (u - t < least) {
+                least = u - t;
+                way = w;
+            }
+
+            t = u;
+        }
+
+        size_t left = (size_t)(end - dp) & ~(size_t)127, span = left < PROBE_SPAN ? left : PROBE_SPAN;
+        copy_by(way, dp, dp + span, sp);
+        dp += span;
+        sp += span;
+    }
+
+    copy_by(way, dp, end, sp);
+    __asm__ volatile("sfence" : : : "memory");
+    store256(end, t0);
+    store256(end + 32, t1);
+    store256(end + 64, t2);
+    store256(end + 96, t3);
+    store256(d, h0);
+    store256(d + 32, h1);
+    RETURN_OPAQUE(d);
+}
+
+static inline void fill_by(int way, u8 *p, u8 *stop, __m256i v, int c) {
+    if (way == BY_REP) {
+        rep_stosb(p, c, (size_t)(stop - p));
+    } else if (way == BY_AROUND) {
+        NO_UNROLL
+        for (; p < stop; p += 128) {
+            _mm256_stream_si256((__m256i *)p, v);
+            _mm256_stream_si256((__m256i *)(p + 32), v);
+            _mm256_stream_si256((__m256i *)(p + 64), v);
+            _mm256_stream_si256((__m256i *)(p + 96), v);
+        }
+    } else {
+        NO_UNROLL
+        for (; p < stop; p += 128) {
+            store256a(p, v);
+            store256a(p + 32, v);
+            store256a(p + 64, v);
+            store256a(p + 96, v);
+        }
+    }
+}
+
+void *fill_probe_avx2(u8 *d, int c, size_t n) {
+    __m256i v = _mm256_set1_epi8((char)c);
+    u8 *end = d + n - 128;
+    u8 *p = (u8 *)align_down(d, 32) + 32;
+    int way = BY_LOOP;
+    store256(d, v);
+
+    while (end - p >= BY_WAYS * PROBE_PART) {
+        unsigned long long t = fenced_ticks(), least = ~0ull;
+
+        for (int w = 0; w < BY_WAYS; w++) {
+            fill_by(w, p, p + PROBE_PART, v, c);
+            p += PROBE_PART;
+            unsigned long long u = fenced_ticks();
+
+            if (u - t < least) {
+                least = u - t;
+                way = w;
+            }
+
+            t = u;
+        }
+
+        size_t left = (size_t)(end - p) & ~(size_t)127;
+        u8 *stop = p + (left < PROBE_SPAN ? left : PROBE_SPAN);
+        fill_by(way, p, stop, v, c);
+        p = stop;
+    }
+
+    fill_by(way, p, end, v, c);
     __asm__ volatile("sfence" : : : "memory");
     store256(end, v);
     store256(end + 32, v);
