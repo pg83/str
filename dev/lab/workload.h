@@ -20,7 +20,7 @@ typedef struct {
     uint64_t src_size, dst_size;
     uint64_t src_zeros, dst_zeros;
     int ntraces;
-    WTrace traces[32];
+    WTrace traces[48];
 } Workload;
 
 int workload_generate(Workload *w);

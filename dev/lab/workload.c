@@ -183,6 +183,7 @@ static double py_round(double x) {
 #define DST_SIZE (2u << 20)
 #define RECORDS (1u << 18)
 #define PER_FUNCTION (1u << 17)
+#define LARGE 4096
 #define TAIL_MAX (8u << 20)
 #define BIG (16u << 20)
 
@@ -724,6 +725,50 @@ int workload_generate(Workload *w) {
         text(g, b + n + 1, 8);
         b[n + 9] = 0;
         cspn->recs[i] = (WRec){O_STRCSPN, {0}, (uint32_t)n, place(g, &g->src, b, n + 10), setpos};
+    }
+
+    Objs one = {0};
+
+    for (size_t i = 0; i < g->strcspn_.len; i++) {
+        if (g->strcspn_.v[i].b == g->sets[4]) {
+            push(&one, g->strcspn_.v[i].n, g->strcspn_.v[i].a, g->strcspn_.v[i].b, 0);
+        }
+    }
+
+    WTrace *onet = trace(w, "strcspn_one", PER_FUNCTION);
+
+    for (uint64_t i = 0; i < PER_FUNCTION; i++) {
+        const Obj *o = pick(g, &one);
+        onet->recs[i] = (WRec){O_STRCSPN, {0}, (uint32_t)o->n, o->a, o->b};
+    }
+
+    free(one.v);
+    static const char *const larges[] = {"memcpy", "memmove", "memset"};
+
+    for (int l = 0; l < 3; l++) {
+        const WTrace *from = 0;
+        uint64_t n = 0;
+        char name[32];
+
+        for (int t = 0; t < w->ntraces; t++) {
+            if (!strcmp(w->traces[t].name, larges[l])) {
+                from = &w->traces[t];
+            }
+        }
+
+        for (uint64_t i = 0; i < from->count; i++) {
+            n += from->recs[i].n >= LARGE;
+        }
+
+        snprintf(name, sizeof name, "%s_large", larges[l]);
+        WTrace *big = trace(w, name, n);
+        n = 0;
+
+        for (uint64_t i = 0; i < from->count; i++) {
+            if (from->recs[i].n >= LARGE) {
+                big->recs[n++] = from->recs[i];
+            }
+        }
     }
 
     w->src = g->src.data;

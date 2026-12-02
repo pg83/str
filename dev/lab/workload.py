@@ -18,6 +18,7 @@ WORK_SET = 2 << 20
 DST_SIZE = 2 << 20
 RECORDS = 1 << 18
 PER_FUNCTION = 1 << 17
+LARGE = 4096
 
 
 LOGNORMAL = {'string': (8, 1.2, 0.04), 'memcpy': (16, 1.8, 0.025), 'memmove': (14, 1.3, 0.01), 'memcmp': (14, 0.95, 0.001), 'memset': (29, 1.6, 0.007)}
@@ -219,6 +220,11 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
         cspn_long.append(('strcspn', n, src.place(body, rng), setpos))
     traces.append(('strspn_long', spn_long))
     traces.append(('strcspn_long', cspn_long))
+    one = [o for o in objects['strcspn'] if o[2] == sets['d4']]
+    traces.append(('strcspn_one', [('strcspn', *rng.choice(one)) for _ in range(per_function)]))
+    by = dict(traces)
+    for name in ('memcpy', 'memmove', 'memset'):
+        traces.append((name + '_large', [r for r in by[name] if r[1] >= LARGE]))
     return bytes(src.data), bytes(dst.data), traces
 
 

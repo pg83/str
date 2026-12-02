@@ -758,9 +758,6 @@ void *memmove_avx2(void *dst, const void *src, size_t n) {
 
 enum { BY_AROUND, BY_LOOP, BY_REP, BY_WAYS };
 
-#define PROBE_PART 4096
-#define PROBE_SPAN ((size_t)512 << 10)
-
 static inline unsigned long long fenced_ticks(void) {
     unsigned lo, hi;
     __asm__ volatile("mfence" : : : "memory");
@@ -899,15 +896,16 @@ void *copy_probe_avx2(u8 *d, const u8 *s, size_t n) {
     size_t skew = 64 - ((uintptr_t)d & 63);
     u8 *dp = d + skew, *end = d + n - 128;
     const u8 *sp = s + skew;
+    size_t part = str_table.copy_probe;
     int way = BY_LOOP;
 
-    while (end - dp >= BY_WAYS * PROBE_PART) {
+    while ((size_t)(end - dp) / BY_WAYS >= part) {
         unsigned long long t = fenced_ticks(), least = ~0ull;
 
         for (int w = 0; w < BY_WAYS; w++) {
-            copy_by(w, dp, dp + PROBE_PART, sp);
-            dp += PROBE_PART;
-            sp += PROBE_PART;
+            copy_by(w, dp, dp + part, sp);
+            dp += part;
+            sp += part;
             unsigned long long u = fenced_ticks();
 
             if (u - t < least) {
@@ -918,7 +916,7 @@ void *copy_probe_avx2(u8 *d, const u8 *s, size_t n) {
             t = u;
         }
 
-        size_t left = (size_t)(end - dp) & ~(size_t)127, span = left < PROBE_SPAN ? left : PROBE_SPAN;
+        size_t left = (size_t)(end - dp) & ~(size_t)127, span = left < part << 7 ? left : part << 7;
         copy_by(way, dp, dp + span, sp);
         dp += span;
         sp += span;
@@ -961,15 +959,16 @@ void *fill_probe_avx2(u8 *d, int c, size_t n) {
     __m256i v = _mm256_set1_epi8((char)c);
     u8 *end = d + n - 128;
     u8 *p = (u8 *)align_down(d, 32) + 32;
+    size_t part = str_table.fill_probe;
     int way = BY_LOOP;
     store256(d, v);
 
-    while (end - p >= BY_WAYS * PROBE_PART) {
+    while ((size_t)(end - p) / BY_WAYS >= part) {
         unsigned long long t = fenced_ticks(), least = ~0ull;
 
         for (int w = 0; w < BY_WAYS; w++) {
-            fill_by(w, p, p + PROBE_PART, v, c);
-            p += PROBE_PART;
+            fill_by(w, p, p + part, v, c);
+            p += part;
             unsigned long long u = fenced_ticks();
 
             if (u - t < least) {
@@ -981,7 +980,7 @@ void *fill_probe_avx2(u8 *d, int c, size_t n) {
         }
 
         size_t left = (size_t)(end - p) & ~(size_t)127;
-        u8 *stop = p + (left < PROBE_SPAN ? left : PROBE_SPAN);
+        u8 *stop = p + (left < part << 7 ? left : part << 7);
         fill_by(way, p, stop, v, c);
         p = stop;
     }

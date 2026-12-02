@@ -33,6 +33,8 @@ class Run:
         self.reach = {}
         self.trace_reach = {}
         self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
+        self.paired, self.sweep_paired, self.trace_paired = [], [], {'main': {}, 'second': {}}
+        self.phase_load = {}
         where, phase, kernels_of, sweep_of = 'main', '', {}, {}
         body = data
         for raw in data.splitlines(keepends=True):
@@ -49,6 +51,9 @@ class Run:
                 self.phases.append((int(t), phase))
                 if phase.startswith('the candidates on the mixed trace'):
                     self.mixed[where].append({})
+            elif kind == 'PB':
+                f = line.split(',')
+                self.phase_load[(where, phase)] = (float(f[1]), float(f[2]))
             elif kind == 'F':
                 _, key, value = line.split(',', 2)
                 self.facts[key] = value
@@ -71,6 +76,23 @@ class Run:
                 for k, v in zip(kernels_of.get(f[1], []), f[6:]):
                     if v:
                         self.matrix.append((f[1], f[2], f[3], int(f[4]), f[5], k, float(v)))
+            elif kind == 'Q':
+                f = line.split(',')
+                for k, v in zip(kernels_of.get(f[1], []), f[6:]):
+                    if v:
+                        med, half = v.split(':')
+                        self.paired.append((f[1], f[2], f[3], int(f[4]), f[5], k, float(med) / 100, None if half == '-' else float(half) / 100))
+            elif kind == 'QW':
+                f = line.split(',')
+                for k, v in zip(sweep_of.get((f[1], f[2]), []), f[4:]):
+                    if v:
+                        med, half = v.split(':')
+                        self.sweep_paired.append((f[1], f[2], int(f[3]), k, float(med) / 100, None if half == '-' else float(half) / 100))
+            elif kind == 'QT':
+                f = line.split(',')
+                prim, trace, k, v = f[1], f[2], ','.join(f[3:-1]), f[-1]
+                med, half = v.split(':')
+                self.trace_paired[where][(prim, trace, k)] = (float(med) / 100, None if half == '-' else float(half) / 100)
             elif kind == 'R':
                 _, prim, scen, align, slot, ns = line.split(',', 5)
                 for n in ns.split():

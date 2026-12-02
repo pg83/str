@@ -101,7 +101,9 @@ caches all of it by content.
   strnlen with the NUL at n within the limit and with the limit n cutting a
   longer string),
   sizes (`full`: 0..64 each, then to 1 MiB, 115 points; `quick`: 34), offset
-  pairs (22 for two pointers, 14 for one; `pe` ends the object at a page end).
+  pairs (22 for two pointers, 14 for one; `pe` ends the object at a page end;
+  memset's one offset is its destination's from plan 23, before it the source's,
+  which memset has not, so every fill was at a page's start).
   In a cell all kernels of the primitive in a shuffled order per round, a
   batch of about 40 us each, 5 rounds, the minimum and median ns per call of
   thread CPU time. Regimes: `thr`, independent calls; `lat`, each call's
@@ -109,6 +111,47 @@ caches all of it by content.
   sees).
 - **Traces** (`workload.py`): every function's trace of the workload and the
   long strspn/strcspn ones, each kernel, 7 passes, checksums against glibc.
+  strcspn's trace draws each call's set of four (`,`, `;`, `=\t`, ` ,;`), so
+  a branch on the set's length is missed as often as a program with four
+  sites in turn would miss it; strcspn_one (plan 16) is the same calls with
+  ` ,;` alone, a site that calls with one set, and a choice is the least
+  worst over both. A pass runs each table over the trace as many times as
+  make some 10 ms, the same count for every table of a trace, from the
+  median of their first timings (plan 20). Before, each table's count came
+  from its own first timing, and a trace near 10 ms a run got one run for
+  some tables and two for others, the second over warm caches: on lab3's
+  memmove trace the table that ran had one at 73.2 ns a call, 119 of its
+  one-class variants two at a median of 69.2, every class's every kernel
+  6% ahead of it, and the libraries' traces the same between libraries.
+  strpbrk's, strsep's, strtok's and strtok_r's traces run for ours' tables
+  of strspn and strcspn too (plan 21), derived.c's functions through the
+  table installed: they are where a set of one or two bytes is most often
+  scanned, and with plan 19's choice of a late hand-off they were 2 to 5%
+  slower in an A/B that no row of the choice had shown.
+  memcpy_large, memmove_large and memset_large (plan 22) are those
+  functions' traces' calls of 4 KiB and more, some 1400 each, in their
+  order and at their places: a class of 64 KiB is 2 to 5% of the time of
+  the whole trace, where a kernel's 20 or 40% in it was within the
+  trace's doubt and the choice of the large classes was the sweeps', each
+  of one state; here the classes are most of the time and the states mix
+  as the workload mixes them.
+- Every count of a measurement is fixed before the run (plan 22), in
+  counts.h, chosen once from the Zen 5's run of plan 21 at 2.0 GHz: a
+  cell's calls, one count for every kernel of it, that give its fastest
+  kernel there 40 us; a trace's replays, one count for kernels and
+  libraries, that give the median one there 10 ms; a sweep's batch, a
+  number of bytes for each function and mode, 5 ms of the median kernel
+  there, divided by the size (the clean mode also no more than an eighth
+  of the last level cache, which is the host's). Passes are fixed: 31 for
+  a cell, 9 for a trace and a sweep, 18 and 36 for the tuned table and the
+  candidates on the mixed trace. Each measurement seeds its random order
+  of kernels and its sequence of inputs from its own name, so it is the
+  same wherever and after whatever it runs. Before, the counts followed
+  each kernel's first estimate and the passes went on until the paired
+  interval closed: one count of calls a kernel, one count of replays a
+  table (so a table on the edge of 10 ms made 1 replay where its variants
+  made 2 and looked 6% slower than the same code), and the inputs of a
+  cell depended on how many calls all the cells before it had made.
   `--mixed`: the whole workload, each call's function drawn by the mix's
   weights (`workload.py MIX`, a float each: memcpy 25, strlen 20, strcmp
   12, memset and memcmp 10, strcpy 8, strcspn, memmove and memchr 5, strspn
@@ -210,29 +253,46 @@ ran is behind another implementation measured on the same machine.
 The tables of dispatch.c (str_configs) are made from these outputs at every
 build, by `dev/rules.py`: nothing in them is typed. A kind of machine is a set of
 the facts str_host_of tells; a slot's candidates are every implementation
-common.h declares for it that the kind executes; `fleet.py`'s `choose()` takes
-the one that loses least on the runs of the kind's machines, each candidate
-against the best of them on the run, no table preferred. `dev/rules.py --why`
-prints every slot's choice with what each candidate loses and on which runs;
-DISAGREE there is a slot the kind's machines want differently, so a fact
-dispatch.c does not tell yet, or work on the code. A new output in `fleet/`
-(`fleet.py add`) is new tables at the next build.
+common.h declares for it that the kind executes. The choice is one aim
+(`dev/lab/objective.py`, from 2026-12-02): on each run of the kind's machines
+the geometric mean of S1, the mixed trace's time of the table that ran over
+the new table's, S2, the geometric mean of that over the functions' traces,
+and S3, the worst row (a trace, a cell, a sweep point) as the best any
+candidate reaches there over the new table; over the runs their geometric
+mean. A table's time in a row is the table that ran times, for each slot it
+has otherwise, the paired ratio of that slot's one-slot variant there; a
+slot's candidates are the values each run of the kind measured in every row
+where it measured the slot. It is maximised one slot at a time until no slot
+moves, each value judged by S1, S2 and the worst of the rows that slot changes
+(the rows it does not change are a tie there, so a worst row no candidate can
+help does not hold every other slot's choice). A slot with no measured choice
+keeps what ran on the kind's newest run, a class with neither the class
+below's, and a kind with no run each slot's first implementation. Before it a
+slot took its own least worst loss and gave a row to one slot where two
+claimed it, which dropped the very traces where a class's candidates differed
+(plan 22's tables lost the A/B on the three Xeons). `dev/rules.py --why`
+prints each run's S1, S2, S3 and worst row and each slot's choice with what
+every other candidate would cost the aim; `--top` the worst rows. A new output
+in `fleet/` (`fleet.py add`) is new tables at the next build. From 2026-12-02
+`fleet/` has the four lab machines' outputs alone: the others' (plan 1) were
+of another table's slots, and 22 of them failed their own same-code check
+(cells' 90th percentile or traces' median over 4%, where the rest were at
+most 3.0%). Of a machine's outputs only
+those of its newest plan decide: before 2026-12-01 every run of a machine with
+the same candidates was in, the lab's of plan 7 too, whose cells of one length
+(`set_16 1023`) the bench no longer has and whose kernels were the code of
+2026-11-30, and they decided the Zen 5's set scans' threshold among others.
 
 A class of a copy or a fill is such a slot (`copy.12`, `fill.9`): its
 candidates are the kernels STR_COPY and STR_FILL declare correct in it, and
 the runs have each of them in that one class of the table that ran, on the
 traces that reach the class, on the mixed trace, at the sizes of the class
-by size and in the large copies and fills. A class no run of the kind
-measured takes what the last measured class below it took, if that kernel is
-correct there, and a kind with no run of the classes the widest unit's first
-kernel. Nothing of a machine is read at start for it: the stores around the
+by size and in the large copies and fills. Nothing of a machine is read at start for it: the stores around the
 caches are a kernel of a class as the loops and rep movsb are.
 
-A threshold is made the same way where the outputs have it at several values
-(a setting; `scan_tables` is the first): one implementation reads it from
-str_table, the kind's table has its value, and
-`choose_setting()` takes, of the values every machine of the kind measured,
-the one that loses least. The outputs before plan 3 have two values of it, 1
+A threshold is a slot of the same aim where the outputs have it at several
+values (a setting; `scan_tables` is the first): one implementation reads it
+from str_table and the kind's table has its value. The outputs before plan 3 have two values of it, 1
 and 2 KiB, as the two functions they were then (builds.json's `then`).
 
 ## Real programs: pizdos
@@ -449,11 +509,33 @@ choose the core, `--tty` to print to a terminal):
    power of two apart, at least the move and 64 bytes to each side, four of
    them or 16 KiB of them; one too long for that stays where it is, and an
    overlapping move has no point at a page's end. A point is measured in
-   passes, the tables in a shuffled order in each, until each table's two
-   fastest passes agree within a percent, 63 passes at most (plan 10; five
-   passes before), and its line is there twice, the fastest and the second:
-   a time is its fastest pass, and how far the second is from it says how
-   well that is known. With them **the reach** (plan 4; R and RT): the table that
+   passes, the tables in a shuffled order in each, and a table is compared
+   with the table that ran pass by pass (plan 18): its time over that
+   table's in the same pass, whose load the two shared, and of those
+   ratios the median and the interval a sign test gives it at 90% (the
+   order statistics k and n+1-k, k the largest with P(B(n, 1/2) < k) <=
+   5%; none below five passes). The passes go on until every table's
+   interval is within a percent of its median, 63 at most. The M line has
+   each table's fastest pass, the Q line beside it the median ratio and
+   the interval's half width in percent (`-3.12:0.41`); a sweep's QW line
+   and a trace's QT lines (each table's against the table that ran, on
+   the libraries' traces against ours) are the same. fleet.py takes a
+   loss from the ratios and its doubt from the interval where the run has
+   them, and a candidate is better only past it. Before plan 18 the passes
+   went on until each table's two fastest agreed within a percent (plan
+   10), the line was there twice, the fastest and the second, and a loss
+   was the fastest against the fastest less the gap between a table's two;
+   on a host whose other CPUs are busy a table's fastest passes and its
+   rival's fell at different moments of the others' load. On lab3 under ten
+   writers of memory beside it (34% of the CPUs of its L3 busy) a table's
+   ratio to the reference moved, from the same quiet run, by a median
+   0.33% paired and 0.52% fastest over fastest at the points, by 4.0% and
+   10.3% on the traces and 14% and 18% in the sweeps, and the tails by tens
+   of percent either way: there the others' load changes which kernel is
+   faster (the streaming stores gain under it), and no statistic of a
+   loaded run is the quiet machine's. Each phase ends with a PB line, how
+   busy the measured CPU's sibling and the rest of its L3 were through it,
+   so a reader knows which numbers were taken under such load. With them **the reach** (plan 4; R and RT): the table that
    ran with every slot a stub that counts a call and jumps on to what the slot
    held, a call of it at each point of these phases and a pass of it over each
    trace. An entry does a call up to some length itself and passes a longer
@@ -472,7 +554,21 @@ choose the core, `--tty` to print to a terminal):
    `str_table.scan_tables` 0, 256, 512, 1024, 2048, 4096 and never
    (`ours/CONFIG.t+scan_tables=N`: how much of the text strspn_avx2 and
    strcspn_avx2 give pcmpistri before the shuffle scan's tables) at those
-   points, on the traces and on the mixed trace of steps 3 and 4;
+   points, on the traces and on the mixed trace of steps 3 and 4; and from
+   plan 19 `str_table.scan_one` 0, 32, 128, 512 and never
+   (`+scan_one=N`: how much of the text past its first 16 bytes the AVX2
+   and SSE4.2 kernels give pcmpistri before a set of one byte goes on to
+   strspn_1 or strcspn_1), from plan 20 `scan_two` the same for a set of
+   two bytes and strspn_2 or strcspn_2: their kernels cost differently to
+   enter, and plan 19's one threshold for both lost 21 to 28% at a byte's
+   texts to 32 bytes where it was 32 and 50% at two bytes' to 24 where it
+   was 0 (plans 19 to 22; plan 23 has neither, and the kernels take
+   such a set over right after the first block again: the thresholds lost
+   every A/B against that, the index and the load of the threshold costing
+   strsep, strtok and strtok_r 4 to 6% on the three Xeons). Plan 9's kernels took
+   such a set over right after the first block, 0 here: a branch on the
+   set's length and a call through the table for every text past 16 bytes,
+   where a few more blocks of pcmpistri end most of them;
 6. **large copies and fills**, 4 KiB to 64 MiB (to half the pool): warm (the
    same bytes again), cold (each call at the next place of a pool four times
    the last level of cache, and before each batch of calls a line in every 64
@@ -491,6 +587,16 @@ choose the core, `--tty` to print to a terminal):
    4 MiB; an SW line has no number for the other classes' tables). The
    passes go on, to twice their count, until each table's two fastest
    agree within a percent, and the line is there twice as a point's is.
+   A batch is the same number of calls for every table of a size, some
+   5 ms of the median table's (plan 20; before, each table's own 5 ms, so
+   a slow table's cold batch was mostly the other data's lines to write
+   back and a fast one's mostly its own).
+   From plan 17, at each size from 8 KiB, also the table with
+   fill_probe_avx2 or copy_probe_avx2 in every class it may hold and the
+   stretch it times each way over at 2, 4, 8 and 16 KiB
+   (`+fill_probe=8192`, `+copy_probe=2048`, in the sweeps alone; it times
+   again after 128 stretches): the generator puts a kernel in its classes
+   as any other setting, 4 KiB where no run measured it.
 
 Its output is text, a line each, the kind first (strbench.py's docstring
 lists them), a megabyte or a megabyte and a half; the last line has the count of lines

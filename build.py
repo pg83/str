@@ -155,7 +155,7 @@ LAB_PARTS = ["--part=freebsd=$(B)/lab/parts/lab_part_freebsd", "--part=musl=$(B)
 kbench = command(
     name="kbench",
     inputs=["$(S)/dev/lab/lab.py", "$(S)/dev/lab/parts.py", "$(S)/dev/lab/deps.py", "$(S)/dev/lab/kbench.c", "$(S)/dev/lab/kl.h", "$(S)/dev/lab/workload.c",
-            "$(S)/dev/lab/workload.h", "$(S)/common.h"],
+            "$(S)/dev/lab/workload.h", "$(S)/dev/lab/counts.h", "$(S)/common.h"],
     outputs=["$(B)/lab/kbench"],
     deps=[libstr_test, *SYSROOT, dep_asmlib, lab_freebsd, lab_musl, lab_llvm, lab_kl],
     cmd=["python3", "$(S)/dev/lab/lab.py", "--deps", "$(B)/lab/deps", "--libstr", "$(B)/open/libstr.a", "--post-report", "$(B)/open/post/report.txt", "--work",

@@ -150,7 +150,7 @@ def licenses(musl_src, sysroot, fsrc, lock):
 
 
 def build_id(libstr):
-    files = [('libstr', libstr)] + [(f, HERE / f) for f in ('kbench.c', 'kl.h', 'workload.c', 'lab.py', 'parts.py')]
+    files = [('libstr', libstr)] + [(f, HERE / f) for f in ('kbench.c', 'kl.h', 'workload.c', 'counts.h', 'lab.py', 'parts.py')]
     return ' '.join('%s:%s' % (name, hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]) for name, path in files)
 
 

@@ -17,7 +17,7 @@ def load(path):
     traces = collections.defaultdict(dict)
     with gzip.open(path, 'rt') as f:
         for r in csv.DictReader(f):
-            if r['regime'] == 'trace' and r['prim'] != 'lib':
+            if r['regime'] == 'trace' and r['prim'] != 'lib' and not r['prim'].isupper():
                 traces[r['scenario'][6:]][r['kernel']] = float(r['med_ns'])
     return traces
 

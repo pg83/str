@@ -55,6 +55,8 @@ struct str_table {
     void *(*copy[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
     void *(*fill[STR_CLASSES])(u8 *d, int c, size_t n);
     size_t scan_tables;
+    size_t fill_probe;
+    size_t copy_probe;
 };
 
 extern struct str_table str_table;
@@ -174,7 +176,7 @@ STR_FILL(fill_nt_sse2, 8, 63)
 STR_FILL(fill_256_avx2, 7, 7)
 STR_FILL(fill_loop_avx2, 7, 63)
 STR_FILL(fill_nt_avx2, 8, 63)
-STR_FILL(fill_probe_avx2, 7, 63)
+STR_FILL(fill_probe_avx2, 8, 63)
 STR_FILL(fill_256_evex512, 7, 7)
 STR_FILL(fill_loop_evex512, 8, 63)
 static inline size_t page_left(const void *p) {

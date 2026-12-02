@@ -93,6 +93,8 @@ class Unit:
         self.twice = collections.defaultdict(lambda: collections.defaultdict(list))
         self.sweeps = collections.defaultdict(dict)
         self.sweep_twice = collections.defaultdict(lambda: collections.defaultdict(list))
+        self.paired, self.sweep_paired = collections.defaultdict(dict), collections.defaultdict(dict)
+        self.trace_paired = getattr(run, 'trace_paired', {}).get(cpu, {})
         self.varied = max([n for prim, scen, regime, n, align, k, v in run.matrix if regime == 'var'], default=-1) if cpu == 'main' else -1
         if cpu == 'main':
             for prim, scen, regime, n, align, k, v in run.matrix:
@@ -105,6 +107,14 @@ class Unit:
                     at = self.sweeps[(prim, mode, n)]
                     at[k] = min(v, at.get(k, v))
                     self.sweep_twice[(prim, mode, n)][k].append(v)
+            sure = lambda p: math.inf if p[1] is None else p[1]
+            for prim, scen, regime, n, align, k, med, half in getattr(run, 'paired', []):
+                if regime == 'var' or regime == 'thr' and n > self.varied:
+                    at = self.paired[(prim, scen, n, align)]
+                    at[k] = min(at.get(k, (med, half)), (med, half), key=sure)
+            for prim, mode, n, k, med, half in getattr(run, 'sweep_paired', []):
+                at = self.sweep_paired[(prim, mode, n)]
+                at[k] = min(at.get(k, (med, half)), (med, half), key=sure)
         self.base, self.pre = 'ours/%s.t' % self.config, 'ours/%s.t+' % self.config
         if not any(k == self.base for (_, _, k) in self.traces):
             self.base = 'ours/' + self.config
@@ -166,6 +176,10 @@ def load(only=None):
             continue
         run = Run(path)
         runs.append((age.get(run.build or '', len(age)), path.name, name, run))
+    newest = collections.defaultdict(int)
+    for _, _, name, run in runs:
+        newest[name] = max(newest[name], int(run.version or 0))
+    runs = [r for r in runs if int(r[3].version or 0) == newest[r[2]]]
     units, seen = [], collections.Counter()
     for _, _, name, run in sorted(runs, key=lambda r: r[:2]):
         seen[name] += 1
@@ -226,7 +240,7 @@ def slots(u):
         if not k.startswith(u.pre) or k.count('+') != 1:
             continue
         slot, fn = k[len(u.pre):].split('=', 1)
-        if family_of(fn) == family_of(u.table.get(slot, '')):
+        if slot not in u.table or family_of(fn) == family_of(u.table.get(slot, '')):
             continue
         if fn != family_of(fn) + pad and u.pre + '%s=%s' % (slot, family_of(fn) + pad) in names:
             continue
@@ -257,7 +271,8 @@ def facts_of(u):
     return host & ~SSE42 if u.brand.startswith('VirtualApple') else host
 
 
-SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2')}
+SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2'), 'fill_probe': ('fill_probe_avx2',), 'copy_probe': ('copy_probe_avx2',)}
+PLACED = {'fill_probe': 'fill', 'copy_probe': 'copy'}
 NEVER = 2 ** 64 - 1
 
 
@@ -273,7 +288,17 @@ def settings_of(candidate):
     return fn, {s.split('=')[0]: int(s.split('=')[1]) for s in sets}
 
 
-def candidates(u, slot, able=None, at=None):
+def named(fn, sets):
+    return fn + ''.join('+%s=%s' % (s, sets[s]) for s in SETTINGS if s in sets)
+
+
+def with_setting(u, fn, what, value):
+    sets = settings_of(ident(u, fn))[1]
+    sets[what] = int(value)
+    return named(fn, sets)
+
+
+def candidates(u, slot, able=None, at=None, setting=None):
     names = {k for (_, _, k) in u.traces} | {k for ks in u.thr.values() for k in ks} | {k for ks in u.sweeps.values() for k in ks}
     pad = '_jcc' if any(v.endswith('_jcc') for v in u.table.values()) else ''
     ran = family_of(u.table.get(slot, ''))
@@ -289,9 +314,15 @@ def candidates(u, slot, able=None, at=None):
             if family_of(value) == ran or value != family_of(value) + pad and u.pre + '%s=%s' % (slot, family_of(value) + pad) in names:
                 continue
             out.setdefault(ident(u, family_of(value)), k)
+        elif what in PLACED and slot.split('.')[0] == PLACED[what]:
+            out.setdefault(with_setting(u, SETTINGS[what][0], what, value), k)
         elif ran in SETTINGS.get(what, ()):
-            out.setdefault('%s+%s=%s' % (ran, what, value), k)
+            out.setdefault(with_setting(u, ran, what, value), k)
     keep = {c: t for c, t in out.items() if settings_of(c)[0] not in u.stale and (able is None or settings_of(c)[0] in able)}
+    if setting:
+        fn0 = SETTINGS[setting][0] if setting in PLACED else ran
+        others = lambda c: {k: v for k, v in settings_of(c)[1].items() if k != setting}
+        keep = {c: t for c, t in keep.items() if settings_of(c)[0] == fn0 and others(c) == others(ident(u, fn0))}
     if at is None:
         return keep
     near = {}
@@ -349,7 +380,7 @@ def works(u, prim, scen, n, slot, align=None):
 
 
 def same_work(u, prim, scen, n, ks, align=None):
-    return [v for k, v in ks.items() if k == u.base or k.startswith(u.pre) and k.count('+') == 1 and k[len(u.pre):].split('=')[0] not in SETTINGS
+    return [v for k, v in ks.items() if k == u.base or k.startswith(u.pre) and k.count('+') == 1 and k[len(u.pre):].split('=')[0] in u.table
             and not works(u, prim, scen, n, k[len(u.pre):].split('=')[0], align)]
 
 
@@ -375,6 +406,13 @@ def point(u, prim, scen, n, ks, slot, tables, align=None):
         work[c] = (fn,) + tuple(sorted((k, setting_at(u, k, v, prim, scen, n)) for k, v in sets.items()))
     if len(set(work.values())) < 2:
         return None
+    pd = u.paired.get((prim, scen, n, align), {})
+    if all(t in pd for t in tables.values()):
+        times = {}
+        for c in tables:
+            v, h = min(((1 + pd[x][0], pd[x][1]) for d, x in tables.items() if work[d] == work[c]), key=lambda p: (p[0], p[1] is None))
+            times[c] = (v, None if h is None else v * (1 + h))
+        return times
     times = {}
     for c, t in tables.items():
         alike = [v for d, x in tables.items() if work[d] == work[c] for v in runs(x)]
@@ -385,25 +423,35 @@ def point(u, prim, scen, n, ks, slot, tables, align=None):
     return times
 
 
-def losses(u, slot, able=None, at=None):
-    tables = candidates(u, slot, able, at)
+def losses(u, slot, able=None, at=None, setting=None):
+    tables = candidates(u, slot, able, at, setting)
     if len(tables) < 2:
         return {}
     out = {c: {} for c in tables}
     reached = lambda trace: trace not in u.trace_reach or slot in u.trace_reach[trace]
     for p, trace in sorted({(p, trace) for (p, trace, k) in u.traces if k in tables.values()}):
         stand, noise = u.lib.get((trace, 'noop')), u.noise.get(p, float('nan'))
-        if not stand or math.isnan(noise) or not all((p, trace, t) in u.traces for t in tables.values()):
+        if not stand or not all((p, trace, t) in u.traces for t in tables.values()):
             continue
         if not reached(trace):
             continue
-        gross = {c: u.traces[(p, trace, t)][0] for c, t in tables.items()}
+        ref, stub = u.traces.get((p, trace, u.base)), u.pre + slot + '=stub'
+        tp = {c: u.trace_paired.get((p, trace, t)) for c, t in tables.items()}
+        if ref and all(v and v[1] is not None for v in tp.values()):
+            gross = {c: ref[0] * (1 + tp[c][0]) for c in tables}
+            doubt = {c: tp[c][1] * gross[c] for c in tables}
+            floor = ref[0] * (1 + u.trace_paired[(p, trace, stub)][0]) if (p, trace, stub) in u.trace_paired else u.traces.get((p, trace, stub), stand)[0]
+        elif not math.isnan(noise):
+            gross = {c: u.traces[(p, trace, t)][0] for c, t in tables.items()}
+            doubt = {c: noise * min(gross.values()) for c in tables}
+            floor = u.traces.get((p, trace, stub), stand)[0]
+        else:
+            continue
         best = min(gross.values())
-        spread = noise * best
-        own = best - u.traces.get((p, trace, u.pre + slot + '=stub'), stand)[0]
-        if own > spread:
+        own = best - floor
+        if own > max(doubt.values()):
             for c in tables:
-                out[c]['trace %s' % trace] = ((gross[c] - best - spread) / own, spread / own)
+                out[c]['trace %s' % trace] = ((gross[c] - best - doubt[c]) / own, doubt[c] / own)
     if u.mix and not math.isnan(u.mix_noise) and all(t == u.base or t in u.mix for t in tables.values()) and reached('mixed'):
         r = {c: 1.0 if t == u.base else u.mix[t][0] for c, t in tables.items()}
         for c in tables:
@@ -432,7 +480,14 @@ def losses(u, slot, able=None, at=None):
                     loss = min(loss, max(0.0, t[first][c] - min(t[first].values())) / best)
                 out[c]['%s %s %s%s' % (prim, scen, 'to ' if n <= u.varied else '', size_name(n))] = (loss - spread(n, c), spread(n, c))
     for (prim, mode, n), ks in u.sweeps.items():
-        if '.' in slot and all(t in ks for t in tables.values()):
+        pd = u.sweep_paired.get((prim, mode, n), {})
+        if '.' in slot and all(t in ks for t in tables.values()) and all(t in pd for t in tables.values()):
+            v = {c: 1 + pd[t][0] for c, t in tables.items()}
+            best = min(v.values())
+            for c, t in tables.items():
+                spread = pd[t][1] if pd[t][1] is not None else sweep_spread(u)
+                out[c]['%s %s %s' % (prim, mode, size_name(n))] = (v[c] / best - 1 - spread, spread)
+        elif '.' in slot and all(t in ks for t in tables.values()):
             again = u.sweep_twice[(prim, mode, n)]
             same = sorted(v for k in ks if k == u.base or k.startswith(u.pre + 'copy_back=') for v in again[k])
             runs = {c: same if t == u.base else sorted(again[t]) for c, t in tables.items()}
@@ -444,10 +499,10 @@ def losses(u, slot, able=None, at=None):
     return out
 
 
-def worst(runs, slot, able, at=None, skip=()):
+def worst(runs, slot, able, at=None, skip=(), setting=None):
     fields = collections.defaultdict(list)
     for u in runs:
-        ls = losses(u, slot, able, at)
+        ls = losses(u, slot, able, at, setting)
         if ls:
             fields[u.name.split('~')[0]].append(ls)
     seen = collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(list)))
@@ -468,89 +523,6 @@ def worst(runs, slot, able, at=None, skip=()):
         record[c] = {'per': per, 'worst': top[1][0], 'where': (top[1][1], top[0]), 'spread': both[top[0]].get(top[1][1], (0.0, 0.0))[1],
                      'mean': statistics.mean(v[0] for v in per.values()), 'machines': len(per), 'of': len(every), 'losses': each}
     return record
-
-
-def least(record, place):
-    known = [c for c, r in record.items() if r['machines'] == r['of']]
-    pick = None
-    if known:
-        best = min(known, key=lambda c: (record[c]['worst'], record[c]['mean'], place(c)))
-        apart = lambda c, d: record[c].get('spread', 0.0) + record[d].get('spread', 0.0)
-        near = [c for c in known if record[c]['worst'] - record[best]['worst'] <= apart(c, best)]
-        least_mean = min(near, key=lambda c: record[c]['mean'])
-        pick = min((c for c in near if record[c]['mean'] - record[least_mean]['mean'] <= apart(c, least_mean)), key=place)
-    for c in sorted((c for c in record if c not in known), key=lambda c: (-record[c]['machines'], record[c]['worst'], place(c))):
-        mine = record[c]['per']
-        if pick is None:
-            pick = c
-            continue
-        theirs = [record[pick]['per'][m][0] for m in mine if m in record[pick]['per']]
-        if theirs and (record[c]['worst'], statistics.mean(v[0] for v in mine.values())) < (max(theirs), statistics.mean(theirs)):
-            pick = c
-    return pick
-
-
-def choose(runs, slot, order, skip=(), at=None):
-    record = worst(runs, slot, set(order), at, skip)
-    pick = least(record, lambda c: order.index(settings_of(c)[0]))
-    return pick or order[0], record
-
-
-def choose_setting(runs, setting, slots, able):
-    merged = {}
-    for slot in slots:
-        for c, r in worst(runs, slot, set(able)).items():
-            value = settings_of(c)[1].get(setting)
-            if value is None:
-                continue
-            into = merged.setdefault(value, {})
-            for m, conds in r['losses'].items():
-                for cond, loss in conds.items():
-                    into.setdefault(m, {})[cond] = max(loss, into.get(m, {}).get(cond, 0.0))
-    every = {m for ms in merged.values() for m in ms}
-    record = {}
-    for value, each in merged.items():
-        per = {m: max(((loss, cond) for cond, loss in conds.items()), default=(0.0, '-')) for m, conds in each.items()}
-        top = max(per.items(), key=lambda kv: (kv[1][0], kv[0]))
-        record[value] = {'per': per, 'worst': top[1][0], 'where': (top[1][1], top[0]), 'mean': statistics.mean(v[0] for v in per.values()),
-                         'machines': len(per), 'of': len(every), 'losses': each}
-    if len(record) < 2:
-        return None, record
-    return least(record, lambda v: v), record
-
-
-def claims(pick, record, ran):
-    out = {}
-    if pick not in record:
-        return out
-    for m, was in ran.items():
-        if was == pick or was not in record:
-            continue
-        for cond, loss in record[was]['losses'].get(m, {}).items():
-            if loss > 0 and record[pick]['losses'].get(m, {}).get(cond, loss) < loss:
-                out[(m, cond)] = loss
-    return out
-
-
-def settle(chosen, ran, again):
-    left, taken, out = dict(chosen), {}, {}
-    while left:
-        mine = {slot: claims(c[0], c[1], ran.get(slot, {})) for slot, c in left.items()}
-        slot = max(left, key=lambda s: sum(mine[s].values()))
-        shared = sorted(set(mine[slot]) & set(taken))
-        if shared and slot not in out:
-            out[slot] = shared
-            chosen[slot] = left[slot] = again(slot, shared)
-            continue
-        taken.update(mine[slot])
-        del left[slot]
-    for slot, c in chosen.items():
-        shared = sorted(k for k in taken if slot not in out and c[0] in c[1] and c[1][c[0]]['losses'].get(k[0], {}).get(k[1], 0.0) > 0
-                        and k not in claims(c[0], c[1], ran.get(slot, {})))
-        if shared:
-            out[slot] = shared
-            chosen[slot] = again(slot, shared)
-    return out
 
 
 def places(u):

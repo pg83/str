@@ -30,7 +30,7 @@ def load(path, regime, prims, stat):
     cells, traces = collections.defaultdict(dict), collections.defaultdict(dict)
     with gzip.open(path, 'rt') as f:
         for r in csv.DictReader(f):
-            if prims and r['prim'] not in prims:
+            if prims and r['prim'] not in prims or r['prim'].isupper():
                 continue
             if r['regime'] == 'trace':
                 traces[(r['prim'], r['scenario'][6:])][r['kernel']] = float(r[stat + '_ns'])

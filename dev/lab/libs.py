@@ -10,8 +10,64 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIBS = ['ours', 'base', 'glibc', 'freebsd', 'llvm', 'musl', 'asmlib']
 TRACES = ['mixed', 'memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strspn_long',
-          'strcspn_long', 'bcmp', 'bcopy', 'bzero', 'mempcpy', 'strnlen', 'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep', 'strtok', 'strtok_r',
+          'strcspn_long', 'strcspn_one', 'memcpy_large', 'memmove_large', 'memset_large', 'bcmp', 'bcopy', 'bzero', 'mempcpy', 'strnlen', 'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep', 'strtok', 'strtok_r',
           'memmem', 'strstr']
+
+
+def paired_data(pattern, host):
+    runs = []
+    for d in sorted(glob.glob(str(ROOT / '.lab' / pattern / host))):
+        p = Path(d)
+        if not (p / 'out.csv.gz').exists():
+            continue
+        meta = json.loads((p / 'meta.json').read_text())
+        ours, base = 'ours/' + meta['ours_config'], 'base/' + meta['ours_config']
+        q = {}
+        with gzip.open(p / 'out.csv.gz', 'rt') as f:
+            for r in csv.DictReader(f):
+                if r['prim'] == 'QT' and r['scenario'] == 'lib' and r['align'] and ':' in r['align']:
+                    med, half = r['align'].split(':')
+                    name = {ours: 'ours', base: 'base', 'glibc/dispatch': 'glibc'}.get(r['n'], r['n'])
+                    q[(name, r['regime'])] = (float(med), None if half == '-' else float(half))
+        if q:
+            runs.append(q)
+    return runs
+
+
+def sign_rank(n):
+    p = below = 0.5 ** n
+    k = 0
+    while k < n // 2 and below <= 0.05:
+        k += 1
+        p *= (n - k + 1) / k
+        below += p
+    return k
+
+
+def paired_report(pattern, hosts):
+    out = []
+    for host in hosts:
+        runs = paired_data(pattern, host)
+        if not runs:
+            continue
+        traces = [t for t in TRACES if any(('base', t) in q for q in runs)] + sorted({t for q in runs for (lib, t) in q if lib == 'base'} - set(TRACES))
+        libs = [lib for lib in LIBS if lib != 'ours' and any((lib, t) in q for q in runs for t in traces)]
+        out.append('-- %s: each table against ours in the same passes, %d runs: the median of the runs\' medians in percent, and the verdict of a sign '
+                   'test over the runs at 90%% (+ slower than ours in every run it can tell, - faster, = not told)' % (host, len(runs)))
+        out.append('   %-8s' % '' + ''.join('%13s' % t for t in traces))
+        for lib in libs:
+            row = '   %-8s' % lib
+            for t in traces:
+                meds = sorted(q[(lib, t)][0] for q in runs if (lib, t) in q)
+                if not meds:
+                    row += '%13s' % '-'
+                    continue
+                k = sign_rank(len(meds))
+                mid = meds[len(meds) // 2] if len(meds) & 1 else (meds[len(meds) // 2 - 1] + meds[len(meds) // 2]) / 2
+                verdict = '=' if not k else '+' if meds[k - 1] > 0 else '-' if meds[-k] < 0 else '='
+                row += '%13s' % ('%+.2f %s' % (mid, verdict))
+            out.append(row)
+    return '\n'.join(out)
 
 
 def host_data(pattern, host):
@@ -79,6 +135,10 @@ def main():
         print(row)
     print()
     print('\n\n'.join(detail))
+    paired = paired_report(args.pattern, args.hosts.split(','))
+    if paired:
+        print()
+        print(paired)
 
 
 if __name__ == '__main__':

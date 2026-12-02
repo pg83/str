@@ -28,6 +28,20 @@ static inline void mstore64(void *p, __mmask64 k, __m512i v) {
     _mm512_mask_storeu_epi8(p, k, v);
 }
 
+static inline int window_out(const void *p) {
+    return ((uintptr_t)p & 4095) > 4096 - 64;
+}
+
+static inline void copy_le64(u8 *d, const u8 *s, size_t n) {
+    if (__builtin_expect(!window_out(d), 1)) {
+        __mmask64 k = low_mask64(n);
+        mstore64(d, k, mload64(s, k));
+    } else {
+        __mmask64 k = ~low_mask64(64 - n);
+        mstore64(d + n - 64, k, mload64(s + n - 64, k));
+    }
+}
+
 static inline unsigned long long zero_mask64(__m512i v) {
     return _mm512_testn_epi8_mask(v, v);
 }
@@ -262,8 +276,7 @@ void *copy_256_evex512(u8 *d, const u8 *s, size_t n) {
 
 static inline void *copy(u8 *d, const u8 *s, size_t n) {
     if (n <= 64) {
-        __mmask64 k = low_mask64(n);
-        mstore64(d, k, mload64(s, k));
+        copy_le64(d, s, n);
         return d;
     }
 
@@ -393,7 +406,12 @@ void *memset_evex512(void *dst, int c, size_t n) {
     __m512i v = _mm512_set1_epi8((char)c);
 
     if (n <= 64) {
-        mstore64(d, low_mask64(n), v);
+        if (__builtin_expect(!window_out(d), 1)) {
+            mstore64(d, low_mask64(n), v);
+        } else {
+            mstore64(d + n - 64, ~low_mask64(64 - n), v);
+        }
+
         return dst;
     }
 
@@ -533,8 +551,7 @@ int strcmp_tail_evex512(const u8 *a, const u8 *b) {
 
 static inline void copy_le128(u8 *d, const u8 *s, size_t n) {
     if (n <= 64) {
-        __mmask64 k = low_mask64(n);
-        mstore64(d, k, mload64(s, k));
+        copy_le64(d, s, n);
     } else {
         __m512i x = load512(s), y = load512(s + n - 64);
         store512(d, x);

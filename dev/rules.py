@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = {'sse2': (), 'sse42': ('SSE42',), 'avx2': ('SSE42', 'AVX2'), 'evex': ('SSE42', 'AVX2', 'AVX512'), 'evex512': ('SSE42', 'AVX2', 'AVX512')}
 ROWS = (4, 4, 4, 3, 3, 1, 4)
+PROBE = 4096
 FAMILIES = {'copy': ('void *', 'u8 *d, const u8 *s, size_t n'), 'fill': ('void *', 'u8 *d, int c, size_t n')}
 TYPES = {'void', 'char', 'int', 'unsigned', 'long', 'size_t', 'u8', 'const'}
 
@@ -101,57 +102,50 @@ def decide(root=ROOT):
     src = Sources(root)
     load(root, 'strbench', 'dev/lab/strbench.py')
     fleet = load(root, 'str_fleet', 'dev/lab/fleet.py')
+    sys.modules['fleet'] = fleet
+    objective = load(root, 'str_objective', 'dev/lab/objective.py')
     units = fleet.load()
     order = sorted(src.bits, key=src.bits.get)
+    newest = sorted(units, key=lambda u: (-int(u.run.version or 0), u.name))
     kinds = []
     for bits in sorted({0} | {fleet.facts_of(u) for u in units}, key=lambda b: (bin(b).count('1'), b)):
         facts = tuple(f for f in order if bits & src.bits[f])
         runs = [u for u in units if fleet.facts_of(u) == bits]
         padded = {u.name.split('~')[0]: any(v.endswith('_jcc') for v in u.table.values()) for u in runs}
         kind = {'bits': bits, 'facts': facts, 'name': name_of(facts), 'runs': runs, 'jcc': sum(padded.values()) * 2 > len(padded), 'slots': {}, 'settings': {}}
-        for setting, readers in fleet.SETTINGS.items():
-            able = [fn for fn in readers if fn in src.unit and set(UNITS[src.unit[fn]]) <= set(facts)]
-            where = sorted({slot for slot, fns in src.candidates.items() for fn in fns if fn in able}, key=list(src.slots).index)
-            if able:
-                value, record = fleet.choose_setting(runs, setting, where, able)
-                everyone = value is None
-                if everyone:
-                    value = fleet.choose_setting(units, setting, where, able)[0]
-                assert value is not None, 'no run measured %s at two values' % setting
-                kind['settings'][setting] = (value, record, able, everyone)
-        at = {s: v[0] for s, v in kind['settings'].items()}
-
-        def choose(slot, skip=(), facts=facts, runs=runs, at=at):
-            order = src.order(slot, facts)
-            assert order, 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
-            return fleet.choose(runs, slot, order, skip, at) + (order,)
-
         every = list(src.slots) + src.classes(facts)
+        able = {slot: [objective.plain(fn) for fn in src.order(slot, facts)] for slot in every}
         for slot in every:
-            kind['slots'][slot] = choose(slot)
-        ran = {slot: {} for slot in every}
-        for u in sorted(runs, key=lambda u: u.name):
-            for slot in every:
-                if u.table.get(slot):
-                    ran[slot].setdefault(u.name.split('~')[0], fleet.ident(u, fleet.family_of(u.table[slot])))
-        kind['without'] = fleet.settle(kind['slots'], ran, choose)
-        kind['as'] = {}
-        for slot in src.classes(facts):
-            family, k = slot.split('.')
-            below = '%s.%d' % (family, int(k) - 1)
-            pick, record, able = kind['slots'][slot]
-            if not record and below in kind['slots'] and (kind['slots'][below][1] or below in kind['as']) and kind['slots'][below][0] in able:
-                kind['slots'][slot] = (kind['slots'][below][0], record, able)
-                kind['as'][slot] = kind['as'].get(below, below)
+            assert able[slot], 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
+        model = objective.Kind(runs, able) if runs else None
+        mine = [m for u in newest for m in (model.machines if model else []) if m.u is u]
+        picks, score = model.optimize(mine[0].ran) if model and model.choices else ({}, 0.0)
+        kind['model'], kind['picks'], kind['score'] = model, picks, score
+        for slot in every:
+            pick = picks.get(slot) or next((m.ran[slot] for m in mine if m.ran.get(slot) in able[slot]), None)
+            if pick is None and '.' in slot:
+                family, k = slot.split('.')
+                below = kind['slots'].get('%s.%d' % (family, int(k) - 1))
+                pick = below[0] if below and below[0] in able[slot] else None
+            kind['slots'][slot] = (pick or able[slot][0], {}, able[slot])
+        for setting, readers in fleet.SETTINGS.items():
+            fns = [fn for fn in readers if fn in src.unit and set(UNITS[src.unit[fn]]) <= set(facts)]
+            if not fns:
+                continue
+            value = picks.get(setting) or next((m.ran[setting] for m in mine if setting in m.ran), None)
+            value = value or next((u.params[setting] for u in newest if setting in u.params), None)
+            value = int(value) if value is not None else PROBE
+            kind['settings'][setting] = (value, {}, fns, setting not in picks)
         kinds.append(kind)
     configs = []
     for kind in kinds:
-        table = {slot: kind['slots'][slot][0].split('+')[0] for slot in src.slots}
+        table = {slot: kind['slots'][slot][0] for slot in src.slots}
         classes = {family: {} for family in FAMILIES}
         for slot in src.classes(kind['facts']):
             classes[slot.split('.')[0]][int(slot.split('.')[1])] = kind['slots'][slot][0]
         fns = set(table.values()) | {fn for by in classes.values() for fn in by.values()}
         params = {s: v[0] for s, v in kind['settings'].items() if fns & set(v[2])}
+        params.update({s: params.get(s, PROBE) for s in fleet.PLACED})
         made = (table, classes, params, kind['jcc'])
         same = next((c for c in configs if (c['table'], c['classes'], c['params'], c['jcc']) == made), None)
         if same:
@@ -217,78 +211,46 @@ def make(root=ROOT):
 
 def why(root=ROOT):
     src, kinds, configs = decide(root)
-    never = sys.modules['str_fleet'].NEVER
-    pct = lambda x: '%.1f%%' % (100 * x)
+    import math
     lines = []
     say = lines.append
-
-    def rows(record, pick, key, show):
-        for c in sorted(record, key=lambda c: (c != pick, record[c]['machines'] != record[c]['of'], key(c))):
-            r = record[c]
-            some = '' if r['machines'] == r['of'] else ' (on %d of the %d machines)' % (r['machines'], r['of'])
-            at = ': %s on %s' % r['where'] if r['worst'] > 0 else ''
-            say('      %-34s worst %7s, mean %6s%s%s' % (show(c), pct(r['worst']), pct(r['mean']), some, at))
-
     say('the configurations: %s' % '; '.join('%s = %s' % (c['name'], ', '.join('{%s}' % ' '.join(k['facts']) for k in c['kinds'])) for c in configs))
+    say('the aim: the geometric mean of S1, the mixed trace against the table that ran, S2, the geometric mean of the functions\' traces, and S3, '
+        'the worst row (trace, cell or sweep point) against the best any candidate reaches there; a move is judged by the worst of the rows it changes')
     for kind in kinds:
         config = next(c for c in configs if kind in c['kinds'])
+        model = kind['model']
         say('=' * 110)
         say('{%s}: the configuration %s%s' % (' '.join(kind['facts']), config['name'], '; laid out for the JCC erratum, as its runs measured it' if kind['jcc'] else ''))
-        machines = sorted({u.name.split('~')[0] for u in kind['runs']})
-        say('   %d machines, %d runs: %s' % (len(machines), len(kind['runs']), ', '.join(machines) or '-'))
-        for setting, (value, record, readers, everyone) in kind['settings'].items():
-            show = lambda v: 'never' if v == never else str(v)
-            if everyone:
-                say('   %-13s %-22s NOT MEASURED at two values on these machines (%s): every kind\'s runs\' together' % (setting, show(value), ', '.join(readers)))
-            else:
-                say('   %-13s %-22s' % (setting, show(value)))
-            rows(record, value, lambda v: (record[v]['worst'], v), show)
-        told = None
-        for slot, (pick, record, order) in kind['slots'].items():
-            if not record and '.' in slot:
-                how = 'as %s, the last class measured' % kind['as'][slot] if slot in kind['as'] else 'the only one such a machine executes' if len(order) == 1 \
-                    else 'NOT MEASURED against %s: the widest unit\'s' % ', '.join(order[1:])
-                if told and told[1:] == (slot.split('.')[0], pick, how):
-                    lines[told[0]] = '   %-13s %-22s %s' % ('%s-%s' % (lines[told[0]].split()[0].split('-')[0], slot.split('.')[1]), pick, how)
-                else:
-                    say('   %-13s %-22s %s' % (slot, pick, how))
-                    told = (len(lines) - 1, slot.split('.')[0], pick, how)
-                continue
-            told = None
-            if len(order) == 1:
-                say('   %-13s %-22s the only one such a machine executes' % (slot, pick))
-                continue
-            if not record:
-                say('   %-13s %-22s NOT MEASURED against %s: the widest unit\'s' % (slot, pick, ', '.join(order[1:])))
-                continue
-            place = lambda c: order.index(c.split('+')[0])
-            say('   %-13s %-22s%s' % (slot, pick.split('+')[0], ''.join(' at %s' % x for x in pick.split('+')[1:])))
-            rows(record, pick, lambda c: (record[c]['worst'], place(c)), lambda c: c)
-            unmeasured = [fn for fn in order if fn not in {c.split('+')[0] for c in record}]
+        say('   %d runs: %s' % (len(kind['runs']), ', '.join(u.name for u in kind['runs']) or '-'))
+        if not model:
+            say('   no run: each slot the first implementation declared')
+            continue
+        for m in model.machines:
+            ts = [math.exp(x) for x in m.terms()]
+            names = ['S1', 'S2', 'S3'][3 - len(ts):] if len(ts) < 3 and m.mixed is None else ['S1', 'S2', 'S3'][:len(ts)]
+            say('   %-36s %s; worst row %s' % (m.u.name, ', '.join('%s %.4f' % nt for nt in zip(names, ts)), m.worst_row()))
+        for slot in sorted(model.choices):
+            pick = kind['picks'][slot]
+            here = model.score(slot, pick)
+            alts = sorted(((here - model.score(slot, v), v) for v in model.choices[slot] if v != pick))
+            say('   %-13s %-22s %s' % (slot, pick, '; '.join('%s %+.2f%%' % (v, -100 * d) for d, v in alts)))
+        for setting, (value, record, readers, unmeasured) in kind['settings'].items():
             if unmeasured:
-                say('      not measured here: %s' % ', '.join(unmeasured))
-            if slot in kind['without']:
-                say('      judged without %s: another slot\'s choice takes them off' % ', '.join('%s on %s' % (cond, m) for m, cond in kind['without'][slot]))
+                say('   %-13s %-22s not measured at two values here: what ran' % (setting, value))
     return '\n'.join(lines) + '\n'
 
 
-def top(root=ROOT, count=40):
+def top(root=ROOT, count=12):
     src, kinds, configs = decide(root)
-    found = []
+    import math
+    lines = []
     for kind in kinds:
-        for setting, (value, record, readers, everyone) in kind['settings'].items():
-            if value in record:
-                found.append((record[value]['worst'], kind['name'], setting, str(value), record, value))
-        for slot, (pick, record, order) in kind['slots'].items():
-            if pick in record:
-                found.append((record[pick]['worst'], kind['name'], slot, pick, record, pick))
-    lines = ['%-27s %-13s %-34s %8s  %s' % ('kind', 'slot', 'choice', 'worst', 'under what, on which machine; then the next candidate')]
-    for loss, name, slot, shown, record, pick in sorted(found, key=lambda f: (-f[0], f[1], f[2]))[:count]:
-        r = record[pick]
-        others = sorted((c for c in record if c != pick and record[c]['machines'] == record[c]['of']), key=lambda c: record[c]['worst'])
-        nxt = '; next %s %.1f%% (%s on %s)' % ((others[0], 100 * record[others[0]]['worst']) + record[others[0]]['where']) if others else ''
-        few = '' if r['machines'] == r['of'] else ' [measured on %d of %d machines]' % (r['machines'], r['of'])
-        lines.append('%-27s %-13s %-34s %7.1f%%  %s on %s%s%s' % ((name, slot, shown, 100 * loss) + r['where'] + (few, nxt)))
+        model = kind['model']
+        for m in (model.machines if model else []):
+            lines.append('%s, %s: the worst rows of the chosen table against the best a candidate reaches there' % (kind['name'], m.u.name))
+            for i in m.order[:count]:
+                lines.append('   %6.2fx  %s' % (math.exp(m.p[i] - m.best[i]), m.keys[i]))
     return '\n'.join(lines) + '\n'
 
 
