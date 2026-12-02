@@ -195,7 +195,6 @@ typedef struct {
     double next;
     double pq[2];
     int stub;
-    int sweep_only;
 } Kernel;
 
 static Kernel *K;
@@ -405,34 +404,35 @@ static const size_t PROBES[] = {2048, 4096, 8192, 16384};
 #define NPROBES ((int)(sizeof PROBES / sizeof *PROBES))
 
 static void probe_variants(int p, const struct str_table *plain) {
-    int fill = p == P_MEMSET, jcc = jcc_config(base_config->name);
+    int fill = p == P_MEMSET, jcc = jcc_config(base_config->name), held = 0;
+    struct str_table t = *plain;
 
     for (unsigned i = 0; i < str_nkernels; i++) {
         const struct str_kernel *kn = &str_kernels[i];
 
-        if (strcmp(kn->name, fill ? "fill_probe_avx2" : "copy_probe_avx2") || (kernel_needs(kn) & ~host)) {
+        if (!strcmp(kn->name, fill ? "fill_probe_avx2" : "copy_probe_avx2") && !(kernel_needs(kn) & ~host)) {
+            for (unsigned c = kn->from; c <= kn->to && c < STR_CLASSES; c++) {
+                held |= classes_in(&t, fill)[c] == kernel_fn(kn, jcc);
+            }
+        }
+    }
+
+    for (int v = 0; held && v < NPROBES; v++) {
+        t = *plain;
+        *(fill ? &t.fill_probe : &t.copy_probe) = PROBES[v];
+
+        if (have_ours(p, &t)) {
             continue;
         }
 
-        for (int v = 0; v < NPROBES; v++) {
-            Kernel *k = add_kernel();
-            snprintf(k->name, sizeof k->name, "ours/%s.t+%s=%zu", base_config->name, fill ? "fill_probe" : "copy_probe", PROBES[v]);
-            k->origin = "ours";
-            k->prim = p;
-            k->ours = 1;
-            k->table = *plain;
-
-            for (unsigned c = kn->from; c <= kn->to && c < STR_CLASSES; c++) {
-                if (classes_in(&k->table, fill)[c]) {
-                    classes_in(&k->table, fill)[c] = kernel_fn(kn, jcc);
-                }
-            }
-
-            *(fill ? &k->table.fill_probe : &k->table.copy_probe) = PROBES[v];
-            k->fn = ((void **)&k->table)[p];
-            k->needs = table_needs(&k->table, p);
-            k->sweep_only = 1;
-        }
+        Kernel *k = add_kernel();
+        snprintf(k->name, sizeof k->name, "ours/%s.t+%s=%zu", base_config->name, fill ? "fill_probe" : "copy_probe", PROBES[v]);
+        k->origin = "ours";
+        k->prim = p;
+        k->ours = 1;
+        k->table = t;
+        k->fn = ((void **)&t)[p];
+        k->needs = table_needs(&t, p);
     }
 }
 
@@ -616,7 +616,7 @@ static void build_kernels(void) {
             class_variants(p, &plain);
         }
 
-        if (p == P_MEMCPY || p == P_MEMSET) {
+        if (p == P_MEMCPY || p == P_MEMMOVE || p == P_MEMSET) {
             probe_variants(p, &plain);
         }
     }
@@ -2006,7 +2006,7 @@ static int want_mixed, want_libs, no_trace, want_hybrid;
 static const char *kfilter, *kexclude;
 
 static int kernel_wanted(const Kernel *k) {
-    if (k->status != 1 || !want_prim[k->prim] || k->sweep_only) {
+    if (k->status != 1 || !want_prim[k->prim]) {
         return 0;
     }
 
@@ -3256,7 +3256,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 23
+#define PLAN_VERSION 24
 
 static time_t plan_t0;
 
@@ -3918,7 +3918,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
             j++;
         }
 
-        if (j == n && !strncmp(K[i].name, pre, pl) && K[i].status == 1 && !K[i].stub && !K[i].sweep_only && !(K[i].at && mixed_probed && !mixed_reach[K[i].at])) {
+        if (j == n && !strncmp(K[i].name, pre, pl) && K[i].status == 1 && !K[i].stub && !(K[i].at && mixed_probed && !mixed_reach[K[i].at])) {
             at_k[n++] = i;
         }
     }
@@ -4150,10 +4150,6 @@ static void sweeps(int passes, int quick) {
             memcpy(every, ks, (size_t)nall * sizeof *ks);
             reach_off(every, nall, 1);
             nk = 0;
-
-            for (int i = 0; i < nall; i++) {
-                every[i]->off |= every[i]->sweep_only && n < 3 * PROBES[0];
-            }
 
             for (int i = 0; i < nall; i++) {
                 if (!every[i]->off) {

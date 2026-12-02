@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev
 
 libstr = command(
     name="libstr",
-    inputs=[*build.glob("$(S)/*.c"), *build.glob("$(S)/*.h"), "$(S)/dev/rules.py", "$(S)/dev/lab/fleet.py", "$(S)/dev/lab/strbench.py", *build.glob("$(S)/dev/lab/fleet/*"), "$(S)/dev/strcc.py", "$(S)/dev/encode.py",
+    inputs=[*build.glob("$(S)/*.c"), *build.glob("$(S)/*.h"), "$(S)/dev/rules.py", "$(S)/dev/lab/fleet.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/strbench.py", *build.glob("$(S)/dev/lab/fleet/*"), "$(S)/dev/strcc.py", "$(S)/dev/encode.py",
             *build.glob("$(S)/dev/opt/*.py"), "$(S)/dev/phases.json"],
     outputs=["$(B)/libstr.a", "$(B)/post/report.txt"],
     cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-o", "$(B)/libstr.a", "--out", "$(B)/post"],

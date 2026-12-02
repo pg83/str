@@ -272,7 +272,17 @@ slot took its own least worst loss and gave a row to one slot where two
 claimed it, which dropped the very traces where a class's candidates differed
 (plan 22's tables lost the A/B on the three Xeons). `dev/rules.py --why`
 prints each run's S1, S2, S3 and worst row and each slot's choice with what
-every other candidate would cost the aim; `--top` the worst rows. A new output
+every other candidate would cost the aim; `--top` the worst rows. A slot's
+rows are those that call it, by the bench's own count of the calls each cell
+and trace makes into each slot (R and RT lines), not every row where its
+variant was measured: the bench measures a function's every variant in every
+cell of it, and a two-byte set's kernel judged on the one-byte cells (whose
+loss came from the entry) tied with its rival there and kept the kernel
+twice as slow on two-byte sets. A table is taken against the gated one by
+the same aim on an A/B of both in one binary (`dev/lab/accept.py run --tag T`,
+both link orders, the cells to 16 KiB, the long inputs and the traces;
+`dev/lab/accept.py report --tag T`, the aim's terms per machine and a sign
+test over the runs). A new output
 in `fleet/` (`fleet.py add`) is new tables at the next build. From 2026-12-02
 `fleet/` has the four lab machines' outputs alone: the others' (plan 1) were
 of another table's slots, and 22 of them failed their own same-code check
@@ -591,12 +601,13 @@ choose the core, `--tty` to print to a terminal):
    5 ms of the median table's (plan 20; before, each table's own 5 ms, so
    a slow table's cold batch was mostly the other data's lines to write
    back and a fast one's mostly its own).
-   From plan 17, at each size from 8 KiB, also the table with
-   fill_probe_avx2 or copy_probe_avx2 in every class it may hold and the
-   stretch it times each way over at 2, 4, 8 and 16 KiB
-   (`+fill_probe=8192`, `+copy_probe=2048`, in the sweeps alone; it times
-   again after 128 stretches): the generator puts a kernel in its classes
-   as any other setting, 4 KiB where no run measured it.
+   The stretch fill_probe_avx2 and copy_probe_avx2 time each way over is a
+   setting at 2, 4, 8 and 16 KiB (`+fill_probe=8192`, `+copy_probe=2048`):
+   from plan 24 the table that ran with that setting alone, on the traces,
+   the mixed trace, the cells and the sweeps, where the table that ran holds
+   the probing kernel in some class (the aim reads it on the rows that call
+   such a class); plans 17 to 23 had the probing kernel put in every class
+   it may hold, in the sweeps alone, so no trace said what a stretch costs.
 
 Its output is text, a line each, the kind first (strbench.py's docstring
 lists them), a megabyte or a megabyte and a half; the last line has the count of lines

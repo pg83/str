@@ -24,6 +24,10 @@ static inline unsigned through_first(unsigned m) {
     return m ^ (m - 1);
 }
 
+static inline int window_out(const void *p, unsigned w) {
+    return ((uintptr_t)p & 4095) > 4096 - w;
+}
+
 void *memchr_evex(const void *p, int c, size_t n) {
     const u8 *s = (const u8 *)p;
     __m256i v = _mm256_set1_epi8((char)c);
@@ -250,7 +254,16 @@ char *strcpy_evex(char *dst, const char *src) {
         unsigned m = _mm256_cmpeq_epi8_mask(v, _mm256_setzero_si256());
 
         if (m) {
-            _mm256_mask_storeu_epi8(d, through_first(m), v);
+            unsigned k = through_first(m);
+
+            if (__builtin_expect(!window_out(d, 32), 1)) {
+                _mm256_mask_storeu_epi8(d, k, v);
+            } else {
+                unsigned n = ctz(m) + 1;
+                k <<= 32 - n;
+                _mm256_mask_storeu_epi8(d + n - 32, k, _mm256_maskz_loadu_epi8(k, s + n - 32));
+            }
+
             return dst;
         }
 
@@ -278,7 +291,16 @@ char *strcpy_evex(char *dst, const char *src) {
         unsigned m = _mm_cmpeq_epi8_mask(v, _mm_setzero_si128());
 
         if (m) {
-            mstore16(d, (__mmask16)through_first(m), v);
+            unsigned k = through_first(m);
+
+            if (__builtin_expect(!window_out(d, 16), 1)) {
+                mstore16(d, (__mmask16)k, v);
+            } else {
+                unsigned n = ctz(m) + 1;
+                k <<= 16 - n;
+                mstore16(d + n - 16, (__mmask16)k, _mm_maskz_loadu_epi8((__mmask16)k, s + n - 16));
+            }
+
             return dst;
         }
     }
@@ -302,7 +324,17 @@ char *strcat_evex(char *dst, const char *src) {
             unsigned ms = _mm256_cmpeq_epi8_mask(v, _mm256_setzero_si256());
 
             if (ms) {
-                _mm256_mask_storeu_epi8(dst + ctz(md), through_first(ms), v);
+                u8 *e = (u8 *)dst + ctz(md);
+                unsigned k = through_first(ms);
+
+                if (__builtin_expect(!window_out(e, 32), 1)) {
+                    _mm256_mask_storeu_epi8(e, k, v);
+                } else {
+                    unsigned n = ctz(ms) + 1;
+                    k <<= 32 - n;
+                    _mm256_mask_storeu_epi8(e + n - 32, k, _mm256_maskz_loadu_epi8(k, s + n - 32));
+                }
+
                 return dst;
             }
         }

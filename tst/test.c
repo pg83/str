@@ -483,6 +483,17 @@ guards:;
     phase = "guard pages";
     unsigned char *ga = guard_pages(3), *gb = guard_pages(3), *gs = guard_pages(1);
 
+    for (size_t m = 1; m < 32; m++) {
+        for (size_t n = 0; n < 32; n++) {
+            unsigned char *dd = gb + 4096 - 32, *s = ga + 1024;
+            pattern(dd, m, (unsigned)m);
+            dd[m] = 0;
+            pattern(s, n, (unsigned)(n + 3));
+            s[n] = 0;
+            CHECK(T->strcat((char *)dd, (char *)s) == (char *)dd && dd[m + n] == 0 && !memcmp(dd + m, s, n + 1));
+        }
+    }
+
     for (size_t k = 1; k <= 64; k++) {
         unsigned char *s = ga + 4096 - k, *d = gb + 4096 - k;
 

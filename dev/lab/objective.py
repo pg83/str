@@ -20,11 +20,31 @@ class Machine:
         self.ran.update({s: setting_value(v) for s, v in u.params.items() if s in fleet.SETTINGS})
         rows = collections.defaultdict(dict)
 
+        def holders(what):
+            family = fleet.PLACED[what]
+            return {s for s, fn in u.table.items() if s.startswith(family + '.') and plain(fn) in fleet.SETTINGS[what]}
+
+        def calls(key, what):
+            slots = holders(what) if what in fleet.PLACED else {what}
+            if key[0] == 'cell':
+                prim, scen, n, align = key[1:]
+                if what in fleet.SETTINGS and what not in fleet.PLACED:
+                    return fleet.setting_at(u, what, 0, prim, scen, n) is not None
+                return any(fleet.works(u, prim, scen, n, s, align) for s in slots)
+            if key[0] in ('trace', 'mixed'):
+                trace = 'mixed' if key[0] == 'mixed' else key[1]
+                if what in fleet.SETTINGS and what not in fleet.PLACED:
+                    return True
+                return trace not in u.trace_reach or any(s in u.trace_reach[trace] for s in slots)
+            if key[0] == 'sweep' and what in fleet.PLACED:
+                return '%s.%d' % (fleet.PLACED[what], (key[3] - 1).bit_length() - 1) in slots
+            return True
+
         def put(key, k, delta):
             if not k.startswith(u.pre) or k.count('+') != 1:
                 return
             what, value = k[len(u.pre):].split('=', 1)
-            if what not in self.ran or value == 'stub':
+            if what not in self.ran or value == 'stub' or not calls(key, what):
                 return
             value = setting_value(value) if what in fleet.SETTINGS else plain(value)
             if value != self.ran[what] and math.isfinite(delta) and delta > -1:
