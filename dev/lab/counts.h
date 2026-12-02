@@ -6,6 +6,7 @@ static const struct {
     const char *prim, *scenario, *regime;
     size_t n, calls;
 } CELL_CALLS[] = {
+
     {"memchr", "absent", "thr", 32768, 142},
     {"memchr", "absent", "thr", 65536, 57},
     {"memchr", "absent", "thr", 131072, 29},
@@ -1182,6 +1183,7 @@ static const struct {
     const char *name;
     size_t iters;
 } TRACE_ITERS[] = {
+
     {"bcmp", 36},
     {"bcopy", 19},
     {"bzero", 21},
@@ -1220,6 +1222,7 @@ static const struct {
     const char *prim, *mode;
     size_t mib;
 } SWEEP_MIB[] = {
+
     {"memcpy", "clean", 127},
     {"memcpy", "cold", 85},
     {"memcpy", "l3", 130},
