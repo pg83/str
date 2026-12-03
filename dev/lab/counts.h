@@ -1215,21 +1215,5 @@ static const struct {
     {"strtok_r", 9},
 };
 
-static const struct {
-    const char *prim, *mode;
-    size_t mib;
-} SWEEP_MIB[] = {
-
-    {"memcpy", "clean", 127},
-    {"memcpy", "cold", 85},
-    {"memcpy", "l3", 130},
-    {"memcpy", "warm", 202},
-    {"memcpy", "warm_skew", 172},
-    {"memset", "clean", 269},
-    {"memset", "cold", 150},
-    {"memset", "l3", 277},
-    {"memset", "warm", 518},
-};
-
 static const size_t GRID_BYTES = (size_t)512 << 20;
 #endif

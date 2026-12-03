@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <emmintrin.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -400,9 +401,6 @@ static void **classes_in(struct str_table *t, int f) {
 }
 
 static int jcc_config(const char *name);
-
-static const size_t SWEEP[] = {4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1u << 20, 2u << 20, 4u << 20, 8u << 20, 16u << 20, 32u << 20, 64u << 20};
-#define NSWEEP (sizeof SWEEP / sizeof *SWEEP)
 
 static void *stub_copy(u8 *d, const u8 *s, size_t n) {
     (void)s;
@@ -1614,18 +1612,6 @@ static size_t cell_count(const Cell *c, const char *regime) {
     exit(1);
 }
 
-static size_t sweep_count(int prim, const char *mode, size_t n) {
-    for (size_t i = 0; i < sizeof SWEEP_MIB / sizeof *SWEEP_MIB; i++) {
-        if (!strcmp(SWEEP_MIB[i].prim, PN[prim]) && !strcmp(SWEEP_MIB[i].mode, mode)) {
-            size_t calls = (SWEEP_MIB[i].mib << 20) / n;
-            return calls < 1 ? 1 : calls > 100000 ? 100000 : calls;
-        }
-    }
-
-    fprintf(stderr, "kbench: no count of bytes for the sweep %s %s\n", PN[prim], mode);
-    exit(1);
-}
-
 static const char *pair_text(const double pq[2], char *buf, size_t cap) {
     if (pq[1] < 0) {
         snprintf(buf, cap, "%.2f:-", (pq[0] - 1) * 100);
@@ -2719,6 +2705,130 @@ static int table_runs(const Table *x, uint64_t used) {
     return 1;
 }
 
+static const char *tabfilter;
+
+static int table_wanted(const char *name) {
+    if (!tabfilter) {
+        return 1;
+    }
+
+    char buf[1024], *sv;
+    snprintf(buf, sizeof buf, "%s", tabfilter);
+
+    for (char *t = strtok_r(buf, ",", &sv); t; t = strtok_r(0, ",", &sv)) {
+        if (!strcmp(t, name)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static int ab_mode;
+
+static double ab_flips(const double *v, int n, double sign, uint64_t seed) {
+    double observed = 0;
+
+    for (int i = 0; i < n; i++) {
+        observed += sign * v[i];
+    }
+
+    double tolerance = 1e-14 * (fabs(observed) > 1 ? fabs(observed) : 1);
+    uint64_t extreme = 0, total = n <= 20 ? 1ull << n : 200000;
+
+    for (uint64_t m = 0; m < total; m++) {
+        double sum = 0;
+
+        for (int i = 0; i < n; i++) {
+            if (n > 20) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+            }
+
+            sum += ((n <= 20 ? m >> i : seed) & 1) ? v[i] : -v[i];
+        }
+
+        extreme += sum <= observed + tolerance;
+    }
+
+    return n <= 20 ? (double)extreme / (double)total : (double)(extreme + 1) / (double)(total + 1);
+}
+
+static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
+    enum { MIN_RUNS = 30, MAX_RUNS = 120 };
+    Table *side[2] = {0, 0};
+    uint64_t used = 0;
+    int looks[16], nlooks = 0;
+    double logs[MAX_RUNS / 2];
+
+    for (uint64_t i = 0; i < count; i++) {
+        used |= 1ull << rec_slot(recs[i].op);
+    }
+
+    for (int i = 0; i < ntables; i++) {
+        if (table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
+            side[!strncmp(tables[i].name, "ours/", 5)] = &tables[i];
+        }
+    }
+
+    CHECK(side[0] && side[1]);
+
+    for (int b = MIN_RUNS / 2; b < MAX_RUNS / 2; b = (int)ceil(b * 1.5) > b + 1 ? (int)ceil(b * 1.5) : b + 1) {
+        looks[nlooks++] = 2 * b;
+    }
+
+    looks[nlooks++] = MAX_RUNS;
+    double alpha = 0.05 / nlooks;
+    reseed("ab,%s", name);
+    out("ABK,%s,%s,%s,%d,%g\n", name, side[0]->name, side[1]->name, nlooks, alpha);
+
+    for (int b = -1, nb = 0, look = 0; b < MAX_RUNS / 2; b++) {
+        static const int lrrl[4] = {0, 1, 1, 0}, rllr[4] = {1, 0, 0, 1};
+        const int *order = rnd() & 1 ? rllr : lrrl;
+        double t[2][2];
+        int k[2] = {0, 0};
+
+        for (int j = 0; j < 4; j++) {
+            Table *x = side[order[j]];
+
+            if (x->ours) {
+                table_install(x);
+            }
+
+            memcpy(dst, image, dsz);
+            uint64_t a = now();
+            vsink += mixed_run(x, recs, count, src, dst);
+            t[order[j]][k[order[j]]++] = (double)(now() - a);
+        }
+
+        if (b < 0) {
+            continue;
+        }
+
+        logs[nb++] = (log(t[1][0]) + log(t[1][1]) - log(t[0][0]) - log(t[0][1])) / 2;
+
+        if (2 * nb != looks[look]) {
+            continue;
+        }
+
+        double mean = 0;
+
+        for (int i = 0; i < nb; i++) {
+            mean += logs[i] / nb;
+        }
+
+        double fast = ab_flips(logs, nb, 1, 0x9e3779b97f4a7c15ull ^ (uint64_t)nb), slow = ab_flips(logs, nb, -1, 0x94d049bb133111ebull ^ (uint64_t)nb);
+        const char *verdict = fast <= alpha ? "faster" : slow <= alpha ? "slower" : ++look == nlooks ? "same" : 0;
+        out("AB,%s,%d,%.4f,%.6g,%.6g,%s\n", name, 2 * nb, 100 * expm1(mean), fast, slow, verdict ? verdict : "-");
+        fflush(stdout);
+
+        if (verdict) {
+            break;
+        }
+    }
+}
+
 static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz, int passes) {
     time_t t0 = time(0);
     uint64_t used = 0;
@@ -2744,7 +2854,7 @@ static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x 
 
     for (int i = 0; i < ntables; i++) {
         Table *x = &tables[i];
-        x->on = table_runs(x, used);
+        x->on = table_runs(x, used) && table_wanted(x->name);
 
         if (!x->on) {
             continue;
@@ -2991,7 +3101,11 @@ static void traces(const Workload *w, int zero, int passes) {
         }
 
         if (count && (want_libs || (want_mixed && !strcmp(name, "mixed")))) {
-            tables_trace(name, recs, count, src, dst, image, reset, passes);
+            if (ab_mode) {
+                ab_trace(name, recs, count, src, dst, image, reset);
+            } else {
+                tables_trace(name, recs, count, src, dst, image, reset, passes);
+            }
         }
 
         if (p < 0 || !want_prim[p] || !count || tables_only) {
@@ -3784,261 +3898,6 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
     free(at_k);
 }
 
-static size_t llc_bytes(void) {
-    unsigned r[4], best = 0;
-    cpuid(0, 0, r);
-    unsigned max = r[0];
-    int amd = r[1] == 0x68747541 || r[1] == 0x6f677948;
-
-    for (unsigned sub = 0; !amd && max >= 4 && sub < 16; sub++) {
-        cpuid(4, sub, r);
-
-        if (!(r[0] & 31)) {
-            break;
-        }
-
-        unsigned size = ((r[1] >> 22) + 1) * (((r[1] >> 12) & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1);
-        best = size > best ? size : best;
-    }
-
-    for (unsigned sub = 0; amd && sub < 16; sub++) {
-        cpuid(0x8000001du, sub, r);
-
-        if (!(r[0] & 31)) {
-            break;
-        }
-
-        unsigned size = ((r[1] >> 22) + 1) * (((r[1] >> 12) & 0x3ff) + 1) * ((r[1] & 0xfff) + 1) * (r[2] + 1);
-        best = size > best ? size : best;
-    }
-
-    return best ? best : 32u << 20;
-}
-
-static u8x *soil;
-static size_t soil_n;
-
-static void soil_all(void) {
-    for (size_t i = 0; i < soil_n; i += 64) {
-        soil[i]++;
-    }
-}
-
-static void evict(u8x *p, size_t n) {
-    for (size_t i = 0; i < n; i += 16) {
-        _mm_stream_si128((__m128i *)(p + i), _mm_load_si128((const __m128i *)(p + i)));
-    }
-
-    _mm_sfence();
-}
-
-static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls);
-
-static double sweep_batch(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls) {
-    if (cold == 1) {
-        soil_all();
-    }
-
-    double t = sweep_once(k, d, s, n, span, cold, calls);
-
-    if (cold == 3) {
-        size_t step = (n + 4095) & ~(size_t)4095, m = (calls - 1) * step + step;
-        m = m > span ? span : m;
-        evict(d, m);
-
-        if (k->prim != P_MEMSET) {
-            evict(s, m);
-        }
-    }
-
-    return t;
-}
-
-static double sweep_once(const Kernel *k, u8x *d, u8x *s, size_t n, size_t span, int cold, size_t calls) {
-    install(k);
-    size_t step = (n + 4095) & ~(size_t)4095, off = 0;
-    uint64_t t0 = now();
-
-    for (size_t i = 0; i < calls; i++) {
-        if (k->prim == P_MEMSET) {
-            vsink += (uintptr_t)((f_set)k->fn)(d + off, 0x5a, n);
-        } else {
-            vsink += (uintptr_t)((f_cpy)k->fn)(d + off, s + off, n);
-        }
-
-        if (cold) {
-            off = off + step + n > span ? 0 : off + step;
-        }
-    }
-
-    return (double)(now() - t0) / (double)calls;
-}
-
-static void sweeps(int passes, int quick) {
-    size_t nsz = NSWEEP - (quick ? 6 : 0);
-    size_t pool = 4 * llc_bytes(), avail = 0;
-    char v[256];
-
-    if (read_line("/proc/meminfo", "MemAvailable", v, sizeof v)) {
-        avail = (size_t)strtoull(v, 0, 10) << 10;
-    }
-
-    pool = pool < (64u << 20) ? 64u << 20 : pool > (1u << 30) ? 1u << 30 : pool;
-
-    if (avail && 2 * pool > avail / 4) {
-        pool = avail / 8;
-    }
-
-    while (SWEEP[nsz - 1] > pool / 2 && nsz > 1) {
-        nsz--;
-    }
-
-    u8x *s, *d;
-
-    if (posix_memalign((void **)&s, 4096, pool + 4096) || posix_memalign((void **)&d, 4096, pool + 4096)) {
-        fact("sweeps", "no memory for two pools of %zu bytes", pool);
-        return;
-    }
-
-    soil_n = llc_bytes() + llc_bytes() / 4;
-
-    if (posix_memalign((void **)&soil, 4096, soil_n + 4096)) {
-        fact("sweeps", "no memory for %zu bytes of other data", soil_n);
-        return;
-    }
-
-    memset(s, 1, pool + 4096);
-    memset(d, 2, pool + 4096);
-    memset(soil, 3, soil_n + 4096);
-    fact("sweeps.pool", "%zu", pool);
-    fact("sweeps.llc", "%zu", llc_bytes());
-    static const struct { int prim; const char *mode; int cold, skew; } modes[] = {
-        {P_MEMCPY, "warm", 0, 0}, {P_MEMCPY, "cold", 1, 0}, {P_MEMCPY, "clean", 3, 0}, {P_MEMCPY, "l3", 2, 0}, {P_MEMCPY, "warm_skew", 0, 33},
-        {P_MEMSET, "warm", 0, 0}, {P_MEMSET, "cold", 1, 0}, {P_MEMSET, "clean", 3, 0}, {P_MEMSET, "l3", 2, 0}};
-    static const char *keep[] = {"ours/", "base/", "glibc/", "musl/", "llvm/", "freebsd/", "kl/kl_memcpy_sse2_rep", "kl/kl_memset_avx2_nt", "kl/kl_memset_evex512_rep",
-                                 "kl/kl_memset_sse2_rep"};
-    Kernel **ks = malloc(2 * (NK + 16) * sizeof *ks);
-
-    for (size_t m = 0; m < sizeof modes / sizeof *modes; m++) {
-        int nk = 0, p = modes[m].prim;
-
-        for (int i = 0; i < NK; i++) {
-            int keepit = 0;
-
-            for (size_t j = 0; j < sizeof keep / sizeof *keep; j++) {
-                keepit |= !strncmp(K[i].name, keep[j], strlen(keep[j]));
-            }
-
-            if (K[i].prim == p && K[i].status == 1 && keepit) {
-                ks[nk++] = &K[i];
-            }
-        }
-
-        char line[16384], b[32];
-        size_t w = (size_t)snprintf(line, sizeof line, "SK,%s,%s,%d", PN[p], modes[m].mode, nk);
-
-        for (int i = 0; i < nk && w < sizeof line - 256; i++) {
-            w += (size_t)snprintf(line + w, sizeof line - w, ",%s", ks[i]->name);
-        }
-
-        out("%s\n", line);
-
-        size_t span = modes[m].cold == 2 ? llc_bytes() / 2 : pool;
-
-        if (modes[m].cold == 3) {
-            evict(soil, soil_n);
-            evict(d, pool);
-            evict(s, pool);
-        }
-
-        for (size_t z = 0; z < nsz && (modes[m].cold != 2 || SWEEP[z] <= span / 4) && (modes[m].cold != 3 || SWEEP[z] <= llc_bytes() / 4); z++) {
-            size_t n = SWEEP[z];
-            u8x *dd = d + modes[m].skew;
-            double best[1024];
-            size_t calls[1024];
-            Kernel **every = ks + NK + 16;
-            static Kernel rk;
-            memset(&rk, 0, sizeof rk);
-            reach_table(&rk.table);
-            rk.prim = p;
-            rk.ours = 1;
-            rk.fn = ((void **)&rk.table)[p];
-            sweep_batch(&rk, dd, s, n, span, modes[m].cold, 1);
-            int nall = nk;
-            memcpy(every, ks, (size_t)nall * sizeof *ks);
-            reach_off(every, nall, 1);
-            nk = 0;
-
-            for (int i = 0; i < nall; i++) {
-                if (!every[i]->off) {
-                    ks[nk++] = every[i];
-                }
-            }
-
-            for (int i = 0; i < nk; i++) {
-                sweep_batch(ks[i], dd, s, n, span, modes[m].cold, 1);
-                best[i] = 1e300;
-            }
-
-            size_t few = llc_bytes() / 8 / ((n + 4095) & ~(size_t)4095), same = sweep_count(p, modes[m].mode, n);
-            same = modes[m].cold == 3 && same > few ? few + !few : same;
-            reseed("sweep,%s,%s,%zu", PN[p], modes[m].mode, n);
-
-            for (int i = 0; i < nk; i++) {
-                calls[i] = same;
-            }
-
-            int order[1024];
-
-            int ref = kernel_reference(ks, nk);
-
-            for (int r = 0; r < passes; r++) {
-                for (int i = 0; i < nk; i++) {
-                    order[i] = i;
-                }
-
-                for (int i = nk - 1; i > 0; i--) {
-                    int j = (int)(rnd() % (unsigned)(i + 1)), t = order[i];
-                    order[i] = order[j];
-                    order[j] = t;
-                }
-
-                for (int i = 0; i < nk; i++) {
-                    int x = order[i];
-                    double t = sweep_batch(ks[x], dd, s, n, span, modes[m].cold, calls[x]);
-                    ks[x]->s[r] = t;
-                    best[x] = t < best[x] ? t : best[x];
-                }
-            }
-
-            for (int i = 0; i < nk; i++) {
-                paired(ks[i]->s, ks[ref]->s, passes, ks[i]->pq);
-            }
-
-            for (int pair = 0; pair < 2; pair++) {
-                w = (size_t)snprintf(line, sizeof line, "%s,%s,%s,%zu", pair ? "QW" : "SW", PN[p], modes[m].mode, n);
-
-                for (int i = 0, at = 0; i < nall && w < sizeof line - 32; i++) {
-                    const char *v = every[i]->off ? "" : pair ? pair_text(ks[at]->pq, b, sizeof b) : num(best[at], b, sizeof b);
-                    at += !every[i]->off;
-                    w += (size_t)snprintf(line + w, sizeof line - w, ",%s", v);
-                }
-
-                out("%s\n", line);
-            }
-
-            fflush(stdout);
-            memcpy(ks, every, (size_t)nall * sizeof *ks);
-            nk = nall;
-        }
-    }
-
-    free(ks);
-    free(s);
-    free(d);
-    free(soil);
-}
-
 static const size_t PROBES[] = {2048, 4096, 8192, 16384};
 #define NPROBES ((int)(sizeof PROBES / sizeof *PROBES))
 
@@ -4322,7 +4181,8 @@ static void usage(void) {
     fprintf(stderr, "kbench [--cpu N] [--samples S] [--prims list] [--kernels substrings] [--exclude substrings]\n"
                     "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
                     "       [--auto [--quick] [--tty]] [--facts] [--as HEX: as a host of these facts] [--write-workload FILE]\n"
-                    "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--sweeps] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
+                    "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--grid] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
+                    "       [--tables NAMES [--ab: base against ours on the traces, alternating until decided]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's, and the base revision's if linked]\n");
     exit(2);
@@ -4331,7 +4191,7 @@ static void usage(void) {
 int main(int argc, char **argv) {
     kl_glibc_init();
     int cpu = -1, jobs = 4, list = 0, validate_only = 0, no_matrix = 0, passes = 7, plan = kl_portable && plan_args(argc, argv), quick = 0, tty = 0, facts_only = 0;
-    int sweeps_only = 0;
+    int grid_only = 0;
     const char *prims = 0, *sizespec = "full", *regimes = "thr", *trace = 0, *metafile = 0, *write_workload = 0;
     const char *a2 = "0:0,1:1,0:1,1:0,3:3,7:7,8:8,15:15,16:16,17:17,31:31,32:32,33:33,48:48,63:63,0:32,32:0,1:63,63:1,0:63,pe:pe,pe:0";
     const char *a1 = "0,1,3,7,8,15,16,17,31,32,33,48,63,pe";
@@ -4384,14 +4244,16 @@ int main(int argc, char **argv) {
             list = 1;
         } else if (!strcmp(a, "--validate-only")) {
             validate_only = 1;
-        } else if (!strcmp(a, "--sweeps")) {
-            sweeps_only = 1;
         } else if (!strcmp(a, "--grid")) {
-            sweeps_only = 2;
+            grid_only = 1;
+        } else if (!strcmp(a, "--ab")) {
+            ab_mode = 1;
         } else if (!strcmp(a, "--no-matrix")) {
             no_matrix = 1;
         } else if (OPT("--traces")) {
             tfilter = v;
+        } else if (OPT("--tables")) {
+            tabfilter = v;
         } else if (OPT("--write-workload")) {
             write_workload = v;
         } else if (!strcmp(a, "--auto")) {
@@ -4547,16 +4409,10 @@ int main(int argc, char **argv) {
     memset(bufB, 1, bufcap);
     out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu\n");
 
-    if (sweeps_only) {
+    if (grid_only) {
         want_libs = 1;
         build_tables();
-
-        if (sweeps_only == 2) {
-            grid(quick);
-        } else {
-            sweeps(passes, quick);
-        }
-
+        grid(quick);
         no_matrix = no_trace = 1;
     }
 

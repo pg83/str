@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 import argparse
-import csv
-import glob
 import gzip
 import json
-import math
 import subprocess
 import sys
 import threading
@@ -12,30 +9,24 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-sys.path.insert(0, str(HERE))
-from libs import TRACES as TRACE_NAMES, sign_rank
-
-TRACES = ['--no-matrix', '--mixed', '--exclude', '.t,alt/']
-BINARIES = {'ord1': ROOT / '.build/lab/kbench-base', 'ord2': ROOT / '.build/lab/kbench-base-first'}
+BINARY = ROOT / '.build/lab/kbench-base'
 
 
-def runpy(tag, host, binary, args):
-    cmd = [sys.executable, str(HERE / 'run.py'), '--tag', tag, '--hosts', host, '--binary', str(binary), '--'] + args
+def runpy(tag, host, args):
+    cmd = [sys.executable, str(HERE / 'run.py'), '--tag', tag, '--hosts', host, '--binary', str(BINARY), '--'] + args
     return subprocess.run(cmd, capture_output=True, text=True).stdout.strip().split('\n')[-1]
 
 
 def config_of(tag, host):
-    runpy('%s-config' % tag, host, BINARIES['ord1'], ['--validate-only'])
+    runpy('%s-config' % tag, host, ['--validate-only'])
     return json.loads((ROOT / '.lab' / ('%s-config' % tag) / host / 'meta.json').read_text())['ours_config']
 
 
 def cmd_run(args):
     def one(host):
         config = config_of(args.tag, host)
-        kernels = ['--kernels', 'ours/%s,base/%s' % (config, config)]
-        for i in range(1, args.runs + 1):
-            for order, binary in BINARIES.items():
-                print('%s %s %d: %s' % (host, order, i, runpy('%s-%s-%d' % (args.tag, order, i), host, binary, TRACES + kernels)), flush=True)
+        ab = ['--no-matrix', '--mixed', '--traces', 'mixed', '--tables', 'ours/%s,base/%s' % (config, config), '--ab']
+        print('%s: %s' % (host, runpy(args.tag, host, ab)), flush=True)
     threads = [threading.Thread(target=one, args=(h,)) for h in args.hosts.split(',')]
     for t in threads:
         t.start()
@@ -44,35 +35,20 @@ def cmd_run(args):
     return 0
 
 
-def read(path, ours, base):
-    got = {}
-    with gzip.open(path, 'rt') as f:
-        for r in csv.DictReader(f):
-            if r['prim'] == 'QT' and r['n'] in (ours, base) and r['regime'] in TRACE_NAMES and (r['scenario'] == 'lib') == (r['regime'] == 'mixed'):
-                got.setdefault(r['regime'], {})[r['n']] = math.log1p(float(r['align'].split(':')[0]) / 100)
-    return {t: ks[base] - ks[ours] for t, ks in got.items() if ours in ks and base in ks}
-
-
-def aim(rows):
-    return sum(rows.values()) / len(rows) if rows else 0.0
-
-
 def cmd_report(args):
-    hosts = sorted({Path(p).parent.name for p in glob.glob(str(ROOT / '.lab' / ('%s-ord*' % args.tag) / '*' / 'out.csv.gz'))})
-    for host in hosts:
-        meta = sorted(glob.glob(str(ROOT / '.lab' / ('%s-ord1-1' % args.tag) / host / 'meta.json')))
-        config = json.loads(Path(meta[0]).read_text())['ours_config']
-        ours, base = 'ours/' + config, 'base/' + config
-        runs = [rows for rows in (read(path, ours, base) for path in sorted(glob.glob(str(ROOT / '.lab' / ('%s-ord*' % args.tag) / host / 'out.csv.gz')))) if rows]
-        per = [aim(rows) for rows in runs]
-        keys = set.intersection(*[set(r) for r in runs])
-        median = {k: sorted(r[k] for r in runs)[len(runs) // 2] for k in keys}
-        k = sign_rank(len(per))
-        srt = sorted(per)
-        verdict = 'not told' if not k else 'ours ahead' if srt[k - 1] > 0 else 'base ahead' if srt[-k] < 0 else 'not told'
-        print('%s (%s), %d runs, %d traces: base over ours, the geometric mean over the traces %+.2f%%; by the runs at 90%%: %s'
-              % (host, config, len(runs), len(median), 100 * math.expm1(aim(median)), verdict))
-        print('   by trace: %s' % '; '.join('%s %+.1f%%' % (key, 100 * math.expm1(v)) for key, v in sorted(median.items(), key=lambda kv: kv[1])))
+    for path in sorted((ROOT / '.lab' / args.tag).glob('*/out.csv.gz')):
+        with gzip.open(path, 'rt') as f:
+            lines = [line.rstrip('\n').split(',') for line in f if line.startswith(('ABK,', 'AB,'))]
+        head = next((x for x in lines if x[0] == 'ABK'), None)
+        looks = [x for x in lines if x[0] == 'AB']
+        if not head or not looks:
+            print('%s: no A/B' % path.parent.name)
+            continue
+        last = looks[-1]
+        print('%s, the %s trace, %s (left) against %s (right): %s after %s runs a side; ours against base %+.2f%%'
+              % (path.parent.name, head[1], head[2], head[3], last[6] if last[6] != '-' else 'undecided', last[2], float(last[3])))
+        for x in looks:
+            print('   %4s runs: %+.3f%%, p(ours faster) %s, p(ours slower) %s' % (x[2], float(x[3]), x[4], x[5]))
     return 0
 
 
@@ -82,7 +58,6 @@ def main():
     r = sub.add_parser('run')
     r.add_argument('--tag', required=True)
     r.add_argument('--hosts', default='local,lab1,lab2,lab3')
-    r.add_argument('--runs', type=int, default=3)
     p = sub.add_parser('report')
     p.add_argument('--tag', required=True)
     args = ap.parse_args()

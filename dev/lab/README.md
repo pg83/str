@@ -18,7 +18,7 @@ dev/lab/run.py --tag lib-1 -- --prims none --no-matrix --libs   # whole librarie
 dev/lab/libs.py 'lib-*'                             # the platform x library table, glibc = 1
 dev/lab/run.py --tag h-1 --hosts lab3 -- --prims none --no-matrix --libs --hybrid --pmu cycles,branch-misses,r0479
                                                     # ours with each function glibc's in the mix; counters per call
-ix run lib/c bld/compiler -- python3 dev/lab/base.py HEAD   # .build/lab/kbench-base and kbench-base-first: ours and HEAD's in one binary, in both link orders
+ix run lib/c bld/compiler -- python3 dev/lab/base.py HEAD   # .build/lab/kbench-base: ours and HEAD's in one binary
 dev/lab/run.py --tag ab-1 --binary .build/lab/kbench-base -- --prims none --no-matrix --libs && dev/lab/libs.py 'ab-*'
 dev/lab/split.py .build/lab/workload.bin .lab/split.bin --traces memset --edges 0,128,256,512,4096
 dev/lab/run.py --tag s-1 --trace .lab/split.bin -- --prims memset --no-matrix   # a trace per size bucket
@@ -285,11 +285,15 @@ and trace makes into each slot (R and RT lines), not every row where its
 variant was measured: the bench measures a function's every variant in every
 cell of it, and a two-byte set's kernel judged on the one-byte cells (whose
 loss came from the entry) tied with its rival there and kept the kernel
-twice as slow on two-byte sets. A table is taken against the gated one by
-the same aim on an A/B of both in one binary (`dev/lab/accept.py run --tag T`,
-both link orders, the cells to 16 KiB, the long inputs and the traces;
-`dev/lab/accept.py report --tag T`, the aim's terms per machine and a sign
-test over the runs). A new output
+twice as slow on two-byte sets. A table is taken against the base on the
+mixed trace alone, as dev/perf.py of ../ay compares two binaries
+(`dev/lab/accept.py run --tag T`, then `report --tag T`): kbench-base
+runs the full mixed trace through base's table and ours alternately, in
+blocks of four, LRRL or RLLR at random, one unmeasured block first; a
+block gives log(ours/base) as the mean of its two runs of each; at 30, 46,
+70, 106 and 120 runs a side a one-sided sign-flip permutation test (every
+flip up to 20 blocks, 200000 drawn flips past them) at 0.05/5 a look says
+ours faster or slower and stops, or at 120 says the same (AB lines). A new output
 in `fleet/` (`fleet.py add`) is new tables at the next build. From 2026-12-02
 `fleet/` has the four lab machines' outputs alone: the others' (plan 1) were
 of another table's slots, and 22 of them failed their own same-code check
@@ -412,9 +416,9 @@ for those, one static binary with its plan built in:
 ./strbench > strbench.txt                          # there: some 6 to 15 minutes, stdout the results
 ./strbench --quick > q.txt                         # a short plan, to see that it runs
 dev/lab/strbench.py check strbench.txt             # back here: whole? (lines, bytes, CRC-32 of its E line)
-dev/lab/strbench.py report strbench.txt            # the host, the libraries on the workload, the tuned table, the large blocks
+dev/lab/strbench.py report strbench.txt            # the host, the validation, the mixed trace, the entries' places
 dev/lab/strbench.py import strbench.txt --tag sb-1 --host epyc-9654   # .lab/sb-1/epyc-9654/, as run.py leaves a run
-dev/lab/report.py sb-1 --hosts epyc-9654; dev/lab/tune.py sb-1 --hosts epyc-9654; dev/lab/libs.py sb-1 --hosts epyc-9654
+dev/lab/report.py sb-1 --hosts epyc-9654; dev/lab/libs.py sb-1 --hosts epyc-9654
 ```
 
 What it is made of, so that one binary runs anywhere and its numbers mean
@@ -467,9 +471,8 @@ strbench makes for itself has no call above 4 KiB (the 1% of memcpy,
 memmove and memset calls that were, 0.5 to 8 MiB long, took 40 to 56% of
 those traces' time; the classes they reach are the grid's); the lab's
 workload.bin, which run.py and accept.py run, is the full one, those calls
-in their traces: a table is accepted on the full traces alone, ours
-against the base in one binary, by the geometric mean over the traces. The
-matrix of cells, the sweeps and the tuned table are gone from the plan. The
+in their traces. The matrix of cells, the sweeps and the tuned table are
+gone from the plan, the sweeps from kbench too. The
 items below are the plan up to 24:
 
 1. **the host**: cpuid's every leaf and subleaf, xgetbv, uname without the

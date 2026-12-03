@@ -28,15 +28,14 @@ class Run:
         self.text = data.decode('utf-8', 'replace')
         self.facts, self.cpuid, self.kernels, self.phases = {}, [], [], []
         self.rows = {'main': [], 'second': []}
-        self.tuned = {}
         self.mixed = {'main': [], 'second': []}
         self.reach = {}
         self.trace_reach = {}
-        self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
-        self.paired, self.sweep_paired, self.trace_paired = [], [], {'main': {}, 'second': {}}
+        self.matrix, self.version, self.build, self.end = [], None, None, None
+        self.paired, self.trace_paired = [], {'main': {}, 'second': {}}
         self.grid = []
         self.phase_load = {}
-        where, phase, kernels_of, sweep_of, grid_of = 'main', '', {}, {}, {}
+        where, phase, kernels_of, grid_of = 'main', '', {}, {}
         body = data
         for raw in data.splitlines(keepends=True):
             line = raw.decode('utf-8', 'replace').rstrip('\n')
@@ -65,10 +64,6 @@ class Run:
                 self.kernels.append({'name': f[4], 'origin': f[3], 'prim': f[2], 'needs': int(f[5], 16), 'status': int(f[6]), 'why': f[7] if len(f) > 7 else ''})
             elif line.startswith(HEADER):
                 where = line.split(',')[11] if line.count(',') > 10 else 'main'
-            elif kind == 'T':
-                self.tuned.setdefault(where, ['', [], []])[0] = line.split(',', 2)[2]
-            elif kind == 'TS':
-                self.tuned.setdefault(where, ['', [], []])[1].append(line.split(',')[1:])
             elif kind == 'MK':
                 f = line.split(',')
                 kernels_of[f[1]] = f[3:]
@@ -83,12 +78,6 @@ class Run:
                     if v:
                         med, half = v.split(':')
                         self.paired.append((f[1], f[2], f[3], int(f[4]), f[5], k, float(med) / 100, None if half == '-' else float(half) / 100))
-            elif kind == 'QW':
-                f = line.split(',')
-                for k, v in zip(sweep_of.get((f[1], f[2]), []), f[4:]):
-                    if v:
-                        med, half = v.split(':')
-                        self.sweep_paired.append((f[1], f[2], int(f[3]), k, float(med) / 100, None if half == '-' else float(half) / 100))
             elif kind == 'QT':
                 f = line.split(',')
                 prim, trace, k, v = f[1], f[2], ','.join(f[3:-1]), f[-1]
@@ -103,9 +92,6 @@ class Run:
             elif kind == 'RT':
                 _, trace, _, calls = line.split(',', 3)
                 self.trace_reach[trace] = {x.split('=')[0]: int(x.split('=')[1]) for x in calls.split(';') if x}
-            elif kind == 'SK':
-                f = line.split(',')
-                sweep_of[(f[1], f[2])] = f[4:]
             elif kind == 'GK':
                 f = line.split(',')
                 grid_of[(f[1], int(f[2]))] = f[4:]
@@ -113,17 +99,10 @@ class Run:
                 f = line.split(',')
                 for k, v in zip(grid_of.get((f[1], int(f[2])), []), f[5:]):
                     self.grid.append((f[1], int(f[2]), k, float(v)))
-            elif kind == 'SW':
-                f = line.split(',')
-                for k, v in zip(sweep_of.get((f[1], f[2]), []), f[4:]):
-                    if v:
-                        self.sweeps.append((f[1], f[2], int(f[3]), k, float(v)))
             elif line.count(',') >= 10 and not kind.isupper():
                 f = next(csv.reader([line]))
                 row = dict(zip(HEADER.split(','), f))
-                if phase.startswith('the tuned table'):
-                    self.tuned.setdefault(where, ['', [], []])[2].append(row)
-                elif phase.startswith('the candidates on the mixed trace'):
+                if phase.startswith('the candidates on the mixed trace'):
                     self.mixed[where][-1][row['kernel']] = (float(row['min_ns']), float(row['med_ns']))
                 else:
                     self.rows[where].append(row)
@@ -193,13 +172,9 @@ def cmd_import(args):
         w.writerow(HEADER.split(','))
         for row in r.rows[where]:
             w.writerow([row[k] for k in HEADER.split(',')])
-        for row in r.tuned.get(where, ['', [], []])[2]:
-            w.writerow([row[k] if k != 'scenario' else row[k] + '/tuned' for k in HEADER.split(',')])
         if where == 'main':
             for prim, scen, regime, n, align, k, v in r.matrix:
                 w.writerow([prim, scen, regime, n, align, k, v, v, 0, 0, ''])
-            for prim, mode, n, k, v in r.sweeps:
-                w.writerow([prim, 'sweep:' + mode, 'sweep', n, '-', k, v, v, 0, 0, ''])
         with gzip.open(out / 'out.csv.gz', 'wt') as f:
             f.write(buf.getvalue())
         f = r.facts
@@ -247,12 +222,6 @@ def cmd_report(args):
             print('   -- %s cpu: the mixed trace, ns a call net of the stand, and to glibc' % where)
             for k, v in sorted(mixed.items(), key=lambda kv: kv[1]):
                 print('      %-28s %7.3f  %s' % (k, v, '%.3f' % (v / g) if g else '-'))
-            spec, ts, trows = r.tuned.get(where, ['', [], []])
-            tuned = net(trows, 'mixed')
-            g = tuned.get('glibc/dispatch')
-            print('   -- the tuned table: %s; the mixed trace again, net, and to glibc' % (spec or 'none'))
-            for k, v in sorted(tuned.items(), key=lambda kv: kv[1]):
-                print('      %-28s %7.3f  %s' % (k, v, '%.3f' % (v / g) if g else '-'))
         rows = r.rows['main']
         cfg = f.get('ours.config', '')
         own = {(row['prim'], row['kernel']): float(row['med_ns']) for row in rows if row['prim'] != 'lib' and row['scenario'] == 'trace:' + row['prim']}
@@ -268,16 +237,6 @@ def cmd_report(args):
                 best_a = min((c, a) for c, a in zip(cells, alts) if c) if any(cells) else (None, None)
                 print('      %-8s %-32s %8.3f' % (prim, f.get('ours.slot.' + prim, '?'), shipped) +
                       ''.join('%8s' % ('%.3f' % (c / shipped) if c else '-') for c in cells) + '   %s' % (best_a[1] or '-'))
-        best = collections.defaultdict(dict)
-        for prim, mode, n, k, v in r.sweeps:
-            best[(prim, mode, n)][k] = v
-        if best:
-            ours = 'ours/' + f.get('ours.config', '')
-            print('   -- large blocks, GB/s: ours as dispatched, glibc as dispatched, the best kernel')
-            for (prim, mode, n), ks in sorted(best.items()):
-                k, v = min(ks.items(), key=lambda kv: kv[1])
-                o, g = ks.get(ours), ks.get('glibc/' + f.get('glibc.' + prim, ''))
-                print('      %-7s %-9s %9d  ours %6.1f  glibc %6.1f  best %6.1f %s' % (prim, mode, n, n / o if o else 0, n / g if g else 0, n / v, k))
         print()
     return 0
 
