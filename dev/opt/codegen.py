@@ -9,7 +9,7 @@ FLAG_READERS = {'cmov', 'set', 'adc', 'sbb', 'j'}
 
 def peephole(mf):
     for b in mf.blocks:
-        live = False
+        live = b.flags_out
         for i in reversed(b.ins):
             if i.op in FLAG_READERS or i.cc is not None and i.op != 'j' and i.kind != 'jcc':
                 live = True

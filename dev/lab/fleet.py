@@ -117,7 +117,7 @@ def facts_of(u):
     return host & ~SSE42 if u.brand.startswith('VirtualApple') else host
 
 
-SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2'), 'fill_probe': ('fill_probe_avx2',), 'copy_probe': ('copy_no_probe_avx2',)}
+SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2', 'strcspn_avx2_flags'), 'fill_probe': ('fill_probe_avx2',), 'copy_probe': ('copy_no_probe_avx2',)}
 PLACED = {'fill_probe': 'fill', 'copy_probe': 'copy_no'}
 NEVER = 2 ** 64 - 1
 

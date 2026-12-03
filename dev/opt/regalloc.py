@@ -246,7 +246,7 @@ def dead_code(mf):
         _, live_out = liveness(mf)
         for b in mf.blocks:
             live = set(live_out[b])
-            flags = False
+            flags = b.flags_out
             kept = []
             for i in reversed(b.ins):
                 defs = i.defs()

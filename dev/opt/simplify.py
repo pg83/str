@@ -543,6 +543,11 @@ class Simplifier:
             idx = self.new(op, 'vop', list(args), I32, **attrs)
             below = self.new(op, 'icmp', [idx, self.fn.const(I32, 16)], I1, pred='ult')
             return self.new(op, 'zext', [below], op.ty)
+        if name in ('cmpistra', 'cmpistrz') and self.fn.attrs.get('string_flags'):
+            attrs = dict(op.attrs)
+            attrs['name'] = 'cmpistri'
+            idx = self.new(op, 'vop', list(args), I32, **attrs)
+            return self.new(op, 'vop', [idx] + list(args), op.ty, name='cmpflag', flag=name[-1])
         if name == 'andnot' and args[0] is args[1]:
             return self.fn.const(op.ty, bytes(op.ty.size))
         if name == 'andnot' and args[0].const is not None and args[0].const == bytes(op.ty.size):

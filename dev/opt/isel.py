@@ -92,7 +92,7 @@ class ISel:
         self.pending_late = set()
         self.addr_here = {}
         self.cmp_ins, self.cmp_cc = {}, {}
-        self.block_of = {}
+        self.block_of, self.last_mblock, self.str_key, self.saved_flags = {}, {}, {}, {}
         self.skip = set()
         self.addr_only = set()
         self.constants = {}
@@ -340,8 +340,11 @@ class ISel:
                     u = op.result.uses[0]
                     if u.kind in ('or', 'xor') and self.uses_at[u][0] is b and u.args[1] is op.result and u.args[0] is not op.result:
                         self.skip.add(op)
-                if op.kind == 'vop' and op.attrs['name'] in ('cmpistra', 'cmpistrc', 'cmpistrz', 'testz') and op.result.uses and all(
+                if op.kind == 'vop' and op.attrs['name'] in ('cmpistra', 'cmpistrc', 'cmpistrz', 'cmpflag', 'testz') and op.result.uses and all(
                         u.kind == 'icmp' and self.uses_at[u][0] is b and u.args[1].const is not None and u in self.skip for u in op.result.uses):
+                    self.skip.add(op)
+                if op.kind == 'vop' and op.attrs['name'] == 'cmpistri' and op.result.uses \
+                        and all(u.kind == 'vop' and u.attrs['name'] == 'cmpflag' for u in op.result.uses):
                     self.skip.add(op)
 
     def logic_tree(self, v, b):
@@ -563,6 +566,7 @@ class ISel:
                     self.select(op)
             self.phi_copies(b)
             self.terminator(b.term)
+            self.last_mblock[b] = self.block
         self.mf.constants = self.constants
         self.mf.vreg_clean32 = self.clean32
         return self.mf
@@ -748,6 +752,7 @@ class ISel:
         if op in self.skip and op.kind in ('and', 'or') and v.ty is I1:
             a, b = op.args
             mid = self.mf.block(self.block.name + '.c')
+            mid.only_pred = self.block
             if op.kind == 'and':
                 self.branch(a, mid, no, weights)
             else:
@@ -789,7 +794,10 @@ class ISel:
         a, b = op.args
         pred = op.attrs['pred']
         bits = max(a.ty.bits, 8)
-        if a.op.kind == 'vop' and a.op.attrs['name'] == 'cmpistri' and b.const == 16 and pred in ('ult', 'uge') \
+        if self.fn.attrs.get('string_flags'):
+            if b.const == 16 and pred in ('ult', 'uge', 'ne', 'eq') and a.op.kind == 'vop' and a.op.attrs['name'] == 'cmpistri' and self.flags_of('c', *a.op.args):
+                return 'b' if pred in ('ult', 'ne') else 'ae'
+        elif a.op.kind == 'vop' and a.op.attrs['name'] == 'cmpistri' and b.const == 16 and pred in ('ult', 'uge') \
                 and a.op in self.cmp_ins and a.op.block is self.fn_block:
             ins = self.cmp_ins[a.op]
             for later in reversed(self.block.ins):
@@ -863,8 +871,58 @@ class ISel:
         at = self.uses_at[op]
         return all(u is op or self.uses_at.get(u, (None, 0))[0] is at[0] and self.uses_at[u][1] < at[1] for u in v.uses)
 
+    def only_pred(self, mb):
+        if mb.only_pred is not None:
+            return mb.only_pred
+        b = mb.source
+        if b is not None and self.block_of.get(b) is mb and len(self.preds.get(b, ())) == 1:
+            return self.last_mblock.get(self.preds[b][0])
+        return None
+
+    def string_source(self, flag, a, b, imm, save=True):
+        mb, chain, clobbered = self.block, [], False
+        cc = {'a': 'a', 'c': 'b', 'z': 'e'}[flag]
+        while mb is not None and len(chain) < 8:
+            for at in range(len(mb.ins) - 1, -1, -1):
+                later = mb.ins[at]
+                if later in self.str_key:
+                    pa, pb, pimm = self.str_key[later]
+                    if flag == 'z' and pb is b and (pimm ^ imm.const) & 1 == 0 or pa is a and pb is b and (pimm ^ imm.const) & 0x3f == 0:
+                        if not clobbered:
+                            for c in chain:
+                                c.flags_out = True
+                            return 'live', cc
+                        if not save or mb.loop_depth > self.block.loop_depth:
+                            return None
+                        key = (later, cc)
+                        if key not in self.saved_flags:
+                            r = Reg(self.new('gpr'), 8)
+                            mb.ins.insert(at + 1, Ins('set', [r], 'w', cc=cc, kind='setcc'))
+                            self.saved_flags[key] = r
+                        return 'saved', self.saved_flags[key]
+                    clobbered = True
+                elif later.op in FLAG_WRITERS or FLAGS in later.imp_def or later.kind in ('call', 'cmp'):
+                    clobbered = True
+            mb = self.only_pred(mb)
+            chain.append(mb)
+        return None
+
+    def flags_of(self, flag, a, b, imm):
+        return self.string_source(flag, a, b, imm, save=False) is not None
+
     def string_flags(self, op):
         name = op.attrs['name']
+        if name == 'cmpflag' or name in ('cmpistra', 'cmpistrc', 'cmpistrz') and self.fn.attrs.get('string_flags'):
+            flag = op.attrs['flag'] if name == 'cmpflag' else name[-1]
+            a, b, imm = op.args[-3:]
+            got = self.string_source(flag, a, b, imm)
+            if got is None:
+                self.pcmpistr(op, 'pcmpistri', [a, b, imm])
+                return {'a': 'a', 'c': 'b', 'z': 'e'}[flag]
+            if got[0] == 'saved':
+                self.emit('test', got[1], got[1], acc='r r', kind='cmp')
+                return 'ne'
+            return got[1]
         if name == 'testz':
             a, b = op.args
             self.emit('vptest' if self.vex else 'ptest', self.reg(a), self.operand(b, allow_imm=False), acc='r r', kind='cmp')
@@ -878,6 +936,7 @@ class ISel:
         ins = self.emit(m, self.reg(a), self.operand(b, allow_imm=False), Imm(imm.const & 0xff, 8), acc='r r r')
         ins.imp_def = {'rcx'} if mnemonic == 'pcmpistri' else {'v0'}
         ins.imp_def.add(FLAGS)
+        self.str_key[ins] = (a, b, imm.const)
         return ins
 
 
@@ -1537,6 +1596,19 @@ class ISel:
         if name == 'stream':
             addr, v = args
             self.emit('vmovntdq' if self.vex else 'movntdq', self.mem_operand(addr, v.ty.size), self.reg(v), acc='w r')
+            return
+        if name == 'cmpflag':
+            idx, a, b, imm = args
+            got = self.string_source(op.attrs['flag'], a, b, imm)
+            dst = Reg(self.define(op.result).r, 32)
+            if got is not None and got[0] == 'saved':
+                self.emit('movzb', dst, got[1], acc='w r')
+            else:
+                if got is None:
+                    self.pcmpistr(op, 'pcmpistri', [a, b, imm])
+                self.emit('set', Reg(dst.r, 8), cc={'a': 'a', 'c': 'b', 'z': 'e'}[op.attrs['flag']], acc='w', kind='setcc')
+                self.emit('movzb', dst, Reg(dst.r, 8), acc='w r')
+            self.clean32.add(dst.r)
             return
         if name in ('cmpistri', 'cmpistra', 'cmpistrc', 'cmpistrz'):
             ins = self.pcmpistr(op, 'pcmpistri', args)

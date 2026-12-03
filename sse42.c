@@ -30,7 +30,7 @@ static size_t strspn_pcmpistri(const u8 *s, __m128i set) {
     }
 }
 
-static size_t strcspn_pcmpistri(const u8 *s, __m128i set) {
+ALWAYS_INLINE size_t strcspn_pcmpistri(const u8 *s, __m128i set) {
     size_t valid;
     __m128i head = load_head16(s, &valid);
     unsigned i = cspn_index(set, head);
@@ -77,7 +77,7 @@ static size_t strspn_pcmpistrm32(const u8 *s, __m128i set1, __m128i set2) {
     }
 }
 
-static size_t strcspn_pcmpistrm32(const u8 *s, __m128i set1, __m128i set2) {
+ALWAYS_INLINE size_t strcspn_pcmpistrm32(const u8 *s, __m128i set1, __m128i set2) {
     size_t valid;
     __m128i head = load_head16(s, &valid);
     unsigned i = cspn2_index(set1, set2, head);
@@ -116,7 +116,7 @@ size_t strspn_sse42(const char *str, const char *accept) {
     return strspn_table_sse2(s, set);
 }
 
-size_t strcspn_sse42(const char *str, const char *reject) {
+ALWAYS_INLINE size_t cspn_sse42(const char *str, const char *reject) {
     const u8 *s = (const u8 *)str, *set = (const u8 *)reject;
     __m128i set1, set2;
 
@@ -135,4 +135,12 @@ size_t strcspn_sse42(const char *str, const char *reject) {
     }
 
     return strcspn_table_sse2(s, set);
+}
+
+size_t strcspn_sse42(const char *str, const char *reject) {
+    return cspn_sse42(str, reject);
+}
+
+size_t strcspn_sse42_flags(const char *str, const char *reject) {
+    return cspn_sse42(str, reject);
 }

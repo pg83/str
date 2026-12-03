@@ -151,7 +151,7 @@ class Facts:
             name = op.attrs['name']
             if name in ('cmpistri',):
                 hi = 16
-            elif name in ('cmpistra', 'cmpistrc', 'cmpistrz', 'testz'):
+            elif name in ('cmpistra', 'cmpistrc', 'cmpistrz', 'cmpflag', 'testz'):
                 hi = 1
             elif name == 'movemask8':
                 hi = (1 << (op.args[0].ty.bits // 8)) - 1

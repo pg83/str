@@ -203,6 +203,7 @@ class MBlock:
         self.ins, self.succs = [], []
         self.freq, self.loop_depth, self.loop_header, self.align = 1.0, 0, False, 0
         self.loops = frozenset()
+        self.only_pred, self.flags_out = None, False
 
     def __repr__(self):
         return self.name

@@ -82,7 +82,7 @@ def classify_derived(sym, source):
 def slot_of(sym):
     unit, _, plain = sym.rpartition('.')
     for s in sorted(SLOTS, key=len, reverse=True):
-        m = re.match(r'^%s_(sse2|sse42|avx2|evex|evex512|rep)(_jcc)?$' % s, plain)
+        m = re.match(r'^%s_(sse2|sse42|avx2|evex|evex512|rep)(_(?!jcc$)[a-z0-9]+)?(_jcc)?$' % s, plain)
         if m:
             if unit == 'jcc':
                 return s, ISA_NEEDS[m.group(1)], 0, plain + '_jcc'

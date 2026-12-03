@@ -247,12 +247,20 @@ ALWAYS_INLINE size_t set_scan(const char *str, const char *setstr, int members) 
     return truffle_scan_long(from, s, set, members);
 }
 
-size_t strcspn_avx2(const char *str, const char *reject) {
+ALWAYS_INLINE size_t cspn_avx2(const char *str, const char *reject) {
     if (!reject[0]) {
         return str_strlen(str);
     }
 
     return set_scan(str, reject, 1);
+}
+
+size_t strcspn_avx2(const char *str, const char *reject) {
+    return cspn_avx2(str, reject);
+}
+
+size_t strcspn_avx2_flags(const char *str, const char *reject) {
+    return cspn_avx2(str, reject);
 }
 
 size_t strspn_avx2(const char *str, const char *accept) {
