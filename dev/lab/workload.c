@@ -183,8 +183,6 @@ static double py_round(double x) {
 #define DST_SIZE (2u << 20)
 #define RECORDS (1u << 18)
 #define PER_FUNCTION (1u << 17)
-#define LARGE 4096
-#define TAIL_MAX (8u << 20)
 #define BIG (16u << 20)
 
 enum { O_MEMCPY, O_MEMMOVE, O_MEMMOVE_OVL, O_MEMSET, O_MEMCMP, O_STRLEN, O_STRCPY, O_STRCAT, O_STRCMP, O_STRSPN, O_STRCSPN, O_MEMCHR, O_MEMCPY_DST,
@@ -222,7 +220,7 @@ typedef struct { uint64_t n, a, b, c; } Obj;
 typedef struct { Obj *v; size_t len, cap; } Objs;
 
 typedef struct {
-    Rng rng, tail;
+    Rng rng;
     Pool src, dst, cat;
     uint64_t sets[5];
     Objs memcmp_, strlen_, strcmp_, strspn_, memchr_, strcat_, strncat_, strsep_, strtok_, strstr_, strcspn_;
@@ -554,27 +552,6 @@ static WRec body(Gen *g, int op) {
     }
 }
 
-static WRec record(Gen *g, int op) {
-    WRec q = body(g, op);
-
-    if (op == O_MEMCPY || op == O_MEMMOVE || op == O_MEMSET) {
-        if (rnd_random(&g->tail) < 0.01) {
-            double x = 4096 / (1 - rnd_random(&g->tail));
-            uint64_t n = x >= (double)TAIL_MAX ? TAIL_MAX : x > 4097 ? (uint64_t)x : 4097;
-            uint64_t a = SRC_SIZE + below(&g->tail, BIG - n), b = DST_SIZE + below(&g->tail, BIG - n);
-            q.op = (uint8_t)op;
-            q.n = (uint32_t)n;
-            q.b = b;
-
-            if (op != O_MEMSET) {
-                q.a = a;
-            }
-        }
-    }
-
-    return q;
-}
-
 static WTrace *trace(Workload *w, const char *name, uint64_t count) {
     WTrace *t = &w->traces[w->ntraces++];
     snprintf(t->name, sizeof t->name, "%s", name);
@@ -587,7 +564,6 @@ int workload_generate(Workload *w) {
     Gen *g = calloc(1, sizeof *g);
     memset(w, 0, sizeof *w);
     rng_seed(&g->rng, 1);
-    rng_seed(&g->tail, 1001);
     g->src = (Pool){calloc(1, SRC_SIZE), SRC_SIZE, 0};
     g->dst = (Pool){calloc(1, DST_SIZE), DST_SIZE, 0};
     g->cat = (Pool){calloc(1, DST_SIZE), DST_SIZE, 0};
@@ -620,7 +596,7 @@ int workload_generate(Workload *w) {
     }
 
     for (uint64_t i = 0; i < RECORDS; i++) {
-        mixed->recs[i] = record(g, mixed->recs[i].op);
+        mixed->recs[i] = body(g, mixed->recs[i].op);
     }
 
     for (int m = 0; m < NMIX; m++) {
@@ -628,7 +604,7 @@ int workload_generate(Workload *w) {
         WTrace *t = trace(w, MIX[m].name, count);
 
         for (uint64_t i = 0; i < count; i++) {
-            t->recs[i] = record(g, MIX[m].op);
+            t->recs[i] = body(g, MIX[m].op);
         }
     }
 
@@ -743,34 +719,6 @@ int workload_generate(Workload *w) {
     }
 
     free(one.v);
-    static const char *const larges[] = {"memcpy", "memmove", "memset"};
-
-    for (int l = 0; l < 3; l++) {
-        const WTrace *from = 0;
-        uint64_t n = 0;
-        char name[32];
-
-        for (int t = 0; t < w->ntraces; t++) {
-            if (!strcmp(w->traces[t].name, larges[l])) {
-                from = &w->traces[t];
-            }
-        }
-
-        for (uint64_t i = 0; i < from->count; i++) {
-            n += from->recs[i].n >= LARGE;
-        }
-
-        snprintf(name, sizeof name, "%s_large", larges[l]);
-        WTrace *big = trace(w, name, n);
-        n = 0;
-
-        for (uint64_t i = 0; i < from->count; i++) {
-            if (from->recs[i].n >= LARGE) {
-                big->recs[n++] = from->recs[i];
-            }
-        }
-    }
-
     w->src = g->src.data;
     w->src_size = SRC_SIZE;
     w->dst = g->dst.data;

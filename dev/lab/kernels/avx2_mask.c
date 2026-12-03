@@ -46,7 +46,7 @@ static inline void *copy_mid(u8 *d, const u8 *s, size_t n) {
         return d;
     }
 
-    return str_table.copy[size_class(n)](d, s, n);
+    return str_table.copy_no[size_class(n)](d, s, n);
 }
 
 void *kl_memcpy_avx2_mask_cmp(void *dst, const void *src, size_t n) {

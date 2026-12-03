@@ -184,46 +184,44 @@ static inline void copy_128(u8 *d, const u8 *s, size_t n) {
     store16(d + n - 16, y3);
 }
 
-void *copy_128_sse2(u8 *d, const u8 *s, size_t n) {
+void *copy_no_128_sse2(u8 *d, const u8 *s, size_t n) {
     copy_128(d, s, n);
     RETURN_OPAQUE(d);
 }
 
-void *copy_back_sse2(u8 *d, const u8 *s, size_t n) {
-    return copy_backward(d, s, n);
+void *copy_of_128_sse2(u8 *d, const u8 *s, size_t n) {
+    copy_128(d, s, n);
+    RETURN_OPAQUE(d);
 }
 
-void *copy_loop_sse2(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
+void *copy_ob_128_sse2(u8 *d, const u8 *s, size_t n) {
+    copy_128(d, s, n);
+    RETURN_OPAQUE(d);
+}
 
+void *copy_no_loop_sse2(u8 *d, const u8 *s, size_t n) {
     return copy_forward(d, s, n);
 }
 
-void *copy_mid_sse2(u8 *d, const u8 *s, size_t n) {
-    if (n <= 128) {
-        copy_128(d, s, n);
-        RETURN_OPAQUE(d);
-    }
-
-    return copy_loop_sse2(d, s, n);
+void *copy_of_loop_sse2(u8 *d, const u8 *s, size_t n) {
+    return copy_forward(d, s, n);
 }
 
-void *copy_rep(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
+void *copy_ob_loop_sse2(u8 *d, const u8 *s, size_t n) {
+    return copy_backward(d, s, n);
+}
 
+void *copy_no_rep(u8 *d, const u8 *s, size_t n) {
     rep_movsb(d, s, n);
     RETURN_OPAQUE(d);
 }
 
-void *copy_nt_sse2(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
+void *copy_of_rep(u8 *d, const u8 *s, size_t n) {
+    rep_movsb(d, s, n);
+    RETURN_OPAQUE(d);
+}
 
+void *copy_no_nt_sse2(u8 *d, const u8 *s, size_t n) {
     __m128i h0 = load16(s), h1 = load16(s + 16), h2 = load16(s + 32), h3 = load16(s + 48);
     __m128i t0 = load16(s + n - 64), t1 = load16(s + n - 48), t2 = load16(s + n - 32), t3 = load16(s + n - 16);
     size_t skew = 64 - ((uintptr_t)d & 63);
@@ -253,7 +251,7 @@ void *copy_nt_sse2(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-static inline void *copy(void *dst, const void *src, size_t n) {
+void *memcpy_sse2(void *dst, const void *src, size_t n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
 
@@ -262,18 +260,29 @@ static inline void *copy(void *dst, const void *src, size_t n) {
     } else if (n <= 64) {
         copy_33_64(d, s, n);
     } else {
-        return str_table.copy[size_class(n)](d, s, n);
+        return str_table.copy_no[size_class(n)](d, s, n);
     }
 
     return dst;
 }
 
-void *memcpy_sse2(void *dst, const void *src, size_t n) {
-    return copy(dst, src, n);
-}
-
 void *memmove_sse2(void *dst, const void *src, size_t n) {
-    return copy(dst, src, n);
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+
+    if (n <= 32) {
+        copy_small(d, s, n);
+    } else if (n <= 64) {
+        copy_33_64(d, s, n);
+    } else if (overlap_back(d, s, n)) {
+        return str_table.copy_ob[size_class(n)](d, s, n);
+    } else if (overlap_forth(d, s, n)) {
+        return str_table.copy_of[size_class(n)](d, s, n);
+    } else {
+        return str_table.memcpy(dst, src, n);
+    }
+
+    return dst;
 }
 
 static inline void *fill_loop(u8 *d, __m128i v, size_t n) {

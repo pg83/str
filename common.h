@@ -47,12 +47,13 @@ struct str_table {
     void *(*strcpy_long)(u8 *d, const u8 *s, const u8 *a);
     void *(*memchr_large)(const u8 *s, u8 c, size_t n);
     size_t (*strnlen_large)(const u8 *s, const u8 *from, size_t n);
-    void *(*copy_back)(u8 *d, const u8 *s, size_t n);
     size_t (*strspn_1)(const u8 *from, const u8 *s, u8 c);
     size_t (*strspn_2)(const u8 *from, const u8 *s, u8 c0, u8 c1);
     size_t (*strcspn_1)(const u8 *from, const u8 *s, u8 c);
     size_t (*strcspn_2)(const u8 *from, const u8 *s, u8 c0, u8 c1);
-    void *(*copy[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
+    void *(*copy_no[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
+    void *(*copy_of[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
+    void *(*copy_ob[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
     void *(*fill[STR_CLASSES])(u8 *d, int c, size_t n);
     size_t scan_tables;
     size_t fill_probe;
@@ -107,7 +108,6 @@ int memcmp_large_sse2(const u8 *a, const u8 *b, size_t n);
 size_t strlen_tail_sse2(const u8 *a, const u8 *s);
 int strcmp_tail_sse2(const u8 *a, const u8 *b);
 void *strcpy_long_sse2(u8 *d, const u8 *s, const u8 *a);
-void *copy_back_sse2(u8 *d, const u8 *s, size_t n);
 size_t strspn_table_sse2(const u8 *s, const u8 *set);
 size_t strcspn_table_sse2(const u8 *s, const u8 *set);
 size_t strspn_1_sse2(const u8 *from, const u8 *s, u8 c);
@@ -138,7 +138,6 @@ int memcmp_large_avx2(const u8 *a, const u8 *b, size_t n);
 size_t strlen_tail_avx2(const u8 *a, const u8 *s);
 int strcmp_tail_avx2(const u8 *a, const u8 *b);
 void *strcpy_long_avx2(u8 *d, const u8 *s, const u8 *a);
-void *copy_back_avx2(u8 *d, const u8 *s, size_t n);
 char *strcpy_evex(char *, const char *);
 char *strcat_evex(char *, const char *);
 int strcmp_evex(const char *, const char *);
@@ -154,22 +153,42 @@ size_t strnlen_evex512(const char *, size_t);
 size_t strlen_tail_evex512(const u8 *a, const u8 *s);
 int strcmp_tail_evex512(const u8 *a, const u8 *b);
 void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *a);
-#define STR_COPY(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
+#define STR_COPY_NO(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
+#define STR_COPY_OF(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
+#define STR_COPY_OB(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
 #define STR_FILL(name, from, to) void *name(u8 *d, int c, size_t n);
-STR_COPY(copy_mid_sse2, 6, 63)
-STR_COPY(copy_128_sse2, 6, 6)
-STR_COPY(copy_loop_sse2, 7, 63)
-STR_COPY(copy_rep, 7, 63)
-STR_COPY(copy_nt_sse2, 8, 63)
-STR_COPY(copy_mid_avx2, 6, 63)
-STR_COPY(copy_128_avx2, 6, 6)
-STR_COPY(copy_256_avx2, 7, 7)
-STR_COPY(copy_loop_avx2, 8, 63)
-STR_COPY(copy_nt_avx2, 8, 63)
-STR_COPY(copy_probe_avx2, 8, 63)
-STR_COPY(copy_128_evex512, 6, 6)
-STR_COPY(copy_256_evex512, 7, 7)
-STR_COPY(copy_loop_evex512, 9, 63)
+STR_COPY_NO(copy_no_128_sse2, 6, 6)
+STR_COPY_NO(copy_no_loop_sse2, 7, 63)
+STR_COPY_NO(copy_no_rep, 7, 63)
+STR_COPY_NO(copy_no_nt_sse2, 8, 63)
+STR_COPY_NO(copy_no_128_avx2, 6, 6)
+STR_COPY_NO(copy_no_256_avx2, 7, 7)
+STR_COPY_NO(copy_no_loop_avx2, 8, 63)
+STR_COPY_NO(copy_no_nt_avx2, 8, 63)
+STR_COPY_NO(copy_no_probe_avx2, 8, 63)
+STR_COPY_NO(copy_no_128_evex512, 6, 6)
+STR_COPY_NO(copy_no_256_evex512, 7, 7)
+STR_COPY_NO(copy_no_512_evex512, 8, 8)
+STR_COPY_NO(copy_no_loop_evex512, 9, 63)
+STR_COPY_OF(copy_of_128_sse2, 6, 6)
+STR_COPY_OF(copy_of_loop_sse2, 7, 63)
+STR_COPY_OF(copy_of_rep, 7, 63)
+STR_COPY_OF(copy_of_128_avx2, 6, 6)
+STR_COPY_OF(copy_of_256_avx2, 7, 7)
+STR_COPY_OF(copy_of_loop_avx2, 8, 63)
+STR_COPY_OF(copy_of_128_evex512, 6, 6)
+STR_COPY_OF(copy_of_256_evex512, 7, 7)
+STR_COPY_OF(copy_of_512_evex512, 8, 8)
+STR_COPY_OF(copy_of_loop_evex512, 9, 63)
+STR_COPY_OB(copy_ob_128_sse2, 6, 6)
+STR_COPY_OB(copy_ob_loop_sse2, 7, 63)
+STR_COPY_OB(copy_ob_128_avx2, 6, 6)
+STR_COPY_OB(copy_ob_256_avx2, 7, 7)
+STR_COPY_OB(copy_ob_loop_avx2, 8, 63)
+STR_COPY_OB(copy_ob_128_evex512, 6, 6)
+STR_COPY_OB(copy_ob_256_evex512, 7, 7)
+STR_COPY_OB(copy_ob_512_evex512, 8, 8)
+STR_COPY_OB(copy_ob_loop_evex512, 9, 63)
 STR_FILL(fill_loop_sse2, 7, 63)
 STR_FILL(fill_rep, 7, 63)
 STR_FILL(fill_nt_sse2, 8, 63)
@@ -290,11 +309,15 @@ static inline void rep_stosb(u8 *d, int c, size_t n) {
     __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(c) : "memory");
 }
 
-static inline int overlap_backward(const u8 *d, const u8 *s, size_t n) {
-    return d > s && d < s + n;
+#define RETURN_OPAQUE(p) do { void *r_ = (p); __asm__("" : "+r"(r_)); return r_; } while (0)
+
+static inline int overlap_back(const void *d, const void *s, size_t n) {
+    return (uintptr_t)d - (uintptr_t)s < n;
 }
 
-#define RETURN_OPAQUE(p) do { void *r_ = (p); __asm__("" : "+r"(r_)); return r_; } while (0)
+static inline int overlap_forth(const void *d, const void *s, size_t n) {
+    return (uintptr_t)s - (uintptr_t)d < n;
+}
 
 static inline void copy_small(u8 *d, const u8 *s, size_t n) {
     if (__builtin_expect(n < 2, 0)) {

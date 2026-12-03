@@ -671,29 +671,58 @@ static inline void copy_256(u8 *d, const u8 *s, size_t n) {
     store256(d + n - 128, y0);
 }
 
-void *copy_128_avx2(u8 *d, const u8 *s, size_t n) {
+void *copy_no_128_avx2(u8 *d, const u8 *s, size_t n) {
     copy_128(d, s, n);
     RETURN_OPAQUE(d);
 }
 
-void *copy_256_avx2(u8 *d, const u8 *s, size_t n) {
+void *copy_of_128_avx2(u8 *d, const u8 *s, size_t n) {
+    copy_128(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+void *copy_ob_128_avx2(u8 *d, const u8 *s, size_t n) {
+    copy_128(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+void *copy_no_256_avx2(u8 *d, const u8 *s, size_t n) {
     copy_256(d, s, n);
     RETURN_OPAQUE(d);
 }
 
-void *copy_back_avx2(u8 *d, const u8 *s, size_t n) {
+void *copy_of_256_avx2(u8 *d, const u8 *s, size_t n) {
+    copy_256(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+void *copy_ob_256_avx2(u8 *d, const u8 *s, size_t n) {
+    copy_256(d, s, n);
+    RETURN_OPAQUE(d);
+}
+
+static NOINLINE void *copy_backward(u8 *d, const u8 *s, size_t n) {
     __m256i h0 = load256(s), h1 = load256(s + 32), h2 = load256(s + 64), h3 = load256(s + 96), tail = load256(s + n - 32);
     size_t off = n - ((uintptr_t)(d + n) & 31);
+    __m256i x0 = load256(s + off - 128), x1 = load256(s + off - 96), x2 = load256(s + off - 64), x3 = load256(s + off - 32);
 
-    while (off > 128) {
+    while (off > 256) {
+        __m256i y0 = load256(s + off - 256), y1 = load256(s + off - 224), y2 = load256(s + off - 192), y3 = load256(s + off - 160);
+        store256a(d + off - 32, x3);
+        store256a(d + off - 64, x2);
+        store256a(d + off - 96, x1);
+        store256a(d + off - 128, x0);
         off -= 128;
-        __m256i x0 = load256(s + off), x1 = load256(s + off + 32), x2 = load256(s + off + 64), x3 = load256(s + off + 96);
-        store256a(d + off, x0);
-        store256a(d + off + 32, x1);
-        store256a(d + off + 64, x2);
-        store256a(d + off + 96, x3);
+        x0 = y0;
+        x1 = y1;
+        x2 = y2;
+        x3 = y3;
     }
 
+    store256a(d + off - 32, x3);
+    store256a(d + off - 64, x2);
+    store256a(d + off - 96, x1);
+    store256a(d + off - 128, x0);
     store256(d + n - 32, tail);
     store256(d + 96, h3);
     store256(d + 64, h2);
@@ -709,29 +738,19 @@ static NOINLINE void *copy_forward(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(d);
 }
 
-void *copy_loop_avx2(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
-
+void *copy_no_loop_avx2(u8 *d, const u8 *s, size_t n) {
     return copy_forward(d, s, n);
 }
 
-void *copy_mid_avx2(u8 *d, const u8 *s, size_t n) {
-    if (n <= 128) {
-        copy_128(d, s, n);
-        RETURN_OPAQUE(d);
-    }
-
-    if (n <= 256) {
-        copy_256(d, s, n);
-        RETURN_OPAQUE(d);
-    }
-
-    return copy_loop_avx2(d, s, n);
+void *copy_of_loop_avx2(u8 *d, const u8 *s, size_t n) {
+    return copy_forward(d, s, n);
 }
 
-static inline void *copy(void *dst, const void *src, size_t n) {
+void *copy_ob_loop_avx2(u8 *d, const u8 *s, size_t n) {
+    return copy_backward(d, s, n);
+}
+
+void *memcpy_avx2(void *dst, const void *src, size_t n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
 
@@ -742,18 +761,31 @@ static inline void *copy(void *dst, const void *src, size_t n) {
         store256(d, x);
         store256(d + n - 32, y);
     } else {
-        return str_table.copy[size_class(n)](d, s, n);
+        return str_table.copy_no[size_class(n)](d, s, n);
     }
 
     return dst;
 }
 
-void *memcpy_avx2(void *dst, const void *src, size_t n) {
-    return copy(dst, src, n);
-}
-
 void *memmove_avx2(void *dst, const void *src, size_t n) {
-    return copy(dst, src, n);
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+
+    if (n <= 32) {
+        copy_small(d, s, n);
+    } else if (n <= 64) {
+        __m256i x = load256(s), y = load256(s + n - 32);
+        store256(d, x);
+        store256(d + n - 32, y);
+    } else if (overlap_back(d, s, n)) {
+        return str_table.copy_ob[size_class(n)](d, s, n);
+    } else if (overlap_forth(d, s, n)) {
+        return str_table.copy_of[size_class(n)](d, s, n);
+    } else {
+        return str_table.memcpy(dst, src, n);
+    }
+
+    return dst;
 }
 
 enum { BY_AROUND, BY_LOOP, BY_REP, BY_WAYS };
@@ -766,11 +798,7 @@ static inline unsigned long long fenced_ticks(void) {
     return (unsigned long long)hi << 32 | lo;
 }
 
-void *copy_nt_avx2(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
-
+void *copy_no_nt_avx2(u8 *d, const u8 *s, size_t n) {
     __m256i h0 = load256(s), h1 = load256(s + 32);
     __m256i t0 = load256(s + n - 128), t1 = load256(s + n - 96), t2 = load256(s + n - 64), t3 = load256(s + n - 32);
     size_t skew = 64 - ((uintptr_t)d & 63);
@@ -886,11 +914,7 @@ static inline void copy_by(int way, u8 *p, u8 *stop, const u8 *s) {
     }
 }
 
-void *copy_probe_avx2(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
-
+void *copy_no_probe_avx2(u8 *d, const u8 *s, size_t n) {
     __m256i h0 = load256(s), h1 = load256(s + 32);
     __m256i t0 = load256(s + n - 128), t1 = load256(s + n - 96), t2 = load256(s + n - 64), t3 = load256(s + n - 32);
     size_t skew = 64 - ((uintptr_t)d & 63);

@@ -1190,13 +1190,10 @@ static const struct {
     {"memchr", 5},
     {"memcmp", 12},
     {"memcpy", 3},
-    {"memcpy_large", 3},
     {"memmem", 9},
     {"memmove", 3},
-    {"memmove_large", 4},
     {"mempcpy", 18},
     {"memset", 4},
-    {"memset_large", 9},
     {"mixed", 2},
     {"strcat", 4},
     {"strcmp", 11},
@@ -1233,4 +1230,6 @@ static const struct {
     {"memset", "l3", 277},
     {"memset", "warm", 518},
 };
+
+static const size_t GRID_BYTES = (size_t)512 << 20;
 #endif

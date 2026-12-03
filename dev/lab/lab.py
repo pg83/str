@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE))
 from deps import lock as deps_lock
 import parts
 from parts import DERIVED, ISA_FLAGS, ISLAND_INIT, LLVM_LEVELS, PRIMS, nm, run
-SLOTS = PRIMS + ['memcmp_large', 'strlen_tail', 'strcmp_tail', 'strcpy_long', 'memchr_large', 'strnlen_large', 'copy_back', 'strspn_1', 'strspn_2', 'strcspn_1', 'strcspn_2']
+SLOTS = PRIMS + ['memcmp_large', 'strlen_tail', 'strcmp_tail', 'strcpy_long', 'memchr_large', 'strnlen_large', 'strspn_1', 'strspn_2', 'strcspn_1', 'strcspn_2']
 ISA_NEEDS = {'sse2': [], 'ssse3': ['F_SSSE3'], 'sse42': ['F_SSE42'], 'avx2': ['F_AVX2'], 'evex': ['F_AVX512'], 'evex512': ['F_AVX512'], 'rep': []}
 def needs_of(variant):
     v = variant.lower()

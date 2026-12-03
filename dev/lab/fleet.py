@@ -73,7 +73,7 @@ class Unit:
         self.vm = run.hypervisor()
         self.config = f.get('ours.config', '')
         self.table = {k[10:]: v.split('.')[-1] for k, v in f.items() if k.startswith('ours.slot.')}
-        for family in ('copy', 'fill'):
+        for family in ('copy_no', 'copy_of', 'copy_ob', 'fill'):
             for fn, span in (part.split(':') for part in f.get('ours.' + family, '').split(';') if ':' in part):
                 for k in range(int(span.split('-')[0]), int(span.split('-')[-1]) + 1):
                     self.table['%s.%d' % (family, k)] = fn
@@ -133,6 +133,9 @@ class Unit:
                 elif k.startswith('ours/%s.t' % self.config):
                     same.append(tuple(v[i] - stand[i] for i in (0, 1)))
         self.mix_noise = max(spread([v[0] for v in same]), spread([v[1] for v in same])) if len(same) > 1 else float('nan')
+        self.grid = collections.defaultdict(dict)
+        for fam, cls, k, ns in (getattr(run, 'grid', []) if cpu == 'main' else []):
+            self.grid[(fam, cls)][k] = ns
         self.reach, self.trace_reach, self.reach_at = getattr(run, 'reach', {}), getattr(run, 'trace_reach', {}), collections.defaultdict(list)
         for key, slots in self.reach.items():
             self.reach_at[(key[0], key[1], key[3])].append((key, slots))
@@ -271,8 +274,8 @@ def facts_of(u):
     return host & ~SSE42 if u.brand.startswith('VirtualApple') else host
 
 
-SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2'), 'fill_probe': ('fill_probe_avx2',), 'copy_probe': ('copy_probe_avx2',)}
-PLACED = {'fill_probe': 'fill', 'copy_probe': 'copy'}
+SETTINGS = {'scan_tables': ('strspn_avx2', 'strcspn_avx2'), 'fill_probe': ('fill_probe_avx2',), 'copy_probe': ('copy_no_probe_avx2',)}
+PLACED = {'fill_probe': 'fill', 'copy_probe': 'copy_no'}
 NEVER = 2 ** 64 - 1
 
 

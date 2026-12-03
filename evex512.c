@@ -266,15 +266,60 @@ static inline void *copy_256(u8 *d, const u8 *s, size_t n) {
     return d;
 }
 
-void *copy_128_evex512(u8 *d, const u8 *s, size_t n) {
+static inline void *copy_512(u8 *d, const u8 *s, size_t n) {
+    __m512i x0 = load512(s), x1 = load512(s + 64), x2 = load512(s + 128), x3 = load512(s + 192);
+    __m512i y0 = load512(s + n - 256), y1 = load512(s + n - 192), y2 = load512(s + n - 128), y3 = load512(s + n - 64);
+    store512(d, x0);
+    store512(d + 64, x1);
+    store512(d + 128, x2);
+    store512(d + 192, x3);
+    store512(d + n - 256, y0);
+    store512(d + n - 192, y1);
+    store512(d + n - 128, y2);
+    store512(d + n - 64, y3);
+    return d;
+}
+
+void *copy_no_128_evex512(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(copy_128(d, s, n));
 }
 
-void *copy_256_evex512(u8 *d, const u8 *s, size_t n) {
+void *copy_of_128_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_128(d, s, n));
+}
+
+void *copy_ob_128_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_128(d, s, n));
+}
+
+void *copy_no_256_evex512(u8 *d, const u8 *s, size_t n) {
     RETURN_OPAQUE(copy_256(d, s, n));
 }
 
-static inline void *copy(u8 *d, const u8 *s, size_t n) {
+void *copy_of_256_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_256(d, s, n));
+}
+
+void *copy_ob_256_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_256(d, s, n));
+}
+
+void *copy_no_512_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_512(d, s, n));
+}
+
+void *copy_of_512_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_512(d, s, n));
+}
+
+void *copy_ob_512_evex512(u8 *d, const u8 *s, size_t n) {
+    RETURN_OPAQUE(copy_512(d, s, n));
+}
+
+void *memcpy_evex512(void *dst, const void *src, size_t n) {
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+
     if (n <= 64) {
         copy_le64(d, s, n);
         return d;
@@ -288,15 +333,35 @@ static inline void *copy(u8 *d, const u8 *s, size_t n) {
         return copy_256(d, s, n);
     }
 
-    return str_table.copy[size_class(n)](d, s, n);
-}
-
-void *memcpy_evex512(void *dst, const void *src, size_t n) {
-    return copy((u8 *)dst, (const u8 *)src, n);
+    return str_table.copy_no[size_class(n)](d, s, n);
 }
 
 void *memmove_evex512(void *dst, const void *src, size_t n) {
-    return copy((u8 *)dst, (const u8 *)src, n);
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+
+    if (n <= 64) {
+        copy_le64(d, s, n);
+        return d;
+    }
+
+    if (n <= 128) {
+        return copy_128(d, s, n);
+    }
+
+    if (n <= 256) {
+        return copy_256(d, s, n);
+    }
+
+    if (overlap_back(d, s, n)) {
+        return str_table.copy_ob[size_class(n)](d, s, n);
+    }
+
+    if (overlap_forth(d, s, n)) {
+        return str_table.copy_of[size_class(n)](d, s, n);
+    }
+
+    return str_table.memcpy(dst, src, n);
 }
 
 static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
@@ -352,15 +417,53 @@ static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
     store512(d + n - 256, t0);
 }
 
-void *copy_loop_evex512(u8 *d, const u8 *s, size_t n) {
-    if (overlap_backward(d, s, n)) {
-        return str_table.copy_back(d, s, n);
-    }
-
+static NOINLINE void *copy_forward(u8 *d, const u8 *s, size_t n) {
     __m512i head = load512(s);
     copy_forward_loop(d, s, n);
     store512(d, head);
     RETURN_OPAQUE(d);
+}
+
+static NOINLINE void *copy_backward(u8 *d, const u8 *s, size_t n) {
+    __m512i h0 = load512(s), h1 = load512(s + 64), h2 = load512(s + 128), h3 = load512(s + 192), tail = load512(s + n - 64);
+    size_t off = n - ((uintptr_t)(d + n) & 63);
+    __m512i x0 = load512(s + off - 256), x1 = load512(s + off - 192), x2 = load512(s + off - 128), x3 = load512(s + off - 64);
+
+    while (off > 512) {
+        __m512i y0 = load512(s + off - 512), y1 = load512(s + off - 448), y2 = load512(s + off - 384), y3 = load512(s + off - 320);
+        store512a(d + off - 64, x3);
+        store512a(d + off - 128, x2);
+        store512a(d + off - 192, x1);
+        store512a(d + off - 256, x0);
+        off -= 256;
+        x0 = y0;
+        x1 = y1;
+        x2 = y2;
+        x3 = y3;
+    }
+
+    store512a(d + off - 64, x3);
+    store512a(d + off - 128, x2);
+    store512a(d + off - 192, x1);
+    store512a(d + off - 256, x0);
+    store512(d + n - 64, tail);
+    store512(d + 192, h3);
+    store512(d + 128, h2);
+    store512(d + 64, h1);
+    store512(d, h0);
+    RETURN_OPAQUE(d);
+}
+
+void *copy_no_loop_evex512(u8 *d, const u8 *s, size_t n) {
+    return copy_forward(d, s, n);
+}
+
+void *copy_of_loop_evex512(u8 *d, const u8 *s, size_t n) {
+    return copy_forward(d, s, n);
+}
+
+void *copy_ob_loop_evex512(u8 *d, const u8 *s, size_t n) {
+    return copy_backward(d, s, n);
 }
 
 static inline void *fill_loop(u8 *d, int c, size_t n) {

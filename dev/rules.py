@@ -6,9 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = {'sse2': (), 'sse42': ('SSE42',), 'avx2': ('SSE42', 'AVX2'), 'evex': ('SSE42', 'AVX2', 'AVX512'), 'evex512': ('SSE42', 'AVX2', 'AVX512')}
-ROWS = (4, 4, 4, 3, 3, 1, 4)
+ROWS = (4, 4, 4, 3, 3, 4)
 PROBE = 4096
-FAMILIES = {'copy': ('void *', 'u8 *d, const u8 *s, size_t n'), 'fill': ('void *', 'u8 *d, int c, size_t n')}
+COPY = ('void *', 'u8 *d, const u8 *s, size_t n')
+FAMILIES = {'copy_no': COPY, 'copy_of': COPY, 'copy_ob': COPY, 'fill': ('void *', 'u8 *d, int c, size_t n')}
 TYPES = {'void', 'char', 'int', 'unsigned', 'long', 'size_t', 'u8', 'const'}
 
 
@@ -51,7 +52,7 @@ class Sources:
         longest = sorted(self.slots, key=len, reverse=True)
         self.kernels = {family: [] for family in FAMILIES}
         declared = re.findall(r'^([\w \*]+?)\b(\w+)\((.*?)\);', text, re.M)
-        for macro, name, lo, hi in re.findall(r'^STR_(COPY|FILL)\((\w+), (\d+), (\d+)\)$', text, re.M):
+        for macro, name, lo, hi in re.findall(r'^STR_(COPY_NO|COPY_OF|COPY_OB|FILL)\((\w+), (\d+), (\d+)\)$', text, re.M):
             assert name in defined, 'common.h declares the kernel %s, which no unit defines' % name
             self.kernels[macro.lower()].append((name, int(lo), int(hi)))
             self.unit[name], self.prototype[name] = defined[name], FAMILIES[macro.lower()]
@@ -118,24 +119,29 @@ def decide(root=ROOT):
         for slot in every:
             assert able[slot], 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
         model = objective.Kind(runs, able) if runs else None
+        grid = objective.Grid(runs, able) if runs else None
         mine = [m for u in newest for m in (model.machines if model else []) if m.u is u]
         picks, score = model.optimize(mine[0].ran) if model and model.choices else ({}, 0.0)
-        kind['model'], kind['picks'], kind['score'] = model, picks, score
+        sized, fixed = grid.choose() if grid else ({}, {})
+        kind['model'], kind['grid'], kind['picks'], kind['sized'], kind['score'] = model, grid, picks, sized, score
         for slot in every:
-            pick = picks.get(slot) or next((m.ran[slot] for m in mine if m.ran.get(slot) in able[slot]), None)
-            if pick is None and '.' in slot:
-                family, k = slot.split('.')
-                below = kind['slots'].get('%s.%d' % (family, int(k) - 1))
-                pick = below[0] if below and below[0] in able[slot] else None
+            family, _, k = slot.partition('.')
+            below = kind['slots'].get('%s.%d' % (family, int(k) - 1)) if k else None
+            below = below[0] if below and below[0] in able[slot] else None
+            ran = next((m.ran[slot] for m in mine if m.ran.get(slot) in able[slot]), None)
+            if objective.large(slot):
+                pick = sized[slot].split('+')[0] if slot in sized else below or ran
+            else:
+                pick = picks.get(slot) or ran or below
             kind['slots'][slot] = (pick or able[slot][0], {}, able[slot])
         for setting, readers in fleet.SETTINGS.items():
             fns = [fn for fn in readers if fn in src.unit and set(UNITS[src.unit[fn]]) <= set(facts)]
             if not fns:
                 continue
-            value = picks.get(setting) or next((m.ran[setting] for m in mine if setting in m.ran), None)
+            value = fixed.get(setting) or picks.get(setting) or next((m.ran[setting] for m in mine if setting in m.ran), None)
             value = value or next((u.params[setting] for u in newest if setting in u.params), None)
             value = int(value) if value is not None else PROBE
-            kind['settings'][setting] = (value, {}, fns, setting not in picks)
+            kind['settings'][setting] = (value, {}, fns, setting not in picks and setting not in fixed)
         kinds.append(kind)
     configs = []
     for kind in kinds:
@@ -202,9 +208,9 @@ def make(root=ROOT):
             text += ['    {"%s", %s, {' % (unit, mask(facts))] + ['        ' + line for line in lines] + ['    }},']
     text += ['};', '', 'const unsigned str_ncandidates = sizeof str_candidates / sizeof str_candidates[0];', '',
              'const struct str_kernel str_kernels[] = {']
-    for family in FAMILIES:
+    for i, family in enumerate(FAMILIES):
         for name, lo, hi in src.kernels[family]:
-            text.append('    {"%s", %s, %d, %d, %s},' % (name, mask(UNITS[src.unit[name]]), lo, hi, '%s, 0' % name if family == 'copy' else '0, %s' % name))
+            text.append('    {"%s", %s, %d, %d, %d, %s},' % (name, mask(UNITS[src.unit[name]]), lo, hi, i, '0, %s' % name if family == 'fill' else '%s, 0' % name))
     text += ['};', '', 'const unsigned str_nkernels = sizeof str_kernels / sizeof str_kernels[0];', '#endif']
     return '\n'.join(text + [''])
 
@@ -215,8 +221,9 @@ def why(root=ROOT):
     lines = []
     say = lines.append
     say('the configurations: %s' % '; '.join('%s = %s' % (c['name'], ', '.join('{%s}' % ' '.join(k['facts']) for k in c['kinds'])) for c in configs))
-    say('the aim: the geometric mean of S1, the mixed trace against the table that ran, S2, the geometric mean of the functions\' traces, and S3, '
-        'the worst row (trace, cell or sweep point) against the best any candidate reaches there; a move is judged by the worst of the rows it changes')
+    say('a table\'s rating: the geometric mean of the times of the traces, the mixed one among them, against the table that ran; each slot and each size '
+        'class below 4 KiB takes the candidate whose table rates least; each size class from 4 KiB takes the kernel with the least geometric mean of its '
+        'times over the class\'s grid (sizes, alignments, overlaps, the state of the caches)')
     for kind in kinds:
         config = next(c for c in configs if kind in c['kinds'])
         model = kind['model']
@@ -226,15 +233,17 @@ def why(root=ROOT):
         if not model:
             say('   no run: each slot the first implementation declared')
             continue
-        for m in model.machines:
-            ts = [math.exp(x) for x in m.terms()]
-            names = ['S1', 'S2', 'S3'][3 - len(ts):] if len(ts) < 3 and m.mixed is None else ['S1', 'S2', 'S3'][:len(ts)]
-            say('   %-36s %s; worst row %s' % (m.u.name, ', '.join('%s %.4f' % nt for nt in zip(names, ts)), m.worst_row()))
+        for name, whole, rows, worst in model.report():
+            say('   %-36s the table against the one that ran, over %d traces: %.4f; slowest %s' % (name, rows, whole, worst))
         for slot in sorted(model.choices):
             pick = kind['picks'][slot]
-            here = model.score(slot, pick)
-            alts = sorted(((here - model.score(slot, v), v) for v in model.choices[slot] if v != pick))
-            say('   %-13s %-22s %s' % (slot, pick, '; '.join('%s %+.2f%%' % (v, -100 * d) for d, v in alts)))
+            alts = sorted((model.score(slot, v), v) for v in model.choices[slot] if v != pick)
+            say('   %-13s %-22s %s' % (slot, pick, '; '.join('%s x%.4f' % (v, math.exp(r)) for r, v in alts)))
+        grid = kind['grid']
+        for slot in sorted(grid.cands, key=lambda s: (s.split('.')[0], int(s.split('.')[1]))):
+            pick = kind['sized'][slot]
+            alts = sorted((grid.rating(slot, c) - grid.rating(slot, pick), c) for c in grid.cands[slot] if c != pick)
+            say('   %-13s %-34s %d points; %s' % (slot, pick, len(grid.points[slot]), '; '.join('%s x%.3f' % (c, math.exp(r)) for r, c in alts[:6])))
         for setting, (value, record, readers, unmeasured) in kind['settings'].items():
             if unmeasured:
                 say('   %-13s %-22s not measured at two values here: what ran' % (setting, value))
@@ -248,9 +257,9 @@ def top(root=ROOT, count=12):
     for kind in kinds:
         model = kind['model']
         for m in (model.machines if model else []):
-            lines.append('%s, %s: the worst rows of the chosen table against the best a candidate reaches there' % (kind['name'], m.u.name))
-            for i in m.order[:count]:
-                lines.append('   %6.2fx  %s' % (math.exp(m.p[i] - m.best[i]), m.keys[i]))
+            lines.append('%s, %s: the rows where the chosen table is slowest against the table that ran' % (kind['name'], m.u.name))
+            for i in sorted(range(len(m.keys)), key=lambda i: -m.p[i])[:count]:
+                lines.append('   %6.2fx  %s' % (math.exp(m.p[i]), m.keys[i]))
     return '\n'.join(lines) + '\n'
 
 

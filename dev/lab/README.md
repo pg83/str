@@ -44,16 +44,23 @@ NAME=DIR` and makes any it is not given itself.
   configuration through the table (`ours/evex512.t`); and that with one slot
   of the primitive replaced by every other implementation of the slot
   (`ours/evex512.t+strcmp_tail=strcmp_tail_avx2`). A primitive's slots are its
-  entry and the kernels behind it (`strcmp_tail`, `copy_back`, …). A set
+  entry and the kernels behind it (`strcmp_tail`, memmove's `memcpy`, …). A set
   function's kernels behind the entry are two more slots a function (plan
   9): past its first 16 bytes of the text a set of one byte goes on in
   `strcspn_1` and of two in `strcspn_2` (the SSE2 entry, which has no such
   first block, passes them on at once). A copy's
   and a fill's kernels are the table's classes, one for each power of two of
-  the length, and a class is a slot as any other: `ours/CONFIG.t+copy.12=copy_rep`
-  is the table that ran with copy_rep in the class of 4097..8192 bytes.
-  common.h's STR_COPY and STR_FILL say of a kernel only the classes it is
-  correct in; which kernel a class gets is the measurements'.
+  the length. A copy has three tables of them: copy_no, where memcpy goes and
+  memmove when the two do not overlap (memmove past 64 bytes looks and calls
+  memcpy), copy_of for memmove with the destination below the source
+  (forward is safe) and copy_ob with it above (backward); a family's kernels
+  are its own functions, none of them looks at the overlap. A class below
+  4 KiB is a slot as any other: `ours/CONFIG.t+copy_no.9=copy_no_rep` is the
+  table that ran with copy_no_rep in the class of 513..1024 bytes; the
+  classes from 513 bytes are measured kernel by kernel on a grid of their own
+  (plan 25). common.h's STR_COPY_NO, STR_COPY_OF, STR_COPY_OB and STR_FILL
+  say of a kernel only the classes it is correct in; which kernel a class
+  gets is the measurements'.
 - **FreeBSD** `lib/libc/amd64/string`: scalar, baseline and x86_64_v2 variants.
 - **musl** 1.2.5: its string files (C, and x86_64 `memcpy`/`memmove`/`memset` in asm).
 - **LLVM libc**: the string functions in the Linux configuration, built for
@@ -441,7 +448,26 @@ the same as the lab's:
   dev/phases.json's places for that host's class are read.
 
 The plan (kbench `--auto`, what strbench runs without arguments; `--cpu N` to
-choose the core, `--tty` to print to a terminal):
+choose the core, `--tty` to print to a terminal).
+
+From plan 25 it is short, some 6 minutes on the Zen 5 here: the host and
+the validation; every trace with ours alone (the table that ran, each slot
+and each class below 513 bytes replaced, 9 passes); the candidates on the mixed
+trace (18 passes); and the grid: for each family and class from 513 bytes
+(class 9) to 16 MiB (class 23) one sequence of calls from the class's seed,
+each call's length drawn evenly in the class and its source's and
+destination's offsets in their pages evenly in 0..4095 (an overlapping
+copy: the source's offset and the distance between the two, evenly in
+1..n-1), as many calls as make 512 MiB (counts.h GRID_BYTES, the same for
+every class); every kernel of the family the host runs, called itself,
+goes through the sequence once, after one untimed pass, and the least time
+takes the class (GK and GT lines; the probing kernels at 2, 4, 8 and 16 KiB,
+one setting for all their classes). The workload
+has no call above 4 KiB any more (the 1% of memcpy, memmove and memset
+calls that were, 0.5 to 8 MiB long, took 40 to 56% of those traces' time),
+and memcpy_large, memmove_large and memset_large are gone with them; the
+matrix of cells, the sweeps and the tuned table are gone too. The items
+below are the plan up to 24:
 
 1. **the host**: cpuid's every leaf and subleaf, xgetbv, uname without the
    host's name, /proc/cpuinfo's model, microcode, flags and bugs of the CPU

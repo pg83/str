@@ -34,8 +34,9 @@ class Run:
         self.trace_reach = {}
         self.matrix, self.sweeps, self.version, self.build, self.end = [], [], None, None, None
         self.paired, self.sweep_paired, self.trace_paired = [], [], {'main': {}, 'second': {}}
+        self.grid = []
         self.phase_load = {}
-        where, phase, kernels_of, sweep_of = 'main', '', {}, {}
+        where, phase, kernels_of, sweep_of, grid_of = 'main', '', {}, {}, {}
         body = data
         for raw in data.splitlines(keepends=True):
             line = raw.decode('utf-8', 'replace').rstrip('\n')
@@ -105,6 +106,13 @@ class Run:
             elif kind == 'SK':
                 f = line.split(',')
                 sweep_of[(f[1], f[2])] = f[4:]
+            elif kind == 'GK':
+                f = line.split(',')
+                grid_of[(f[1], int(f[2]))] = f[4:]
+            elif kind == 'GT':
+                f = line.split(',')
+                for k, v in zip(grid_of.get((f[1], int(f[2])), []), f[5:]):
+                    self.grid.append((f[1], int(f[2]), k, float(v)))
             elif kind == 'SW':
                 f = line.split(',')
                 for k, v in zip(sweep_of.get((f[1], f[2]), []), f[4:]):

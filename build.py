@@ -84,6 +84,18 @@ test = command(
     color="cyan",
 )
 
+TEST_PARTS = 16
+test_parts = [
+    command(
+        name="check_test_%d" % k,
+        outputs=["$(B)/checks/test/%d.txt" % k],
+        deps=[test],
+        cmd=["sh", "-c", '"$0" --part "$1" > "$2"', "$(B)/test", "%d/%d" % (k, TEST_PARTS), "$(B)/checks/test/%d.txt" % k],
+        descr="CK",
+        color="light-green",
+    ) for k in range(TEST_PARTS)
+]
+
 checks = [
     command(
         name="check_compiler",
@@ -98,8 +110,8 @@ checks = [
     command(
         name="check_test",
         outputs=["$(B)/checks/test.txt"],
-        deps=[test],
-        cmd=["sh", "-c", '"$0" > "$1"', "$(B)/test", "$(B)/checks/test.txt"],
+        deps=[test, *test_parts],
+        cmd=["sh", "-c", 'out="$1"; shift; "$0" --join "$@" > "$out"', "$(B)/test", "$(B)/checks/test.txt", *[p.outputs[0] for p in test_parts]],
         descr="CK",
         color="light-green",
     ),

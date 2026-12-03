@@ -27,7 +27,7 @@ struct str_kind {
 
 struct str_kernel {
     const char *name;
-    unsigned needs, from, to;
+    unsigned needs, from, to, family;
     void *(*copy)(u8 *d, const u8 *s, size_t n);
     void *(*fill)(u8 *d, int c, size_t n);
 };

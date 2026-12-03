@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "dispatch.h"
@@ -182,9 +183,11 @@ static int in_classes(const struct str_table *base, const struct str_kernel *ker
 
     str_table = *base;
 
+    void *(**copies[])(u8 *d, const u8 *s, size_t n) = {str_table.copy_no, str_table.copy_of, str_table.copy_ob};
+
     for (unsigned c = kernel->from; c <= kernel->to; c++) {
         if (kernel->copy) {
-            str_table.copy[c] = kernel->copy;
+            copies[kernel->family][c] = kernel->copy;
         } else {
             str_table.fill[c] = kernel->fill;
         }
@@ -192,6 +195,153 @@ static int in_classes(const struct str_table *base, const struct str_kernel *ker
 
     snprintf(of, size, ", %s in its classes", kernel->name);
     return 1;
+}
+
+static int in_kernel(unsigned set, size_t n) {
+    return !set || (n >= 2 && size_class(n) >= str_kernels[set - 1].from && size_class(n) <= str_kernels[set - 1].to);
+}
+
+static int kernel_way(unsigned set, long delta, size_t n) {
+    unsigned family = set ? str_kernels[set - 1].family : 0;
+    size_t far = (size_t)(delta < 0 ? -delta : delta);
+    return !set || (family == 0 ? far >= n : family == 1 ? delta < 0 && far < n : family == 2 && delta >= 0 && far < n);
+}
+
+static void kernel_sets(unsigned from, unsigned to, unsigned char *a, unsigned char *b, unsigned char *ref) {
+    const struct str_table own = str_table;
+
+    for (unsigned set = from; set <= to; set++) {
+        char of[64] = "";
+
+        if (set && !in_classes(&own, &str_kernels[set - 1], of, sizeof of)) {
+            continue;
+        }
+
+        phase = (snprintf(phase_buf, sizeof phase_buf, "overlap%s", of), phase_buf);
+        const size_t sizes[] = {0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130, 200,
+                                255, 256, 257, 300, 511, 512, 513, 1000, 2047, 2048, 2049, 4095, 4096, 4097, 8192,
+                                65535, 65536, 65537, 1000003, 1048576, 1048577};
+
+        for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+            size_t n = sizes[k];
+            const long deltas[] = {-4097, -4096, -300, -257, -256, -129, -128, -65, -64, -33, -32, -17, -16, -15, -8, -3, -1, 0,
+                                   1, 3, 8, 15, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 300, 4096, 4097};
+
+            for (size_t j = 0; j < sizeof deltas / sizeof *deltas && in_kernel(set, n); j++) {
+                for (size_t align = 0; align < 3 && kernel_way(set, deltas[j], n); align++) {
+                    unsigned char *s = a + 8192 + align * 5;
+                    unsigned char *d = s + deltas[j];
+                    size_t span = n + (size_t)(deltas[j] < 0 ? -deltas[j] : deltas[j]);
+                    pattern(a, span + 16384, (unsigned)(n + j));
+                    check_copy(d, s, n, ref, span);
+                    pattern(a, span + 16384, (unsigned)(n + j + 1));
+
+                    if (d + n <= s || s + n <= d) {
+                        memcpy(ref, s, n);
+                        CHECK(T->memcpy(d, s, n) == d);
+                        CHECK(!memcmp(d, ref, n));
+                    }
+                }
+            }
+        }
+
+        phase = (snprintf(phase_buf, sizeof phase_buf, "large sizes%s", of), phase_buf);
+
+        for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+            for (size_t ao = 0; ao < 64 && in_kernel(set, sizes[k]) && (!set || str_kernels[set - 1].family % 3 == 0); ao += 13) {
+                for (size_t bo = 0; bo < 64; bo += 17) {
+                    size_t n = sizes[k];
+                    unsigned char *s = a + ao, *d = b + bo;
+                    pattern(s, n + 1, (unsigned)k);
+                    memset(d, 0x55, n + 1);
+                    CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n) && d[n] == 0x55);
+                    unsigned char past = s[n];
+                    pattern(d, n, (unsigned)k + 7);
+                    CHECK(T->memcpy(s, d, n) == s && !memcmp(s, d, n) && s[n] == past);
+                    CHECK(T->memcmp(d, s, n) == 0);
+
+                    if (n) {
+                        for (int t = 0; t < 8; t++) {
+                            size_t at = t < 2 ? (t ? n - 1 : 0) : rnd() % n;
+                            unsigned char old = d[at];
+                            d[at] = (unsigned char)(old ^ (1 + rnd() % 255));
+                            CHECK(sign(T->memcmp(d, s, n)) == sign(memcmp(d, s, n)));
+                            CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
+                            d[at] = old;
+                        }
+                    }
+
+                    CHECK(T->memset(d, 0xa7, n) == d);
+                    memset(ref, 0xa7, n);
+                    CHECK(!memcmp(d, ref, n) && d[n] == 0x55);
+                    s[n] = 0;
+                    CHECK(T->strlen((char *)s) == n);
+                    CHECK(T->strnlen((char *)s, n + 1) == n && T->strnlen((char *)s, n + 4096) == n && T->strnlen((char *)s, n - n / 3) == n - n / 3);
+                    CHECK(T->strcpy((char *)d, (char *)s) == (char *)d && !memcmp(d, s, n + 1));
+                    CHECK(T->strcmp((char *)s, (char *)d) == 0);
+
+                    if (n) {
+                        size_t at = rnd() % n;
+                        d[at] ^= 0x40;
+                        CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
+                    }
+                }
+            }
+        }
+    }
+
+    str_table = own;
+
+    size_t mib8 = (size_t)8 << 20;
+    unsigned char *h = malloc(2 * (mib8 + 8192));
+    CHECK(h);
+    const size_t huge[] = {mib8 - 1, mib8, mib8 + 1, mib8 + 127, mib8 + 4097};
+
+    for (unsigned set = from; set <= to; set++) {
+        char of[64] = "";
+
+        if (set && (str_kernels[set - 1].to < 23 || !in_classes(&own, &str_kernels[set - 1], of, sizeof of))) {
+            continue;
+        }
+
+        phase = (snprintf(phase_buf, sizeof phase_buf, "huge fills and copies%s", of), phase_buf);
+
+        for (size_t k = 0; k < sizeof huge / sizeof *huge; k++) {
+            for (size_t o = 0; o < 64; o += 31) {
+                unsigned char *d = h + 64 + o, *e = h + mib8 + 8192 + 2 * o, bad = 0;
+                size_t n = huge[k];
+                d[-1] = 0x11;
+                d[n] = 0x22;
+
+                if (!set || str_kernels[set - 1].fill) {
+                    CHECK(T->memset(d, 0xc3, n) == d && d[-1] == 0x11 && d[n] == 0x22);
+
+                    for (size_t i = 0; i < n; i++) {
+                        bad |= d[i] ^ 0xc3;
+                    }
+
+                    CHECK(!bad);
+                }
+
+                if (!set || str_kernels[set - 1].copy) {
+                    for (size_t i = 0; i < n; i += 61) {
+                        d[i] = (unsigned char)(i * 7 + k);
+                    }
+
+                    e[-1] = 0x33;
+                    e[n] = 0x44;
+                    CHECK(T->memcpy(e, d, n) == e && e[-1] == 0x33 && e[n] == 0x44 && !memcmp(e, d, n));
+                    memcpy(e, d, n);
+                    CHECK(T->memmove(d + 97, d, n - 97) == d + 97 && !memcmp(d + 97, e, n - 97));
+                    memcpy(d, e, n);
+                    CHECK(T->memmove(d, d + 97, n - 97) == d && !memcmp(d, e + 97, n - 97) && d[n] == 0x22);
+                }
+            }
+        }
+    }
+
+    free(h);
+    str_table = own;
 }
 
 static void suite(int full) {
@@ -344,140 +494,7 @@ static void suite(int full) {
         goto guards;
     }
 
-    const struct str_table own = str_table;
-
-    for (unsigned set = 0; set <= (full > 1 ? str_nkernels : 0); set++) {
-        char of[64] = "";
-
-        if (set && !in_classes(&own, &str_kernels[set - 1], of, sizeof of)) {
-            continue;
-        }
-
-        phase = (snprintf(phase_buf, sizeof phase_buf, "overlap%s", of), phase_buf);
-        const size_t sizes[] = {0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130, 200,
-                                255, 256, 257, 300, 511, 512, 513, 1000, 2047, 2048, 2049, 4095, 4096, 4097, 8192,
-                                65535, 65536, 65537, 1000003, 1048576, 1048577};
-
-        for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
-            size_t n = sizes[k];
-            const long deltas[] = {-4097, -4096, -300, -257, -256, -129, -128, -65, -64, -33, -32, -17, -16, -15, -8, -3, -1, 0,
-                                   1, 3, 8, 15, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 300, 4096, 4097};
-
-            for (size_t j = 0; j < sizeof deltas / sizeof *deltas; j++) {
-                for (size_t align = 0; align < 3; align++) {
-                    unsigned char *s = a + 8192 + align * 5;
-                    unsigned char *d = s + deltas[j];
-                    size_t span = n + (size_t)(deltas[j] < 0 ? -deltas[j] : deltas[j]);
-                    pattern(a, span + 16384, (unsigned)(n + j));
-                    check_copy(d, s, n, ref, span);
-                    pattern(a, span + 16384, (unsigned)(n + j + 1));
-
-                    if (d + n <= s || s + n <= d) {
-                        memcpy(ref, s, n);
-                        CHECK(T->memcpy(d, s, n) == d);
-                        CHECK(!memcmp(d, ref, n));
-                    }
-                }
-            }
-        }
-
-        phase = (snprintf(phase_buf, sizeof phase_buf, "large sizes%s", of), phase_buf);
-
-        for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
-            for (size_t ao = 0; ao < 64; ao += 13) {
-                for (size_t bo = 0; bo < 64; bo += 17) {
-                    size_t n = sizes[k];
-                    unsigned char *s = a + ao, *d = b + bo;
-                    pattern(s, n + 1, (unsigned)k);
-                    memset(d, 0x55, n + 1);
-                    CHECK(T->memcpy(d, s, n) == d && !memcmp(d, s, n) && d[n] == 0x55);
-                    unsigned char past = s[n];
-                    pattern(d, n, (unsigned)k + 7);
-                    CHECK(T->memcpy(s, d, n) == s && !memcmp(s, d, n) && s[n] == past);
-                    CHECK(T->memcmp(d, s, n) == 0);
-
-                    if (n) {
-                        for (int t = 0; t < 8; t++) {
-                            size_t at = t < 2 ? (t ? n - 1 : 0) : rnd() % n;
-                            unsigned char old = d[at];
-                            d[at] = (unsigned char)(old ^ (1 + rnd() % 255));
-                            CHECK(sign(T->memcmp(d, s, n)) == sign(memcmp(d, s, n)));
-                            CHECK(sign(T->memcmp(s, d, n)) == sign(memcmp(s, d, n)));
-                            d[at] = old;
-                        }
-                    }
-
-                    CHECK(T->memset(d, 0xa7, n) == d);
-                    memset(ref, 0xa7, n);
-                    CHECK(!memcmp(d, ref, n) && d[n] == 0x55);
-                    s[n] = 0;
-                    CHECK(T->strlen((char *)s) == n);
-                    CHECK(T->strnlen((char *)s, n + 1) == n && T->strnlen((char *)s, n + 4096) == n && T->strnlen((char *)s, n - n / 3) == n - n / 3);
-                    CHECK(T->strcpy((char *)d, (char *)s) == (char *)d && !memcmp(d, s, n + 1));
-                    CHECK(T->strcmp((char *)s, (char *)d) == 0);
-
-                    if (n) {
-                        size_t at = rnd() % n;
-                        d[at] ^= 0x40;
-                        CHECK(sign(T->strcmp((char *)s, (char *)d)) == sign(strcmp((char *)s, (char *)d)));
-                    }
-                }
-            }
-        }
-    }
-
-    str_table = own;
-
-    size_t mib8 = (size_t)8 << 20;
-    unsigned char *h = malloc(2 * (mib8 + 8192));
-    CHECK(h);
-    const size_t huge[] = {mib8 - 1, mib8, mib8 + 1, mib8 + 127, mib8 + 4097};
-
-    for (unsigned set = 0; set <= (full > 1 ? str_nkernels : 0); set++) {
-        char of[64] = "";
-
-        if (set && (str_kernels[set - 1].to < 23 || !in_classes(&own, &str_kernels[set - 1], of, sizeof of))) {
-            continue;
-        }
-
-        phase = (snprintf(phase_buf, sizeof phase_buf, "huge fills and copies%s", of), phase_buf);
-
-        for (size_t k = 0; k < sizeof huge / sizeof *huge; k++) {
-            for (size_t o = 0; o < 64; o += 31) {
-                unsigned char *d = h + 64 + o, *e = h + mib8 + 8192 + 2 * o, bad = 0;
-                size_t n = huge[k];
-                d[-1] = 0x11;
-                d[n] = 0x22;
-
-                if (!set || str_kernels[set - 1].fill) {
-                    CHECK(T->memset(d, 0xc3, n) == d && d[-1] == 0x11 && d[n] == 0x22);
-
-                    for (size_t i = 0; i < n; i++) {
-                        bad |= d[i] ^ 0xc3;
-                    }
-
-                    CHECK(!bad);
-                }
-
-                if (!set || str_kernels[set - 1].copy) {
-                    for (size_t i = 0; i < n; i += 61) {
-                        d[i] = (unsigned char)(i * 7 + k);
-                    }
-
-                    e[-1] = 0x33;
-                    e[n] = 0x44;
-                    CHECK(T->memcpy(e, d, n) == e && e[-1] == 0x33 && e[n] == 0x44 && !memcmp(e, d, n));
-                    memcpy(e, d, n);
-                    CHECK(T->memmove(d + 97, d, n - 97) == d + 97 && !memcmp(d + 97, e, n - 97));
-                    memcpy(d, e, n);
-                    CHECK(T->memmove(d, d + 97, n - 97) == d && !memcmp(d, e + 97, n - 97) && d[n] == 0x22);
-                }
-            }
-        }
-    }
-
-    free(h);
-    str_table = own;
+    kernel_sets(0, full > 1 ? str_nkernels : 0, a, b, ref);
 
 guards:;
     phase = "guard pages";
@@ -824,7 +841,6 @@ guards:;
         }
     }
 
-    printf("PASS %zu checks: small sizes x alignments, long strcat and set scans, overlap directions, large sizes, guard pages, offset pairs, single offsets, random\n", checks);
     munmap(ga - 4096, 5 * 4096);
     munmap(gb - 4096, 5 * 4096);
     munmap(gs - 4096, 3 * 4096);
@@ -832,7 +848,7 @@ guards:;
 }
 
 #define NSLOTS (sizeof(struct str_table) / sizeof(void *))
-#define NSCALAR (offsetof(struct str_table, copy) / sizeof(void *))
+#define NSCALAR (offsetof(struct str_table, copy_no) / sizeof(void *))
 static void slots_of(const struct str_table *t, void **slots) {
     memcpy(slots, t, sizeof *t);
 }
@@ -868,7 +884,6 @@ static void entries(void) {
     CHECK(str_strspn(s, "h") == 1 && str_strspn(s, "he") == 2 && str_strspn(s, "x") == 0);
     CHECK(str_strcspn(s, "w,") == 5 && str_strcspn(s, " w") == 6 && str_strcspn(s, "xyz") == 12 && str_strcspn(s, "xy") == 12);
     CHECK(str_memchr(s, 'w', 13) == s + 7 && str_memchr(s, 'z', 13) == 0);
-    printf("entry points: PASS %zu checks\n", checks);
 }
 
 static void derived(void) {
@@ -1009,7 +1024,6 @@ static void derived(void) {
     munmap(gd - 4096, 4 * 4096);
     free(h);
     free(nd);
-    printf("derived: PASS %zu checks: memmem and strstr on small alphabets and periodic needles, guard pages, edges\n", checks);
 }
 
 static const struct str_config *config_of(unsigned facts) {
@@ -1138,45 +1152,56 @@ static void hosts(void) {
     }
 
     CHECK(chosen_first && !strcmp(chosen_first, str_choose()->name));
-    printf("hosts: PASS %zu machines\n", checks);
 }
 
-int main(void) {
+enum { J_CONFIG, J_DISPATCHED, J_SET, J_KMIX, J_SMIX, J_HOSTS, J_ENTRIES, J_DERIVED };
+enum { G_DISPATCHED = 64, G_MIXES, G_HOSTS, G_ENTRIES, G_DERIVED, G_N };
+
+typedef struct {
+    int kind, base, candidates;
+    unsigned at;
+    size_t slot;
+    void *fn;
+    const char *from;
+} Job;
+
+static Job jobs[4096];
+static size_t njobs;
+static const struct str_config *bases[2];
+
+static void add(Job j) {
+    CHECK(njobs < sizeof jobs / sizeof *jobs);
+    jobs[njobs++] = j;
+}
+
+static void plan(void) {
     unsigned host = str_host();
+    CHECK(str_nconfigs <= G_DISPATCHED);
 
     for (unsigned i = 0; i < str_nconfigs; i++) {
-        if (str_configs[i].needs & EXECUTES & ~host) {
-            continue;
+        if (!(str_configs[i].needs & EXECUTES & ~host)) {
+            add((Job){.kind = J_CONFIG, .at = i});
         }
-
-        str_table = str_configs[i].table;
-        Table = &str_table;
-        printf("%s: ", str_configs[i].name);
-        checks = 0;
-        suite(1);
     }
 
-    str_dispatch();
-    Table = &str_table;
-    printf("dispatched (%s): ", str_choose()->name);
-    checks = 0;
-    suite(2);
-    const struct str_config *bases[2] = {&str_configs[0], str_choose()};
-    size_t mixes = 0;
-    checks = 0;
+    add((Job){.kind = J_DISPATCHED});
+
+    for (unsigned k = 1; k <= str_nkernels; k++) {
+        if (!(str_kernels[k - 1].needs & EXECUTES & ~host)) {
+            add((Job){.kind = J_SET, .at = k});
+        }
+    }
+
+    bases[0] = &str_configs[0];
+    bases[1] = str_choose();
 
     for (int bi = 0; bi < 2; bi++) {
         void *base[NSLOTS];
         slots_of(&bases[bi]->table, base);
 
         for (unsigned k = 0; k < str_nkernels; k++) {
-            char of[64];
-
-            if (in_classes(&bases[bi]->table, &str_kernels[k], of, sizeof of)) {
-                Table = &str_table;
-                snprintf(mix, sizeof mix, " (%s with %s in its classes)", bases[bi]->name, str_kernels[k].name);
-                suite(0);
-                mixes++;
+            if (!(str_kernels[k].needs & EXECUTES & ~host)) {
+                add((Job){.kind = J_KMIX, .base = bi, .at = k});
             }
         }
 
@@ -1199,30 +1224,142 @@ int main(void) {
                     seen = tried[m] == other[j];
                 }
 
-                if (seen) {
-                    continue;
+                if (!seen) {
+                    tried[ntried++] = other[j];
+                    add((Job){.kind = J_SMIX, .base = bi, .slot = j, .fn = other[j], .from = from->name, .candidates = k >= str_nconfigs});
                 }
-
-                tried[ntried++] = other[j];
-                void *slots[NSLOTS];
-                memcpy(slots, base, sizeof slots);
-                slots[j] = other[j];
-                table_of(&str_table, slots);
-                Table = &str_table;
-                snprintf(mix, sizeof mix, " (%s with slot %zu from %s%s)", bases[bi]->name, j, k < str_nconfigs ? "" : "the candidates of ", from->name);
-                suite(0);
-                mixes++;
             }
         }
     }
 
+    add((Job){.kind = J_HOSTS});
+    add((Job){.kind = J_ENTRIES});
+    add((Job){.kind = J_DERIVED});
+}
+
+static int group_of(const Job *j) {
+    switch (j->kind) {
+    case J_CONFIG: return (int)j->at;
+    case J_DISPATCHED: case J_SET: return G_DISPATCHED;
+    case J_KMIX: case J_SMIX: return G_MIXES;
+    case J_HOSTS: return G_HOSTS;
+    case J_ENTRIES: return G_ENTRIES;
+    default: return G_DERIVED;
+    }
+}
+
+static size_t run(const Job *j) {
+    checks = 0;
     mix[0] = 0;
-    printf("mixes: PASS %zu checks in %zu one-slot mixes of %s and %s\n", checks, mixes, bases[0]->name, bases[1]->name);
-    checks = 0;
-    hosts();
-    checks = 0;
-    entries();
-    checks = 0;
-    derived();
+    state = 0x9e3779b9;
+    str_dispatch();
+    Table = &str_table;
+
+    if (j->kind == J_CONFIG) {
+        str_table = str_configs[j->at].table;
+        suite(1);
+    } else if (j->kind == J_DISPATCHED) {
+        suite(1);
+    } else if (j->kind == J_SET) {
+        const size_t cap = (1u << 21) + 512;
+        unsigned char *a = malloc(cap), *b = malloc(cap), *ref = malloc(cap);
+        CHECK(a && b && ref);
+        kernel_sets(j->at, j->at, a, b, ref);
+        free(a);
+        free(b);
+        free(ref);
+    } else if (j->kind == J_KMIX) {
+        char of[64];
+        CHECK(in_classes(&bases[j->base]->table, &str_kernels[j->at], of, sizeof of));
+        snprintf(mix, sizeof mix, " (%s with %s in its classes)", bases[j->base]->name, str_kernels[j->at].name);
+        suite(0);
+    } else if (j->kind == J_SMIX) {
+        void *slots[NSLOTS];
+        slots_of(&bases[j->base]->table, slots);
+        slots[j->slot] = j->fn;
+        table_of(&str_table, slots);
+        snprintf(mix, sizeof mix, " (%s with slot %zu from %s%s)", bases[j->base]->name, j->slot, j->candidates ? "the candidates of " : "", j->from);
+        suite(0);
+    } else if (j->kind == J_HOSTS) {
+        hosts();
+    } else if (j->kind == J_ENTRIES) {
+        entries();
+    } else {
+        derived();
+    }
+
+    return checks;
+}
+
+static void report(const size_t *sum, const char *ran, size_t mixes) {
+    const char *what = "small sizes x alignments, long strcat and set scans, overlap directions, large sizes, guard pages, offset pairs, single offsets, random";
+
+    for (unsigned i = 0; i < str_nconfigs; i++) {
+        if (ran[i]) {
+            printf("%s: PASS %zu checks: %s\n", str_configs[i].name, sum[i], what);
+        }
+    }
+
+    printf("dispatched (%s): PASS %zu checks: %s\n", bases[1]->name, sum[G_DISPATCHED], what);
+    printf("mixes: PASS %zu checks in %zu one-slot mixes of %s and %s\n", sum[G_MIXES], mixes, bases[0]->name, bases[1]->name);
+    printf("hosts: PASS %zu machines\n", sum[G_HOSTS]);
+    printf("entry points: PASS %zu checks\n", sum[G_ENTRIES]);
+    printf("derived: PASS %zu checks: memmem and strstr on small alphabets and periodic needles, guard pages, edges\n", sum[G_DERIVED]);
+}
+
+int main(int argc, char **argv) {
+    size_t sum[G_N] = {0}, mixes = 0, seen = 0;
+    char ran[G_N] = {0};
+    unsigned part = 0, parts = 1;
+    plan();
+
+    if (argc == 3 && !strcmp(argv[1], "--part")) {
+        CHECK(sscanf(argv[2], "%u/%u", &part, &parts) == 2 && part < parts);
+
+        for (size_t i = part; i < njobs; i += parts) {
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            size_t c = run(&jobs[i]);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            printf("%zu %d %zu %.3f\n", i, group_of(&jobs[i]), c, (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9);
+        }
+
+        return 0;
+    }
+
+    if (argc > 1 && !strcmp(argv[1], "--join")) {
+        for (int f = 2; f < argc; f++) {
+            FILE *in = fopen(argv[f], "r");
+            size_t i, c;
+            int g;
+            double s;
+            CHECK(in);
+
+            while (fscanf(in, "%zu %d %zu %lf", &i, &g, &c, &s) == 4) {
+                CHECK(i < njobs && g == group_of(&jobs[i]) && g < G_N);
+                sum[g] += c;
+                ran[g] = 1;
+                mixes += g == G_MIXES;
+                seen++;
+            }
+
+            fclose(in);
+        }
+
+        CHECK(seen == njobs);
+        report(sum, ran, mixes);
+        return 0;
+    }
+
+    CHECK(argc == 1);
+
+    for (size_t i = 0; i < njobs; i++) {
+        size_t c = run(&jobs[i]);
+        sum[group_of(&jobs[i])] += c;
+        ran[group_of(&jobs[i])] = 1;
+        mixes += group_of(&jobs[i]) == G_MIXES;
+    }
+
+    report(sum, ran, mixes);
     return 0;
 }
