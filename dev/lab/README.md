@@ -327,11 +327,23 @@ updates' SKX102 (336065), CLX32 (338848), KBL142 (334663), WHL123 (338025),
 CFL134 (337346), CML120 (615213), SKW175 (333133) and CFW127 (338014):
 406E3, 506E3, 50654, 50657, 806E9 to 806EC, 906E9 to 906ED, A0652, A0653 and
 A0660. Not Comet Lake's A0655 and A0661 (N/A there), nor Cooper Lake
-(634897) or Ice Lake (637780), whose updates do not have it. A kind with the
-fact is laid out for the erratum (dev/opt/asm.py's padding, the jcc. twins);
-before 2026-12-03 a kind was when most of its runs had run such a table.
-fleet.py tells it of a run in fleet/ from the CPUID the run printed, by the
-same list read from dispatch.c.
+(634897) or Ice Lake (637780), whose updates do not have it. The fact
+splits the kinds; fleet.py tells it of a run in fleet/ from the CPUID the
+run printed, by the same list read from dispatch.c. The layout for the
+erratum is the candidates': every candidate of a slot or a class has a twin
+laid out for it (dev/opt/asm.py's padding, `name_jcc`, the library's
+`jcc.name`), a candidate of its own that the plan measures beside it, so a
+kind takes it slot by slot and class by class where its runs say so. Until
+2026-12-03 a kind took the twins of all its slots or of none, as most of its
+runs had run. The library emits a function only when an entry point, a table
+or a call reaches it: the test build keeps every candidate and twin
+(str_candidates and str_kernels name them all), the shipped one what its
+tables take.
+
+Plan 28, the twins among the candidates, against plan 27's tables on the
+full mixed trace, net of the stand: Zen 5 -2.32% (decided at 30 runs a
+side), lab1 -0.06%, lab2 +0.51% and lab3 -0.09% the same; the shipped
+library 192 functions, 67 that nothing reaches left out.
 
 A class of a copy or a fill is such a slot (`copy.12`, `fill.9`): its
 candidates are the kernels STR_COPY and STR_FILL declare correct in it, and

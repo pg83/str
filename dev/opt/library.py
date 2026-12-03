@@ -17,11 +17,15 @@ HOT = ('memcpy', 'strlen', 'strcmp', 'memset', 'memcmp', 'strcpy', 'strcspn', 'm
 
 
 class Config:
-    def __init__(self, name, needs, slots, jcc):
-        self.name, self.needs, self.slots, self.jcc = name, needs, slots, jcc
+    def __init__(self, name, needs, slots):
+        self.name, self.needs, self.slots = name, needs, slots
 
     def __repr__(self):
-        return 'Config(%s%s)' % (self.name, ', jcc' if self.jcc else '')
+        return 'Config(%s)' % self.name
+
+
+def unpadded(name):
+    return name[:-len(JCC)] if name.endswith(JCC) else name
 
 
 def copy_function(fn, name, rename):
@@ -97,15 +101,11 @@ def read_configs(dispatch):
         data = strings.data if r.symbol_is_section else None
         name = data[r.addend:data.index(b'\0', r.addend)].decode()
         needs = int.from_bytes(section.data[base + 8:base + 12], 'little')
-        slots, jcc = {}, False
+        slots = {}
         for j, slot in enumerate(slot_names):
-            if base + table_offset + 8 * j not in relocs:
-                continue
-            sym = relocs[base + table_offset + 8 * j].symbol
-            if sym.endswith(JCC):
-                sym, jcc = sym[:-len(JCC)], True
-            slots[slot] = sym
-        out.append(Config(name, needs, slots, jcc))
+            if base + table_offset + 8 * j in relocs:
+                slots[slot] = relocs[base + table_offset + 8 * j].symbol
+        out.append(Config(name, needs, slots))
     initial = {}
     table = dispatch.data.sections['.data.str_table']
     for r in table.relocs:
@@ -114,9 +114,10 @@ def read_configs(dispatch):
 
 
 def slot_target(config, slot):
+    sym = config.slots[slot]
     if slot in PUBLIC:
-        return '%s.%s' % (config.name, config.slots[slot])
-    return ('jcc.' if config.jcc else '') + config.slots[slot]
+        return '%s.%s' % (config.name, sym)
+    return 'jcc.' + unpadded(sym) if sym.endswith(JCC) else sym
 
 
 def retarget_tables(dispatch, configs, initial, slot_names):
@@ -162,8 +163,9 @@ def phase_of(phases, name, configs, jcc):
     if key in phases:
         return phases[key]
     known = isinstance(phases, Places)
+    want = name + JCC if jcc else name
     seen = {phases.get('%s.%s' % (c.name, name)) if known else phases['%s.%s' % (c.name, name)]
-            for c in configs if c.jcc == jcc and (known or '%s.%s' % (c.name, name) in phases)} - {None}
+            for c in configs if want in c.slots.values() and (known or '%s.%s' % (c.name, name) in phases)} - {None}
     return seen.pop() if len(seen) == 1 else 0
 
 
@@ -217,35 +219,44 @@ def build_library(source, archive, out, defines, phases, abi):
         group = 'entries of ' + config.name
         names = list(dict.fromkeys(config.slots[s] for s in HOT))
         copied = set(names)
-        todo = [(owner[name], name, True) for name in names]
+        todo = [(owner[unpadded(name)], name, True) for name in names]
         while todo:
             unit, name, entry = todo.pop(0)
-            fn = modules[unit].functions[name]
+            jcc = name.endswith(JCC)
+            fn = modules[unit].functions[unpadded(name)]
             local = {}
             for target in statics_of(modules, unit, fn):
-                local[target] = '%s.%s' % (config.name, target)
-                if target not in copied:
-                    copied.add(target)
-                    todo.append((unit, target, False))
+                mine = target + JCC if jcc else target
+                local[target] = '%s.%s' % (config.name, mine)
+                if mine not in copied:
+                    copied.add(mine)
+                    todo.append((unit, mine, False))
             copy = copy_function(fn, '%s.%s' % (config.name, name), {**rename, **local})
-            item = (unit, isa_of[unit], copy, phases.get(copy.name, 0), config.jcc, group if entry else None)
+            item = (unit, isa_of[unit], copy, phases.get('%s.%s' % (config.name, unpadded(name)), 0), jcc, group if entry else None)
             (hot if entry else cold).append(item)
-        report.append('%s: %d entries, %d functions of theirs, %s' % (config.name, len(names), len(copied) - len(names),
-                                                                        'the JCC padding' if config.jcc else 'no padding'))
+        report.append('%s: %d entries, %d of them padded for the JCC erratum, %d functions of theirs' % (
+            config.name, len(names), sum(name.endswith(JCC) for name in names), len(copied) - len(names)))
     taken = {config.slots[s] for config in configs for s in kernels if s in config.slots}
-    twins, todo = [], sorted({config.slots[s] for config in configs if config.jcc for s in kernels if s in config.slots})
+    wanted = {unpadded(name) for name in taken if name.endswith(JCC)}
+    for m in modules.values():
+        for section in m.data.sections.values():
+            for r in section.relocs:
+                if not r.symbol_is_section and r.symbol.endswith(JCC) and unpadded(r.symbol) in owner:
+                    wanted.add(unpadded(r.symbol))
+                    r.symbol = 'jcc.' + unpadded(r.symbol)
+    taken = {name for name in taken if not name.endswith(JCC)}
+    twins, todo = [], [(owner[name], name) for name in sorted(wanted)]
     done = set()
     while todo:
-        name = todo.pop(0)
-        if name in done:
+        unit, name = todo.pop(0)
+        if (unit, name) in done:
             continue
-        done.add(name)
-        unit = owner[name]
+        done.add((unit, name))
         fn = modules[unit].functions[name]
         local = {t: 'jcc.' + t for t in statics_of(modules, unit, fn)}
-        todo += list(local)
+        todo += [(unit, t) for t in local]
         twins.append((unit, isa_of[unit], copy_function(fn, 'jcc.' + name, local), phase_of(phases, name, configs, True), True, None))
-    report.append('kernels: %d taken by the configurations, %d padded twins for the JCC ones' % (len(taken), len(twins)))
+    report.append('kernels: %d taken unpadded by the configurations, %d padded twins' % (len(taken), len(twins)))
     plain = [(unit, isa, fn) for unit, isa in units for fn in modules[unit].emitted()]
     trampolines = [x for x in plain if x[0] == 'dispatch' and x[2].name in entries]
     calls_first = sorted(trampolines, key=lambda x: slot_names.index(entries[x[2].name]))
@@ -266,6 +277,21 @@ def build_library(source, archive, out, defines, phases, abi):
     rest = [(unit, isa, fn, phases.get(fn.name, 0), False, None) for unit, isa, fn in plain
             if fn.name not in taken and (unit, isa, fn) not in trampolines and (unit, isa, fn) not in near]
     functions = first + hot + used + twins + cold + rest
+    at = {(f[0], f[2].name): f for f in functions}
+    named = {}
+    for unit, _, fn, *_ in functions:
+        named.setdefault(fn.name, []).append((unit, fn.name))
+    roots = api_names(modules) | {f[2].name for f in functions if f[2].attrs.get('constructor')}
+    roots |= {r.symbol for m in modules.values() for section in m.data.sections.values() for r in section.relocs if not r.symbol_is_section}
+    reached, todo = set(), [key for name in roots for key in named.get(name, ())]
+    while todo:
+        key = todo.pop()
+        if key not in reached:
+            reached.add(key)
+            for t in referenced(at[key][2]):
+                todo += [(key[0], t)] if (key[0], t) in at else named.get(t, [])
+    report.append('functions no entry point, table or call reaches: %d, left out' % (len(functions) - len(reached)))
+    functions = [f for f in functions if (f[0], f[2].name) in reached]
     for unit, _ in units:
         report.append('%s: %d functions' % (unit, sum(1 for f in functions if f[0] == unit)))
     data, exported, groups = build_object(modules, functions, api_names(modules), abi)

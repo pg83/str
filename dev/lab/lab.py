@@ -157,7 +157,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--deps', required=True, type=Path)
     ap.add_argument('--libstr', required=True, type=Path)
-    ap.add_argument('--post-report', type=Path, help="the post pass's report: which configurations it lays out with the JCC padding")
     ap.add_argument('--work', required=True, type=Path)
     ap.add_argument('--binary', required=True, type=Path)
     ap.add_argument('--canary', action='store_true', help='add canary/*.c, kernels broken on purpose: validation must reject every one')
@@ -277,17 +276,11 @@ def main():
     gen += ['    {(int)(offsetof(struct str_table, %s) / sizeof(void *)), "%s", kl_s%d, %s, %d},' % (sl, shown_name, i, '|'.join(n) or '0', spec)
             for i, (sl, s, n, spec, shown_name) in enumerate(slots)]
     gen += ['};', 'const unsigned kl_nslots = %d;' % len(slots)]
-    twins = sorted(sym for sym in set(nm(ours, '--defined-only', '-g')) if sym.startswith('jcc.'))
-    gen += ['extern char kl_t%d[] __asm__("%s");' % (i, sym) for i, sym in enumerate(twins)]
-    gen += ['const KlTwin kl_twins[%d] = {%s};' % (max(1, len(twins)), ', '.join('{"%s", kl_t%d}' % (sym[len('jcc.'):], i) for i, sym in enumerate(twins)) or '{0}'),
-            'const unsigned kl_ntwins = %d;' % len(twins)]
     for i, d in enumerate(derived):
         gen.append('extern char kl_e%d[] __asm__("%s");' % (i, d[1]))
     gen.append('const KlDerived kl_derived[] = {')
     gen += ['    {"%s", "%s", D_%s, kl_e%d, %s},' % (o, s, f.upper(), i, '|'.join(n) or '0') for i, (o, s, f, n) in enumerate(derived)]
     gen += ['};', 'const unsigned kl_nderived = %d;' % len(derived)]
-    jcc = re.findall(r'^(\w+): [^\n]*, the JCC padding$', args.post_report.read_text(), re.M) if args.post_report else []
-    gen += ['const char *const kl_jcc_configs[] = {%s};' % ', '.join(['"%s"' % c for c in jcc] + ['0'])]
     gen += alt_gen
     gen.append('const char *glibc_variant(void *p) {')
     gen += ['    if (p == (void *)kl_d%d) return "%s";' % (i, shown(d)) for i, d in enumerate(defs) if d[0] == 'glibc']

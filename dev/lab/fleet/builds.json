@@ -1,12 +1,7 @@
 {
- "libstr:025978090e59 kbench.c:48ba7f17e77c kl.h:88d24b1287a2 workload.c:3dd8ff8486f7 counts.h:ca2ad0a30b9a lab.py:52a7a615be08 parts.py:c2616d760a4f": {
-  "commit": "aecedca+",
-  "note": "plan 27: copies split into copy_no, copy_of, copy_ob, no mid kernels; the classes from 513 bytes to 16 MiB by one uniform random sequence of 512 MiB per class (length, offsets in the page, overlap distance), each kernel once; the rest on the traces alone; no call above 4 KiB in the workload",
-  "changed": []
- },
- "libstr:4ff2cf964a6c kbench.c:b84feb3b6575 kl.h:9e3d15da71ec workload.c:05944ca0e821 counts.h:642c18faee70 lab.py:d625e0b712db parts.py:c2616d760a4f": {
-  "commit": "45fed94",
-  "note": "plan 27: copies split into copy_no, copy_of, copy_ob; the classes from 513 bytes to 16 MiB by one uniform random sequence of 512 MiB per class, each kernel once; the rest on the traces alone, the workload cut at 4 KiB",
+ "libstr:eb35895c705e kbench.c:21d2e14fdda4 kl.h:54dd30233876 workload.c:05944ca0e821 counts.h:642c18faee70 lab.py:0e95fe53066f parts.py:c2616d760a4f": {
+  "commit": "3629657+",
+  "note": "plan 28: each candidate's twin laid out for the JCC erratum (name_jcc) a candidate of its own, beside it on the traces and in the grid's classes",
   "changed": []
  }
 }

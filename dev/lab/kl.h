@@ -37,16 +37,8 @@ extern const unsigned kl_ndefs;
 extern const KlSlot kl_slots[];
 extern const unsigned kl_nslots;
 
-typedef struct {
-    const char *name;
-    void *fn;
-} KlTwin;
-
-extern const KlTwin kl_twins[];
-extern const unsigned kl_ntwins;
 extern const KlDerived kl_derived[];
 extern const unsigned kl_nderived;
-extern const char *const kl_jcc_configs[];
 
 const char *glibc_variant(void *p);
 void *resolved_glibc(void *entry);

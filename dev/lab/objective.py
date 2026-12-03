@@ -6,10 +6,6 @@ import fleet
 GRID_FROM = 9
 
 
-def plain(fn):
-    return fn[:-4] if fn.endswith('_jcc') else fn
-
-
 def setting_value(v):
     return str(fleet.NEVER) if v in ('never', 'SIZE_MAX') else str(v)
 
@@ -23,7 +19,7 @@ class Machine:
 
     def __init__(self, u):
         self.u = u
-        self.ran = {s: plain(v) for s, v in u.table.items()}
+        self.ran = dict(u.table)
         self.ran.update({s: setting_value(v) for s, v in u.params.items() if s in fleet.SETTINGS})
         rows = collections.defaultdict(dict)
 
@@ -37,7 +33,7 @@ class Machine:
             what, value = k[len(u.pre):].split('=', 1)
             if what not in self.ran or value == 'stub' or large(what) or what in fleet.PLACED or not calls(key, what):
                 return
-            value = setting_value(value) if what in fleet.SETTINGS else plain(value)
+            value = setting_value(value) if what in fleet.SETTINGS else value
             if value != self.ran[what] and math.isfinite(delta) and delta > -1:
                 rows[key][(what, value)] = math.log1p(delta)
 
@@ -140,7 +136,7 @@ class Grid:
         for u in units:
             for (fam, cls), ks in u.grid.items():
                 slot = '%s.%d' % (fam, cls)
-                got = {k: math.log(v) for k, v in ks.items() if v > 0 and plain(k.split('+')[0]) in able.get(slot, ())}
+                got = {k: math.log(v) for k, v in ks.items() if v > 0 and k.split('+')[0] in able.get(slot, ())}
                 if got:
                     self.points[slot].append(got)
         self.cands = {}

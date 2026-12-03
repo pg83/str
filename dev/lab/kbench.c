@@ -248,21 +248,13 @@ static unsigned slot_fn_needs(int slot, void *fn) {
     return 0;
 }
 
-static void through_table(struct str_table *t, const char *config) {
-    int jcc = 0;
-
-    for (int i = 0; kl_jcc_configs[i]; i++) {
-        jcc |= !strcmp(kl_jcc_configs[i], config);
-    }
-
+static void through_table(struct str_table *t) {
     for (int s = 0; s < NSLOTS; s++) {
         const char *nm = slot_fn_name(s, ((void **)t)[s]);
         const char *dot = strchr(nm, '.');
-        char want[160];
-        snprintf(want, sizeof want, "%s%s", dot ? dot + 1 : "", jcc ? "_jcc" : "");
 
         for (unsigned i = 0; dot && i < kl_nslots; i++) {
-            if (kl_slots[i].slot == s && !kl_slots[i].spec && !strcmp(kl_slots[i].name, want)) {
+            if (kl_slots[i].slot == s && !kl_slots[i].spec && !strcmp(kl_slots[i].name, dot + 1)) {
                 ((void **)t)[s] = kl_slots[i].fn;
             }
         }
@@ -298,34 +290,17 @@ static void *const *family_slots(const struct str_table *t, int f) {
     return (void *const *)t + NSLOTS + f * STR_CLASSES;
 }
 
-static const struct str_kernel *kernel_of(void *fn, int *twin) {
-    *twin = 0;
-
+static const struct str_kernel *kernel_of(void *fn) {
     for (unsigned i = 0; fn && i < str_nkernels; i++) {
         if ((void *)str_kernels[i].copy == fn || (void *)str_kernels[i].fill == fn) {
             return &str_kernels[i];
         }
     }
 
-    for (unsigned j = 0; fn && j < kl_ntwins; j++) {
-        for (unsigned i = 0; kl_twins[j].fn == fn && i < str_nkernels; i++) {
-            if (!strcmp(str_kernels[i].name, kl_twins[j].name)) {
-                *twin = 1;
-                return &str_kernels[i];
-            }
-        }
-    }
-
     return 0;
 }
 
-static void *kernel_fn(const struct str_kernel *k, int jcc) {
-    for (unsigned j = 0; jcc && j < kl_ntwins; j++) {
-        if (!strcmp(kl_twins[j].name, k->name)) {
-            return kl_twins[j].fn;
-        }
-    }
-
+static void *kernel_fn(const struct str_kernel *k) {
     return k->copy ? (void *)k->copy : (void *)k->fill;
 }
 
@@ -378,8 +353,8 @@ static unsigned table_needs(const struct str_table *t, int p) {
     }
 
     for (int f = 0; f < NFAM; f++) {
-        for (int c = 0, twin; (prim_families(p) >> f & 1) && c < STR_CLASSES; c++) {
-            const struct str_kernel *k = kernel_of(family_slots(t, f)[c], &twin);
+        for (int c = 0; (prim_families(p) >> f & 1) && c < STR_CLASSES; c++) {
+            const struct str_kernel *k = kernel_of(family_slots(t, f)[c]);
             needs |= k ? kernel_needs(k) : 0;
         }
     }
@@ -390,8 +365,6 @@ static unsigned table_needs(const struct str_table *t, int p) {
 static void **classes_in(struct str_table *t, int f) {
     return (void **)t + NSLOTS + f * STR_CLASSES;
 }
-
-static int jcc_config(const char *name);
 
 static void *stub_copy(u8 *d, const u8 *s, size_t n) {
     (void)s;
@@ -406,8 +379,6 @@ static void *stub_fill(u8 *d, int c, size_t n) {
 }
 
 static void class_variants(int p, const struct str_table *plain) {
-    int jcc = jcc_config(base_config->name);
-
     for (int f = 0; f < NFAM; f++) {
         for (unsigned c = 0; (prim_families(p) >> f & 1) && c < GRID_FROM; c++) {
             if (family_slots(plain, f)[c]) {
@@ -432,7 +403,7 @@ static void class_variants(int p, const struct str_table *plain) {
                     continue;
                 }
 
-                classes_in(&t, f)[c] = kernel_fn(kn, jcc);
+                classes_in(&t, f)[c] = kernel_fn(kn);
 
                 if (have_ours(p, &t)) {
                     continue;
@@ -478,7 +449,7 @@ static void build_kernels(void) {
 
     base_config = ours_config();
     struct str_table plain = base_config->table;
-    through_table(&plain, base_config->name);
+    through_table(&plain);
 
     for (int p = 0; p < P_N; p++) {
         for (unsigned c = 0; c < str_nconfigs; c++) {
@@ -2010,7 +1981,7 @@ static int mixed_probed;
 static void reach_table(struct str_table *t) {
     CHECK(NSLOTS <= 32 && NPOINTERS <= REACH_STUBS);
     *t = base_config->table;
-    through_table(t, base_config->name);
+    through_table(t);
 
     for (int s = 0; s < NPOINTERS; s++) {
         kb_reach_real[s] = ((void **)t)[s];
@@ -2535,7 +2506,7 @@ static void build_tables(void) {
         }
 
         CHECK(found);
-        through_table(&x->t, eq + 1);
+        through_table(&x->t);
 
         for (char *a = strtok_r(colon + 1, ",", &sv); a; a = strtok_r(0, ",", &sv)) {
             char *e = strchr(a, '=');
@@ -3505,7 +3476,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 27
+#define PLAN_VERSION 28
 
 static time_t plan_t0;
 
@@ -3945,9 +3916,8 @@ static void host_facts(int cpu, unsigned type, int allowed) {
 
         for (int c = 0, from = 0; c < STR_CLASSES; c++) {
             if (cl[c] && (c + 1 == STR_CLASSES || cl[c + 1] != cl[c])) {
-                int twin;
-                const struct str_kernel *kn = kernel_of(cl[c], &twin);
-                w += (size_t)snprintf(line + w, sizeof line - w, "%s%s%s:%d-%d", w ? ";" : "", kn ? kn->name : "?", twin ? "_jcc" : "", from, c);
+                const struct str_kernel *kn = kernel_of(cl[c]);
+                w += (size_t)snprintf(line + w, sizeof line - w, "%s%s:%d-%d", w ? ";" : "", kn ? kn->name : "?", from, c);
             }
 
             from = c + 1 < STR_CLASSES && cl[c + 1] != cl[c] ? c + 1 : from;
@@ -3969,16 +3939,6 @@ static void host_facts(int cpu, unsigned type, int allowed) {
 }
 
 #define TUNE_GAIN 0.03
-static int jcc_config(const char *name) {
-    for (int i = 0; kl_jcc_configs[i]; i++) {
-        if (!strcmp(kl_jcc_configs[i], name)) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 #define MIX_BATCH 12
 
 static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
@@ -4029,7 +3989,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
             x->t = base_config->table;
             x->ours = 1;
             derived_of("ours", x->d);
-            through_table(&x->t, cfg);
+            through_table(&x->t);
 
             if (j < 0) {
                 snprintf(x->name, sizeof x->name, "ours/%s.t%s", cfg, j == -2 ? "" : ".again");
@@ -4056,7 +4016,7 @@ static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
 static const size_t PROBES[] = {2048, 4096, 8192, 16384};
 #define NPROBES ((int)(sizeof PROBES / sizeof *PROBES))
 
-static int grid_candidates(int f, unsigned c, Kernel *ks, int jcc) {
+static int grid_candidates(int f, unsigned c, Kernel *ks) {
     int nk = 0;
 
     for (unsigned i = 0; i < str_nkernels; i++) {
@@ -4066,7 +4026,7 @@ static int grid_candidates(int f, unsigned c, Kernel *ks, int jcc) {
             continue;
         }
 
-        int probe = !strcmp(kn->name, "copy_no_probe_avx2") || !strcmp(kn->name, "fill_probe_avx2");
+        int probe = !strncmp(kn->name, "copy_no_probe_avx2", 18) || !strncmp(kn->name, "fill_probe_avx2", 15);
 
         for (int v = 0; v < (probe ? NPROBES : 1); v++) {
             Kernel *k = &ks[nk++];
@@ -4075,7 +4035,7 @@ static int grid_candidates(int f, unsigned c, Kernel *ks, int jcc) {
             k->prim = f == FILLS ? P_MEMSET : P_MEMCPY;
             k->ours = 1;
             k->table = base_config->table;
-            k->fn = kernel_fn(kn, jcc);
+            k->fn = kernel_fn(kn);
             snprintf(k->name, sizeof k->name, "%s", kn->name);
 
             if (probe) {
@@ -4106,7 +4066,6 @@ static void grid(int quick) {
     memset(a, 1, span);
     memset(b, 2, span);
     fact("grid.bytes", "%zu", GRID_BYTES);
-    int jcc = jcc_config(base_config->name);
     Kernel *ks = calloc(64, sizeof *ks);
     size_t cap = GRID_BYTES / ((size_t)1 << GRID_FROM) + 1;
     GridCall *calls = malloc(cap * sizeof *calls);
@@ -4115,7 +4074,7 @@ static void grid(int quick) {
     for (int f = 0; f < NFAM; f++) {
         for (unsigned c = GRID_FROM; c <= (quick ? GRID_FROM : GRID_TO); c++) {
             size_t lo = (size_t)1 << c, ncalls = 0, bytes = 0;
-            int nk = grid_candidates(f, c, ks, jcc);
+            int nk = grid_candidates(f, c, ks);
 
             if (nk < 2) {
                 continue;

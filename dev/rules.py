@@ -65,6 +65,14 @@ class Sources:
             assert signature(ret, params) == self.slots[slot], '%s is not of the type of the slot %s' % (name, slot)
             self.candidates[slot].append(name)
             self.unit[name], self.prototype[name] = defined[name], (ret, params)
+        for fns in self.candidates.values():
+            for name in list(fns):
+                fns.append(name + '_jcc')
+                self.unit[name + '_jcc'], self.prototype[name + '_jcc'] = self.unit[name], self.prototype[name]
+        for kernels in self.kernels.values():
+            for name, lo, hi in list(kernels):
+                kernels.append((name + '_jcc', lo, hi))
+                self.unit[name + '_jcc'], self.prototype[name + '_jcc'] = self.unit[name], self.prototype[name]
         rank = list(UNITS)
         for slot, fns in self.candidates.items():
             assert fns, 'no implementation of %s' % slot
@@ -84,9 +92,9 @@ class Sources:
     def classes(self, facts):
         return [slot for slot in ('%s.%d' % (family, k) for family in FAMILIES for k in range(64)) if self.order(slot, facts)]
 
-    def twin(self, name):
+    def declaration(self, name):
         ret, params = self.prototype[name]
-        return '%s%s_jcc(%s);' % (ret, name, params)
+        return '%s%s(%s);' % (ret, name, params)
 
 
 _made = {}
@@ -112,9 +120,9 @@ def decide(root=ROOT):
     for bits in sorted({0} | {fleet.facts_of(u) for u in units}, key=lambda b: (bin(b).count('1'), b)):
         facts = tuple(f for f in order if bits & src.bits[f])
         runs = [u for u in units if fleet.facts_of(u) == bits]
-        kind = {'bits': bits, 'facts': facts, 'name': name_of(facts), 'runs': runs, 'jcc': 'JCC' in facts, 'slots': {}, 'settings': {}}
+        kind = {'bits': bits, 'facts': facts, 'name': name_of(facts), 'runs': runs, 'slots': {}, 'settings': {}}
         every = list(src.slots) + src.classes(facts)
-        able = {slot: [objective.plain(fn) for fn in src.order(slot, facts)] for slot in every}
+        able = {slot: src.order(slot, facts) for slot in every}
         for slot in every:
             assert able[slot], 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
         model = objective.Kind(runs, able) if runs else None
@@ -151,13 +159,13 @@ def decide(root=ROOT):
         fns = set(table.values()) | {fn for by in classes.values() for fn in by.values()}
         params = {s: v[0] for s, v in kind['settings'].items() if fns & set(v[2])}
         params.update({s: params.get(s, PROBE) for s in fleet.PLACED})
-        made = (table, classes, params, kind['jcc'])
-        same = next((c for c in configs if (c['table'], c['classes'], c['params'], c['jcc']) == made), None)
+        made = (table, classes, params)
+        same = next((c for c in configs if (c['table'], c['classes'], c['params']) == made), None)
         if same:
             same['kinds'].append(kind)
             continue
         needs = sorted({f for fn in fns for f in UNITS[src.unit[fn]]}, key=order.index)
-        configs.append({'name': kind['name'], 'needs': needs, 'kinds': [kind], 'table': table, 'classes': classes, 'params': params, 'jcc': kind['jcc']})
+        configs.append({'name': kind['name'], 'needs': needs, 'kinds': [kind], 'table': table, 'classes': classes, 'params': params})
     assert not configs[0]['needs'], 'the table before the constructor needs %s' % ' '.join(configs[0]['needs'])
     _made[root] = (src, kinds, configs)
     return _made[root]
@@ -169,14 +177,13 @@ def make(root=ROOT):
     mask = lambda facts: ' | '.join('STR_' + f for f in facts) or '0'
 
     def table(config, indent):
-        pad = '_jcc' if config['jcc'] else ''
-        fns = ['.%s = %s%s,' % (slot, config['table'][slot], pad) for slot in src.slots]
+        fns = ['.%s = %s,' % (slot, config['table'][slot]) for slot in src.slots]
         out, at = [], 0
         for n in ROWS:
             out.append(indent + ' '.join(fns[at:at + n]))
             at += n
         for family, by in config['classes'].items():
-            row = ['%s%s' % (by[k], pad) if k in by else '0' for k in range(64)]
+            row = [by[k] if k in by else '0' for k in range(64)]
             out.append(indent + '.%s = {' % family)
             out += [indent + '    ' + ', '.join(row[i:i + 8]) + ',' for i in range(0, 64, 8)]
             out.append(indent + '},')
@@ -186,8 +193,7 @@ def make(root=ROOT):
         return '\n'.join(out)
 
     text = []
-    twins = sorted({fn for c in configs if c['jcc'] for fn in list(c['table'].values()) + [fn for by in c['classes'].values() for fn in by.values()]})
-    text += [src.twin(fn) for fn in twins] + ['']
+    text += [src.declaration(fn) for fn in sorted(name for name in src.prototype if name.endswith('_jcc'))] + ['']
     text += ['struct str_table str_table = {', table(configs[0], '    '), '};', '',
              'STR_INTERNAL const struct str_config str_configs[] = {']
     for c in configs:
@@ -227,7 +233,7 @@ def why(root=ROOT):
         config = next(c for c in configs if kind in c['kinds'])
         model = kind['model']
         say('=' * 110)
-        say('{%s}: the configuration %s%s' % (' '.join(kind['facts']), config['name'], '; laid out for the JCC erratum, a fact of its CPUs' if kind['jcc'] else ''))
+        say('{%s}: the configuration %s' % (' '.join(kind['facts']), config['name']))
         say('   %d runs: %s' % (len(kind['runs']), ', '.join(u.name for u in kind['runs']) or '-'))
         if not model:
             say('   no run: each slot the first implementation declared')
