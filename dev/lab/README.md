@@ -281,13 +281,31 @@ twice as slow on two-byte sets. A table is taken against glibc on the
 mixed trace alone, as dev/perf.py of ../ay compares two binaries
 (`dev/lab/accept.py run --tag T`, then `report --tag T`): kbench runs
 the full mixed trace through glibc as dispatched (glibc/dispatch) and
-ours alternately, with the stand (noop, the replay with no call) at a
-block's two ends, SLRRLS or SRLLRS at random, one unmeasured block first; a
-block gives log((ours - S)/(glibc - S)), S the mean of its stand's two
-runs, as the mean of its two runs of each; at 30, 46,
-70, 106 and 120 runs a side a one-sided sign-flip permutation test (every
-flip up to 20 blocks, 200000 drawn flips past them) at 0.05/5 a look says
-ours faster or slower and stops, or at 120 says the same (AB lines). A new output
+ours alternately, each run a process of its own (`kbench --once TABLE`:
+the trace's replays of counts.h through the table between two through the
+stand, noop, the replay with no call), LRRL or RLLR at random, one
+unmeasured block first; a block gives the mean of its two runs' log(ours /
+glibc); at 30, 46, 70, 106 and 120 runs a side a one-sided sign-flip
+permutation test (every flip up to 20 blocks, 200000 drawn flips past them)
+at 0.05/5 a look says ours faster or slower and stops, or at 120 says the
+same (AB lines, with the difference net of the stand: (ours - glibc) /
+(glibc - S), S the mean of every run's stand; ABB lines every run and stand
+raw). With ours alone in `--tables` it is ours against itself, an A/A. A run
+a process: the runs of one process share its memory's placement, and four
+A/Bs of the same binary, one after another, on strcspn's calls of 17 to 32
+bytes with a set of 3 gave +11.7% (decided slower), -2.8%, -4.7% (decided
+faster) and -0.2%; a process a run, the same three times agreed and the A/As on Zen 5 said
+the same on 9 traces of 9 (the labs 8 of 9, lab1's strcspn +1.46%). The
+test on the runs themselves: a run's own stand does not follow it
+(correlation -0.17, +0.03 and +0.01 on the mixed trace, strcspn's and
+strspn's on Zen 5), so taking it off adds noise, and on strspn's trace the
+stand is 97.5% of the run, a net time at or below zero in 9 runs of 240. The
+library is one object whose `.text` is aligned to a page: a function's
+offset in its page is the build's, in every program. The same library
+linked a second time 17 pages on: the same on 4 traces of 5 on Zen 5
+(strtok_r +0.89%). The same code at another phase (`strcc.py --phase 16`):
+7 rows of 10 decided, at most 1.7%, the mixed trace 1.05% slower than
+phases.json's. A new output
 in `fleet/` (`fleet.py add`) is new tables at the next build. From 2026-12-02
 `fleet/` has the four lab machines' outputs alone: the others' (plan 1) were
 of another table's slots, and 22 of them failed their own same-code check

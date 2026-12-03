@@ -166,7 +166,7 @@ def main():
     ap.add_argument('--part', action='append', default=[], metavar='NAME=DIR',
                     help="a part dev/lab/parts.py built (build.py's lab_* nodes), taken as it is: freebsd, musl, llvm, island, kl, canary")
     ap.add_argument('--alt', action='append', default=[], metavar='NAME=ARCHIVE',
-                    help="strbench: another build of ours (strcc.py --phase), linked beside with its names prefixed NAME_")
+                    help="another build of ours (strcc.py --phase, or an older revision), linked beside with its names prefixed NAME_: kernels alt/NAME/CONFIG, tables alt/NAME/CONFIG")
     args = ap.parse_args()
     portable = args.musl is not None
     if portable and args.canary:
@@ -239,6 +239,12 @@ def main():
         d = classify_derived(sym, 'ours')
         if d:
             derived.append((d[0], sym, d[1], d[2]))
+    for spec, a in zip(args.alt, alt_libs):
+        name = spec.partition('=')[0]
+        for sym in sorted(set(nm(a, '--defined-only', '-g'))):
+            m = re.match(r'^%s_str_(%s)$' % (name, '|'.join(DERIVED)), sym)
+            if m:
+                derived.append(('alt/' + name, sym, m.group(1), []))
     glibc_syms = [s[len('glibc_'):] for s in nm(island_obj, '--defined-only', '-g') if s.startswith('glibc_')] if portable else nm(glibc / 'libc.a', '--defined-only', '-g')
     glibc_prefix = 'glibc_' if portable else ''
     variants = sorted({s for s in glibc_syms if classify(s, 'glibc')})
@@ -326,7 +332,7 @@ def main():
         run([*link, '-Wl,-z,norelro', lib / 'crt1.o', lib / 'crti.o', *objs, *[o for o, _ in kl], ours, *alt_libs, *inputs, island_obj, '-Wl,--start-group', lib / 'libc.a',
              gcc / 'libgcc.a', '-Wl,--end-group', lib / 'crtn.o', '-o', args.binary], work, 'link')
     else:
-        run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], ours, *inputs, '-Wl,--start-group',
+        run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], ours, *alt_libs, *inputs, '-Wl,--start-group',
              glibc / 'libc.a', *sorted(glibc.glob('libm-*.a')), gcc / 'libgcc.a', gcc / 'libgcc_eh.a', '-Wl,--end-group', gcc / 'crtend.o', glibc / 'crtn.o', '-o',
              args.binary], work, 'link')
     print(args.binary)

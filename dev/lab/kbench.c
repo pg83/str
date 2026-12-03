@@ -2461,6 +2461,27 @@ static void build_tables(void) {
         derived_of("ours", x->d);
     }
 
+    for (unsigned a = 0; a < kl_nalts; a++) {
+        char origin[64];
+        snprintf(origin, sizeof origin, "alt/%s", kl_alts[a].name);
+
+        for (unsigned c = 0; c < kl_alts[a].nconfigs; c++) {
+            unsigned n = kl_alts[a].configs[c].needs;
+
+            if (((n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0)) & ~host) {
+                continue;
+            }
+
+            Table *x = &tables[ntables++];
+            CHECK(ntables <= (int)(sizeof tables / sizeof *tables));
+            snprintf(x->name, sizeof x->name, "alt/%s/%s", kl_alts[a].name, kl_alts[a].configs[c].name);
+            x->t = kl_alts[a].configs[c].table;
+            x->tgt = kl_alts[a].table;
+            x->ours = 1;
+            derived_of(origin, x->d);
+        }
+    }
+
     Table *g = &tables[ntables++];
     snprintf(g->name, sizeof g->name, "glibc/dispatch");
     void *pub[P_N], *der[D_N];
@@ -2723,26 +2744,120 @@ static double ab_flips(const double *v, int n, double sign, uint64_t seed) {
     return n <= 20 ? (double)extreme / (double)total : (double)(extreme + 1) / (double)(total + 1);
 }
 
+static const char *once_table, *ab_trace_path;
+static int ab_cpu = -1;
+
+static void once_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
+    Table *x = 0, *stand = 0;
+
+    for (int i = 0; i < ntables; i++) {
+        x = !strcmp(tables[i].name, once_table) ? &tables[i] : x;
+        stand = !strcmp(tables[i].name, "noop") ? &tables[i] : stand;
+    }
+
+    CHECK(x && stand);
+    size_t iters = trace_count(name);
+    double t[3] = {0, 0, 0};
+
+    for (int j = -2; j < 3; j++) {
+        Table *y = j == -1 || j == 1 ? x : stand;
+
+        if (y->ours) {
+            table_install(y);
+        }
+
+        memcpy(dst, image, dsz);
+        uint64_t a = now();
+
+        for (size_t it = 0; it < (j < 0 ? 1 : iters); it++) {
+            vsink += mixed_run(y, recs, count, src, dst);
+        }
+
+        if (j >= 0) {
+            t[j] = (double)(now() - a);
+        }
+    }
+
+    out("ONCE,%s,%s,%.1f,%.1f\n", name, once_table, t[1], (t[0] + t[2]) / 2);
+}
+
+static double ab_child(const char *name, const char *table, double *stand) {
+    char cpu[16], *argv[24];
+    int argc = 0, fd[2];
+    snprintf(cpu, sizeof cpu, "%d", ab_cpu);
+    argv[argc++] = "kbench";
+
+    if (ab_cpu >= 0) {
+        argv[argc++] = "--cpu";
+        argv[argc++] = cpu;
+    }
+
+    argv[argc++] = "--trace";
+    argv[argc++] = (char *)ab_trace_path;
+    argv[argc++] = "--traces";
+    argv[argc++] = (char *)name;
+    argv[argc++] = "--libs";
+    argv[argc++] = "--once";
+    argv[argc++] = (char *)table;
+    argv[argc] = 0;
+    fflush(stdout);
+    CHECK(!pipe(fd));
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+
+    if (!pid) {
+        FILE *null = fopen("/dev/null", "w");
+        dup2(fd[1], 1);
+        dup2(null ? fileno(null) : fd[1], 2);
+        close(fd[0]);
+        close(fd[1]);
+        execv("/proc/self/exe", argv);
+        _exit(127);
+    }
+
+    close(fd[1]);
+    char buf[1 << 16];
+    size_t got = 0;
+
+    for (ssize_t r; got < sizeof buf - 1 && (r = read(fd[0], buf + got, sizeof buf - 1 - got)) > 0;) {
+        got += (size_t)r;
+    }
+
+    buf[got] = 0;
+    close(fd[0]);
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    char *line = strstr(buf, "\nONCE,");
+    double x;
+    CHECK(line);
+    line = strchr(line + 6, ',');
+    CHECK(line && (line = strchr(line + 1, ',')) && sscanf(line + 1, "%lf,%lf", &x, stand) == 2 && x > 0);
+    return x;
+}
+
 static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
     enum { MIN_RUNS = 30, MAX_RUNS = 120 };
-    Table *side[3] = {0, 0, 0};
+    Table *side[2] = {0, 0};
     uint64_t used = 0;
     int looks[16], nlooks = 0;
     double logs[MAX_RUNS / 2];
+    (void)src;
+    (void)dst;
+    (void)image;
+    (void)dsz;
 
     for (uint64_t i = 0; i < count; i++) {
         used |= 1ull << rec_slot(recs[i].op);
     }
 
     for (int i = 0; i < ntables; i++) {
-        if (!strcmp(tables[i].name, "noop")) {
-            side[2] = &tables[i];
-        } else if (table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
+        if (strcmp(tables[i].name, "noop") && table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
             side[!strncmp(tables[i].name, "ours/", 5)] = &tables[i];
         }
     }
 
-    CHECK(side[0] && side[1] && side[2]);
+    CHECK(side[1] && ab_trace_path);
+    side[0] = side[0] ? side[0] : side[1];
 
     for (int b = MIN_RUNS / 2; b < MAX_RUNS / 2; b = (int)ceil(b * 1.5) > b + 1 ? (int)ceil(b * 1.5) : b + 1) {
         looks[nlooks++] = 2 * b;
@@ -2751,48 +2866,40 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
     looks[nlooks++] = MAX_RUNS;
     double alpha = 0.05 / nlooks;
     reseed("ab,%s", name);
-    out("ABK,%s,%s,%s,%d,%g,%s\n", name, side[0]->name, side[1]->name, nlooks, alpha, side[2]->name);
+    out("ABK,%s,%s,%s,%d,%g,noop\n", name, side[0]->name, side[1]->name, nlooks, alpha);
+
+    double sum[2] = {0, 0}, stands = 0;
 
     for (int b = -1, nb = 0, look = 0; b < MAX_RUNS / 2; b++) {
-        static const int lrrl[6] = {2, 0, 1, 1, 0, 2}, rllr[6] = {2, 1, 0, 0, 1, 2};
+        static const int lrrl[4] = {0, 1, 1, 0}, rllr[4] = {1, 0, 0, 1};
         const int *order = rnd() & 1 ? rllr : lrrl;
-        double t[3][2];
-        int k[3] = {0, 0, 0};
+        double t[2][2], s[2][2];
+        int k[2] = {0, 0};
 
-        for (int j = 0; j < 6; j++) {
-            Table *x = side[order[j]];
-
-            if (x->ours) {
-                table_install(x);
-            }
-
-            memcpy(dst, image, dsz);
-            uint64_t a = now();
-            vsink += mixed_run(x, recs, count, src, dst);
-            t[order[j]][k[order[j]]++] = (double)(now() - a);
+        for (int j = 0; j < 4; j++) {
+            int x = order[j];
+            t[x][k[x]] = ab_child(name, side[x]->name, &s[x][k[x]]);
+            k[x]++;
         }
 
         if (b < 0) {
             continue;
         }
 
-        double s = (t[2][0] + t[2][1]) / 2;
-        CHECK(t[0][0] > s && t[0][1] > s && t[1][0] > s && t[1][1] > s);
-        logs[nb++] = (log(t[1][0] - s) + log(t[1][1] - s) - log(t[0][0] - s) - log(t[0][1] - s)) / 2;
+        logs[nb++] = (log(t[1][0]) + log(t[1][1]) - log(t[0][0]) - log(t[0][1])) / 2;
+        out("ABB,%s,%d,%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f\n", name, nb, order == lrrl ? "lrrl" : "rllr", t[0][0], t[0][1], t[1][0], t[1][1], s[0][0], s[0][1],
+            s[1][0], s[1][1]);
+        sum[0] += t[0][0] + t[0][1];
+        sum[1] += t[1][0] + t[1][1];
+        stands += s[0][0] + s[0][1] + s[1][0] + s[1][1];
 
         if (2 * nb != looks[look]) {
             continue;
         }
 
-        double mean = 0;
-
-        for (int i = 0; i < nb; i++) {
-            mean += logs[i] / nb;
-        }
-
         double fast = ab_flips(logs, nb, 1, 0x9e3779b97f4a7c15ull ^ (uint64_t)nb), slow = ab_flips(logs, nb, -1, 0x94d049bb133111ebull ^ (uint64_t)nb);
         const char *verdict = fast <= alpha ? "faster" : slow <= alpha ? "slower" : ++look == nlooks ? "same" : 0;
-        out("AB,%s,%d,%.4f,%.6g,%.6g,%s\n", name, 2 * nb, 100 * expm1(mean), fast, slow, verdict ? verdict : "-");
+        out("AB,%s,%d,%.4f,%.6g,%.6g,%s\n", name, 2 * nb, 100 * (sum[1] - sum[0]) / (sum[0] - stands / 2), fast, slow, verdict ? verdict : "-");
         fflush(stdout);
 
         if (verdict) {
@@ -3147,6 +3254,8 @@ static void traces(const Workload *w, int zero, int passes) {
         if (count && (want_libs || (want_mixed && !strcmp(name, "mixed")))) {
             if (calls_file) {
                 calls_trace(name, recs, count, src, dst, image, reset);
+            } else if (once_table) {
+                once_trace(name, recs, count, src, dst, image, reset);
             } else if (ab_mode) {
                 ab_trace(name, recs, count, src, dst, image, reset);
             } else {
@@ -4228,7 +4337,8 @@ static void usage(void) {
                     "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
                     "       [--auto [--quick] [--tty]] [--facts] [--as HEX: as a host of these facts] [--write-workload FILE]\n"
                     "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--grid] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
-                    "       [--tables NAMES [--ab: the other against ours on the traces, net of the stand, alternating until decided]\n"
+                    "       [--tables NAMES [--ab: the other against ours on the traces (ours against itself if no other), net of the stand, alternating until decided, a process a run]\n"
+                    "        [--once TABLE: one process's run of a trace through TABLE between two through the stand, each its replays of counts.h (what --ab runs)]\n"
                     "        [--calls FILE [--calls-reps R]: each call's least TSC ticks over R runs, the other, ours and the stand, to FILE]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's]\n");
@@ -4295,6 +4405,8 @@ int main(int argc, char **argv) {
             grid_only = 1;
         } else if (!strcmp(a, "--ab")) {
             ab_mode = 1;
+        } else if (OPT("--once")) {
+            once_table = v;
         } else if (OPT("--calls")) {
             calls_file = v;
         } else if (OPT("--calls-reps")) {
@@ -4424,6 +4536,26 @@ int main(int argc, char **argv) {
             printf("%-8s %-60s needs %#x%s\n", PN[K[i].prim], K[i].name, K[i].needs, (K[i].needs & ~host) ? " (not here)" : "");
         }
 
+        return 0;
+    }
+
+    ab_cpu = cpu;
+    ab_trace_path = trace;
+    tables_only |= ab_mode || once_table;
+
+    if (once_table) {
+        if (cpu >= 0) {
+            CHECK(!pin(cpu));
+        }
+
+        Workload w;
+        int zero = 0;
+        CHECK(trace && tfilter);
+        load_workload(trace, &w, &zero);
+        want_libs = 1;
+        build_tables();
+        out("ONCE-START\n");
+        traces(&w, zero, passes);
         return 0;
     }
 
