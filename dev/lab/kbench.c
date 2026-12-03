@@ -2552,11 +2552,29 @@ static void build_tables(void) {
     }
 }
 
-static inline __attribute__((always_inline)) uint64_t mixed_body(const struct str_table *t, void *const *d, const Rec *recs, uint64_t count, u8x *src, u8x *dst) {
+static const char *WN[] = {"memcpy", "memmove", "memmove_ovl", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr",
+                           "memcpy_dst", "bcmp", "bcopy", "bzero", "mempcpy", "strnlen", "strncat", "strlcpy", "strlcat", "strpbrk", "strsep", "strtok",
+                           "strtok_r", "memmem", "strstr"};
+
+static inline __attribute__((always_inline)) uint64_t tsc_begin(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("lfence\n\trdtsc\n\tlfence" : "=a"(lo), "=d"(hi) : : "memory");
+    return (uint64_t)hi << 32 | lo;
+}
+
+static inline __attribute__((always_inline)) uint64_t tsc_end(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtscp\n\tlfence" : "=a"(lo), "=d"(hi) : : "rcx", "memory");
+    return (uint64_t)hi << 32 | lo;
+}
+
+static inline __attribute__((always_inline)) uint64_t mixed_body(const struct str_table *t, void *const *d, const Rec *recs, uint64_t count, u8x *src, u8x *dst,
+                                                                 uint32_t *cyc) {
     uint64_t sum = 0;
 
     for (uint64_t i = 0; i < count; i++) {
         const Rec *q = &recs[i];
+        uint64_t t0 = cyc ? tsc_begin() : 0;
 
         switch (q->op) {
         case W_MEMCPY: sum += (uintptr_t)t->memcpy(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b); break;
@@ -2587,6 +2605,10 @@ static inline __attribute__((always_inline)) uint64_t mixed_body(const struct st
         case W_MEMMEM: { const u8x *r = ((f_memmem)d[D_MEMMEM])(src + q->a, q->n & 0xffff, src + q->b, q->n >> 16); sum += r ? (uint64_t)(r - (src + q->a)) : q->n & 0xffff; break; }
         case W_STRSTR: { const char *r = ((f_pbrk)d[D_STRSTR])((const char *)src + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((const char *)src + q->a)) : q->n; break; }
         }
+
+        if (cyc) {
+            cyc[i] = (uint32_t)(tsc_end() - t0);
+        }
     }
 
     return sum;
@@ -2600,7 +2622,7 @@ static inline __attribute__((always_inline)) uint64_t mixed_body(const struct st
     __attribute__((noinline, aligned(64))) static uint64_t mixed_run_##K(const struct str_table *t, void *const *d, const Rec *recs,              \
                                                                        uint64_t count, u8x *src, u8x *dst) {                                     \
         __asm__ volatile(".skip " #K " * 16, 0x90");                                                                                            \
-        return mixed_body(t, d, recs, count, src, dst);                                                                                         \
+        return mixed_body(t, d, recs, count, src, dst, 0);                                                                                      \
     }
 
 STAND(0)
@@ -2618,6 +2640,10 @@ static uint64_t trace_run(const Kernel *k, const Rec *recs, uint64_t count, u8x 
 
 static uint64_t mixed_run(const Table *x, const Rec *recs, uint64_t count, u8x *src, u8x *dst) {
     return mixed_runs[stand](&x->t, x->d, recs, count, src, dst);
+}
+
+__attribute__((noinline, aligned(64))) static uint64_t mixed_timed(const Table *x, const Rec *recs, uint64_t count, u8x *src, u8x *dst, uint32_t *cyc) {
+    return mixed_body(&x->t, x->d, recs, count, src, dst, cyc);
 }
 
 static int rec_slot(int op) {
@@ -2773,6 +2799,78 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
             break;
         }
     }
+}
+
+static const char *calls_file;
+static int calls_reps = 31;
+
+static void calls_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
+    Table *side[3] = {0, 0, 0};
+    uint64_t used = 0;
+
+    for (uint64_t i = 0; i < count; i++) {
+        used |= 1ull << rec_slot(recs[i].op);
+    }
+
+    for (int i = 0; i < ntables; i++) {
+        if (!strcmp(tables[i].name, "noop")) {
+            side[2] = &tables[i];
+        } else if (table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
+            side[!strncmp(tables[i].name, "ours/", 5)] = &tables[i];
+        }
+    }
+
+    CHECK(side[0] && side[1] && side[2]);
+    uint32_t *best = malloc(3 * count * sizeof *best), *cyc = malloc(count * sizeof *cyc);
+    CHECK(best && cyc);
+    memset(best, 0xff, 3 * count * sizeof *best);
+    reseed("calls,%s", name);
+
+    for (int r = 0; r < calls_reps; r++) {
+        int order[3] = {0, 1, 2};
+
+        for (int i = 2; i > 0; i--) {
+            int j = (int)(rnd() % (unsigned)(i + 1)), x = order[i];
+            order[i] = order[j];
+            order[j] = x;
+        }
+
+        for (int j = 0; j < 3; j++) {
+            Table *x = side[order[j]];
+            uint32_t *b = best + (size_t)order[j] * count;
+
+            if (x->ours) {
+                table_install(x);
+            }
+
+            memcpy(dst, image, dsz);
+            vsink += mixed_timed(x, recs, count, src, dst, cyc);
+
+            for (uint64_t i = 0; i < count; i++) {
+                b[i] = cyc[i] < b[i] ? cyc[i] : b[i];
+            }
+        }
+    }
+
+    FILE *f = fopen(calls_file, "wb");
+    CHECK(f);
+    fprintf(f, "STRCALLS,1,%s,%" PRIu64 ",%d,%.6f,%s,%s,%s,", name, count, calls_reps, tsc_ghz, side[0]->name, side[1]->name, side[2]->name);
+
+    for (size_t i = 0; i < sizeof WN / sizeof *WN; i++) {
+        fprintf(f, "%s%s", i ? ";" : "", WN[i]);
+    }
+
+    fputc('\n', f);
+
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t row[7] = {recs[i].op, recs[i].n, (uint32_t)recs[i].a, (uint32_t)recs[i].b, best[i], best[count + i], best[2 * count + i]};
+        CHECK(fwrite(row, sizeof row, 1, f) == 1);
+    }
+
+    CHECK(!fclose(f));
+    out("CALLS,%s,%s,%" PRIu64 ",%d\n", name, calls_file, count, calls_reps);
+    free(best);
+    free(cyc);
 }
 
 static void tables_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz, int passes) {
@@ -3047,7 +3145,9 @@ static void traces(const Workload *w, int zero, int passes) {
         }
 
         if (count && (want_libs || (want_mixed && !strcmp(name, "mixed")))) {
-            if (ab_mode) {
+            if (calls_file) {
+                calls_trace(name, recs, count, src, dst, image, reset);
+            } else if (ab_mode) {
                 ab_trace(name, recs, count, src, dst, image, reset);
             } else {
                 tables_trace(name, recs, count, src, dst, image, reset, passes);
@@ -4128,7 +4228,8 @@ static void usage(void) {
                     "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
                     "       [--auto [--quick] [--tty]] [--facts] [--as HEX: as a host of these facts] [--write-workload FILE]\n"
                     "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--grid] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
-                    "       [--tables NAMES [--ab: the other against ours on the traces, net of the stand, alternating until decided]]\n"
+                    "       [--tables NAMES [--ab: the other against ours on the traces, net of the stand, alternating until decided]\n"
+                    "        [--calls FILE [--calls-reps R]: each call's least TSC ticks over R runs, the other, ours and the stand, to FILE]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's]\n");
     exit(2);
@@ -4194,6 +4295,10 @@ int main(int argc, char **argv) {
             grid_only = 1;
         } else if (!strcmp(a, "--ab")) {
             ab_mode = 1;
+        } else if (OPT("--calls")) {
+            calls_file = v;
+        } else if (OPT("--calls-reps")) {
+            calls_reps = atoi(v);
         } else if (!strcmp(a, "--no-matrix")) {
             no_matrix = 1;
         } else if (OPT("--traces")) {

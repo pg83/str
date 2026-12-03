@@ -49,7 +49,7 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
             cmd = [*sudo, str(binary), '--cpu', str(cpu), '--jobs', '8', '--meta', str(out / 'meta.json'), '--trace', str(trace), *kargs]
             try:
                 with open(out / 'out.csv', 'w') as o, open(out / 'err.log', 'w') as e:
-                    sh(cmd, stdout=o, stderr=e)
+                    sh(cmd, stdout=o, stderr=e, cwd=out)
             finally:
                 if sudo:
                     subprocess.run([*sudo, 'chown', '-R', '%d:%d' % (os.getuid(), os.getgid()), str(out)])
@@ -75,6 +75,10 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
                     subprocess.run(ssh(host) + ['cd %s && python3 /root/lab/freq.py restore --state %s >> freq.log 2>&1' % (remote, STATE)])
             sh(ssh(host) + ['cd %s && gzip -f out.csv' % remote])
             for rname in ('out.csv.gz', 'err.log', 'meta.json', 'freq.log'):
+                with open(out / rname, 'wb') as f:
+                    sh(ssh(host) + ['cat %s/%s' % (remote, rname)], stdout=f)
+            if '--calls' in kargs:
+                rname = kargs[kargs.index('--calls') + 1]
                 with open(out / rname, 'wb') as f:
                     sh(ssh(host) + ['cat %s/%s' % (remote, rname)], stdout=f)
             if rc:
