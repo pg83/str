@@ -33,7 +33,8 @@ class Run:
         self.trace_reach = {}
         self.matrix, self.version, self.build, self.end = [], None, None, None
         self.paired, self.trace_paired = [], {'main': {}, 'second': {}}
-        self.grid = []
+        self.grid, self.grid_order, self.grid_ab, self.grid_win = [], {}, [], {}
+        self.slot_order, self.slot_ab, self.slot_win = {}, [], {}
         self.phase_load = {}
         where, phase, kernels_of, grid_of = 'main', '', {}, {}
         body = data
@@ -95,6 +96,22 @@ class Run:
             elif kind == 'GK':
                 f = line.split(',')
                 grid_of[(f[1], int(f[2]))] = f[4:]
+                self.grid_order[(f[1], int(f[2]))] = f[4:]
+            elif kind == 'GA':
+                f = line.split(',')
+                self.grid_ab.append((f[1], int(f[2]), f[3], f[4], int(f[5]), float(f[6]), float(f[7]), float(f[8]), float(f[9]), f[10]))
+            elif kind == 'GW':
+                f = line.split(',')
+                self.grid_win[(f[1], int(f[2]))] = f[3]
+            elif kind == 'TK':
+                f = line.split(',')
+                self.slot_order[f[1]] = f[4:]
+            elif kind == 'TA':
+                f = line.split(',')
+                self.slot_ab.append((f[1], f[2], f[3], int(f[4]), float(f[5]), float(f[6]), float(f[7]), float(f[8]), f[9]))
+            elif kind == 'TW':
+                f = line.split(',')
+                self.slot_win[f[1]] = f[2]
             elif kind == 'GT':
                 f = line.split(',')
                 for k, v in zip(grid_of.get((f[1], int(f[2])), []), f[5:]):
@@ -255,7 +272,7 @@ def cmd_run(args):
         out = ROOT / '.lab' / args.tag / name
         out.mkdir(parents=True, exist_ok=True)
         try:
-            plan = ['--auto', '--cpu', str(h['cpu'])]
+            plan = ['--auto', '--cpu', str(h['cpu'])] + (['--workers', h['workers']] if h.get('workers') else [])
             if not h['ssh']:
                 (out / 'freq.log').write_text("the workstation's clock is left as it is: one CPU, boost and the governor not touched\n")
                 with open(out / 'strbench.txt', 'w') as o, open(out / 'err.log', 'w') as e:

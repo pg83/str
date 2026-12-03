@@ -2254,6 +2254,7 @@ static void table_install(const Table *x) {
 
 static int ntables;
 static const char *table_specs[16];
+static int slot_pointer(const char *slot);
 static int ntable_specs;
 
 static void *noop_cpy(void *d, const void *s, size_t n) {
@@ -2510,7 +2511,7 @@ static void build_tables(void) {
     }
 
     for (int i = 0; i < ntable_specs; i++) {
-        char buf[512], *sv;
+        char buf[8192], *sv;
         snprintf(buf, sizeof buf, "%s", table_specs[i]);
         char *eq = strchr(buf, '='), *colon = eq ? strchr(eq, ':') : 0;
         CHECK(eq && colon);
@@ -2535,15 +2536,22 @@ static void build_tables(void) {
             char *e = strchr(a, '=');
             CHECK(e);
             *e = 0;
-            int slot = -1, done = 0;
+            int slot = slot_pointer(a), done = 0;
+            size_t *set = !strcmp(a, "scan_tables") ? &x->t.scan_tables : !strcmp(a, "fill_probe") ? &x->t.fill_probe : !strcmp(a, "copy_probe") ? &x->t.copy_probe : 0;
 
-            for (int s = 0; s < NSLOTS; s++) {
-                if (!strcmp(SLOTN[s], a)) {
-                    slot = s;
-                }
+            if (set) {
+                *set = !strcmp(e + 1, "never") ? SIZE_MAX : (size_t)strtoull(e + 1, 0, 10);
+                continue;
             }
 
             CHECK(slot >= 0);
+
+            for (unsigned j = 0; slot >= NSLOTS && j < str_nkernels; j++) {
+                if ((int)str_kernels[j].family == (slot - NSLOTS) / STR_CLASSES && !strcmp(str_kernels[j].name, e + 1)) {
+                    ((void **)&x->t)[slot] = kernel_fn(&str_kernels[j]);
+                    done = 1;
+                }
+            }
 
             for (unsigned j = 0; j < kl_nslots; j++) {
                 if (kl_slots[j].slot == slot && !strcmp(kl_slots[j].name, e + 1)) {
@@ -2707,6 +2715,20 @@ static int table_wanted(const char *name) {
     return 0;
 }
 
+static int table_rank(const char *name) {
+    char buf[1024], *sv;
+    int r = 0;
+    snprintf(buf, sizeof buf, "%s", tabfilter ? tabfilter : "");
+
+    for (char *t = strtok_r(buf, ",", &sv); t; t = strtok_r(0, ",", &sv), r++) {
+        if (!strcmp(t, name)) {
+            return r;
+        }
+    }
+
+    return -1;
+}
+
 static int ab_mode;
 
 static double ab_flips(const double *v, int n, double sign, uint64_t seed) {
@@ -2775,8 +2797,64 @@ static void once_trace(const char *name, const Rec *recs, uint64_t count, u8x *s
     out("ONCE,%s,%s,%.1f,%.1f\n", name, once_table, t[1], (t[0] + t[2]) / 2);
 }
 
+static int ab_in_process;
+static size_t ab_src_size, ab_dst_size;
+static void *ab_maps[512];
+static int ab_nmaps;
+static u8x *ab_block_src, *ab_block_dst;
+
+static void ab_block_map(const u8x *src0) {
+    ab_block_src = mmap(0, ab_src_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ab_block_dst = mmap(0, ab_dst_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(ab_block_src != MAP_FAILED && ab_block_dst != MAP_FAILED && ab_nmaps + 2 <= (int)(sizeof ab_maps / sizeof *ab_maps));
+    ab_maps[ab_nmaps++] = ab_block_src;
+    ab_maps[ab_nmaps++] = ab_block_dst;
+    memcpy(ab_block_src, src0, ab_src_size);
+}
+
+static double ab_inrun(const char *name, const Rec *recs, uint64_t count, const u8x *src0, const u8x *image, size_t reset, const char *table, double *st) {
+    Table *x = 0, *stand = 0;
+
+    for (int i = 0; i < ntables; i++) {
+        x = !strcmp(tables[i].name, table) ? &tables[i] : x;
+        stand = !strcmp(tables[i].name, "noop") ? &tables[i] : stand;
+    }
+
+    CHECK(x && stand);
+
+    if (ab_in_process == 1) {
+        ab_block_map(src0);
+    }
+
+    u8x *src = ab_block_src, *dst = ab_block_dst;
+    size_t iters = trace_count(name);
+    double t[3] = {0, 0, 0};
+
+    for (int j = -2; j < 3; j++) {
+        Table *y = j == -1 || j == 1 ? x : stand;
+
+        if (y->ours) {
+            table_install(y);
+        }
+
+        memcpy(dst, image, reset);
+        uint64_t a = now();
+
+        for (size_t it = 0; it < (j < 0 ? 1 : iters); it++) {
+            vsink += mixed_run(y, recs, count, src, dst);
+        }
+
+        if (j >= 0) {
+            t[j] = (double)(now() - a);
+        }
+    }
+
+    *st = (t[0] + t[2]) / 2;
+    return t[1];
+}
+
 static double ab_child(const char *name, const char *table, double *stand) {
-    char cpu[16], *argv[24];
+    char cpu[16], *argv[64];
     int argc = 0, fd[2];
     snprintf(cpu, sizeof cpu, "%d", ab_cpu);
     argv[argc++] = "kbench";
@@ -2793,6 +2871,12 @@ static double ab_child(const char *name, const char *table, double *stand) {
     argv[argc++] = "--libs";
     argv[argc++] = "--once";
     argv[argc++] = (char *)table;
+
+    for (int i = 0; i < ntable_specs; i++) {
+        argv[argc++] = "--table";
+        argv[argc++] = (char *)table_specs[i];
+    }
+
     argv[argc] = 0;
     fflush(stdout);
     CHECK(!pipe(fd));
@@ -2835,19 +2919,27 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
     uint64_t used = 0;
     int looks[16], nlooks = 0;
     double logs[MAX_RUNS / 2];
-    (void)src;
     (void)dst;
-    (void)image;
-    (void)dsz;
 
     for (uint64_t i = 0; i < count; i++) {
         used |= 1ull << rec_slot(recs[i].op);
     }
 
+    Table *want[2] = {0, 0};
+    int nwant = 0;
+
     for (int i = 0; i < ntables; i++) {
         if (strcmp(tables[i].name, "noop") && table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
             side[!strncmp(tables[i].name, "ours/", 5)] = &tables[i];
+            want[nwant < 2 ? nwant : 1] = &tables[i];
+            nwant++;
         }
+    }
+
+    if (nwant == 2 && !side[0]) {
+        int first = table_rank(want[0]->name) > table_rank(want[1]->name);
+        side[0] = want[first];
+        side[1] = want[!first];
     }
 
     CHECK(side[1] && ab_trace_path);
@@ -2870,9 +2962,13 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
         double t[2][2], s[2][2];
         int k[2] = {0, 0};
 
+        if (ab_in_process == 2) {
+            ab_block_map(src);
+        }
+
         for (int j = 0; j < 4; j++) {
             int x = order[j];
-            t[x][k[x]] = ab_child(name, side[x]->name, &s[x][k[x]]);
+            t[x][k[x]] = ab_in_process ? ab_inrun(name, recs, count, src, image, dsz, side[x]->name, &s[x][k[x]]) : ab_child(name, side[x]->name, &s[x][k[x]]);
             k[x]++;
         }
 
@@ -2900,6 +2996,12 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
             break;
         }
     }
+
+    for (int i = 0; i < ab_nmaps; i++) {
+        munmap(ab_maps[i], i % 2 ? ab_dst_size : ab_src_size);
+    }
+
+    ab_nmaps = 0;
 }
 
 static const char *calls_file;
@@ -3185,6 +3287,8 @@ static size_t written(const Rec *recs, uint64_t count, size_t dsz) {
     return end < dsz ? end : dsz;
 }
 
+static int trace_wanted(const char *name);
+
 static void load_workload(const char *path, Workload *w, int *zero) {
     FILE *f = fopen(path, "rb");
     CHECK(f);
@@ -3207,11 +3311,18 @@ static void load_workload(const char *path, Workload *w, int *zero) {
     }
 
     for (uint32_t t = 0; t < ntraces; t++) {
-        WTrace *x = &w->traces[w->ntraces++];
+        WTrace *x = &w->traces[w->ntraces];
         uint32_t nl;
         CHECK(fread(&nl, 4, 1, f) == 1 && nl < sizeof x->name && fread(x->name, 1, nl, f) == nl);
         x->name[nl] = 0;
         CHECK(fread(&x->count, 8, 1, f) == 1);
+
+        if (!trace_wanted(x->name)) {
+            CHECK(!fseeko(f, (off_t)(x->count * sizeof *x->recs), SEEK_CUR));
+            continue;
+        }
+
+        w->ntraces++;
         x->recs = malloc(x->count * sizeof *x->recs + 1);
         CHECK(x->recs && fread(x->recs, sizeof *x->recs, x->count, f) == x->count);
     }
@@ -3230,6 +3341,8 @@ static void traces(const Workload *w, int zero, int passes) {
     memset(image + dsz, 0, w->dst_zeros);
     ssz += w->src_zeros;
     dsz += w->dst_zeros;
+    ab_src_size = ssz;
+    ab_dst_size = dsz;
 
     Kernel **ks = malloc(NK * sizeof *ks);
     derived_of("ours", ours_d);
@@ -3499,7 +3612,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 29
+#define PLAN_VERSION 30
 
 static time_t plan_t0;
 
@@ -3962,79 +4075,6 @@ static void host_facts(int cpu, unsigned type, int allowed) {
 }
 
 #define TUNE_GAIN 0.03
-#define MIX_BATCH 12
-
-static void candidates_on_mixed(const Workload *w, int passes, int cpu) {
-    static Table saved[64];
-    int nsaved = ntables, stand = -1, n = 0, batch = 0;
-    int *at_k = malloc((size_t)(NK + 1) * sizeof *at_k);
-    CHECK(at_k);
-    memcpy(saved, tables, sizeof tables);
-    const char *cfg = base_config->name;
-    char pre[160];
-    snprintf(pre, sizeof pre, "ours/%s.t+", cfg);
-    size_t pl = strlen(pre);
-
-    for (int i = 0; i < nsaved; i++) {
-        if (!strcmp(saved[i].name, "noop")) {
-            stand = i;
-        }
-    }
-
-    for (int i = 0; i < NK; i++) {
-        int j = 0;
-
-        while (j < n && strcmp(K[at_k[j]].name, K[i].name)) {
-            j++;
-        }
-
-        if (j == n && !strncmp(K[i].name, pre, pl) && K[i].status == 1 && !K[i].stub && !(K[i].at && mixed_probed && !mixed_reach[K[i].at])) {
-            at_k[n++] = i;
-        }
-    }
-
-    const char *tf = tfilter;
-    int lib = want_libs, to = tables_only;
-    tfilter = "mixed";
-    want_libs = 1;
-    tables_only = 1;
-
-    for (int at = 0; at < n; at += MIX_BATCH) {
-        ntables = 0;
-
-        if (stand >= 0) {
-            tables[ntables++] = saved[stand];
-        }
-
-        for (int j = -2; j < MIX_BATCH && at + j < n; j++) {
-            Table *x = &tables[ntables++];
-            memset(x, 0, sizeof *x);
-            x->t = base_config->table;
-            x->ours = 1;
-            derived_of("ours", x->d);
-            through_table(&x->t);
-
-            if (j < 0) {
-                snprintf(x->name, sizeof x->name, "ours/%s.t%s", cfg, j == -2 ? "" : ".again");
-                continue;
-            }
-
-            const Kernel *k = &K[at_k[at + j]];
-            x->t = k->table;
-            snprintf(x->name, sizeof x->name, "%s", k->name);
-        }
-
-        phase("the candidates on the mixed trace on cpu %d, batch %d", cpu, ++batch);
-        traces(w, 0, passes);
-    }
-
-    tfilter = tf;
-    want_libs = lib;
-    tables_only = to;
-    memcpy(tables, saved, sizeof tables);
-    ntables = nsaved;
-    free(at_k);
-}
 
 static const size_t PROBES[] = {2048, 4096, 8192, 16384};
 #define NPROBES ((int)(sizeof PROBES / sizeof *PROBES))
@@ -4077,123 +4117,715 @@ typedef struct {
     uint32_t n, s, d;
 } GridCall;
 
-static void grid(int quick) {
-    size_t hi = (size_t)2 << GRID_TO, span = 2 * hi + 3 * 4096;
-    u8x *a, *b;
+static size_t grid_calls(int f, unsigned c, GridCall *calls, size_t cap, size_t hi, size_t *bytes_out) {
+    size_t lo = (size_t)1 << c, ncalls = 0, bytes = 0;
+    reseed("grid,%s,%u", FAMN[f], c);
 
-    if (posix_memalign((void **)&a, 4096, span) || posix_memalign((void **)&b, 4096, span)) {
-        fact("grid", "no memory for two buffers of %zu bytes", span);
-        return;
-    }
+    while (bytes < GRID_BYTES && ncalls < cap) {
+        GridCall *g = &calls[ncalls++];
+        size_t n = lo + 1 + rnd() % lo, so = rnd() % 4096, other = rnd();
 
-    memset(a, 1, span);
-    memset(b, 2, span);
-    fact("grid.bytes", "%zu", GRID_BYTES);
-    Kernel *ks = calloc(64, sizeof *ks);
-    size_t cap = GRID_BYTES / ((size_t)1 << GRID_FROM) + 1;
-    GridCall *calls = malloc(cap * sizeof *calls);
-    CHECK(ks && calls);
-
-    for (int f = 0; f < NFAM; f++) {
-        if (f == CMPS) {
-            memset(b, 1, span);
+        if (f == 1) {
+            g->s = (uint32_t)(hi + 4096 + so);
+            g->d = (uint32_t)(g->s - (1 + other % (n - 1)));
+        } else if (f == 2) {
+            g->s = (uint32_t)so;
+            g->d = (uint32_t)(g->s + 1 + other % (n - 1));
+        } else {
+            g->s = (uint32_t)so;
+            g->d = (uint32_t)(other % 4096);
         }
 
-        for (unsigned c = GRID_FROM; c <= (quick ? GRID_FROM : GRID_TO); c++) {
-            size_t lo = (size_t)1 << c, ncalls = 0, bytes = 0;
-            int nk = grid_candidates(f, c, ks);
+        g->n = (uint32_t)n;
+        bytes += n;
+    }
 
-            if (nk < 2) {
+    *bytes_out = bytes;
+    return ncalls;
+}
+
+static void grid_pass(const Kernel *x, int f, u8x *a, u8x *b, const GridCall *calls, size_t ncalls) {
+    u8x *src = a, *dst = f == 1 || f == 2 ? a : b;
+
+    for (size_t i = 0; i < ncalls; i++) {
+        if (f == FILLS) {
+            vsink += (uintptr_t)((f_set)x->fn)(dst + calls[i].d, 0x5a, calls[i].n);
+        } else if (f == CMPS) {
+            vsink += (uintptr_t)((f_kcmp)x->fn)(src + calls[i].s, dst + calls[i].d, calls[i].n);
+        } else if (f == CHRS) {
+            vsink += (uintptr_t)((f_kchr)x->fn)(src + calls[i].s, 0x5a, calls[i].n);
+        } else {
+            vsink += (uintptr_t)((f_cpy)x->fn)(dst + calls[i].d, src + calls[i].s, calls[i].n);
+        }
+    }
+}
+
+typedef struct {
+    void *ctx;
+    void (*block)(void *ctx, int leader);
+    double (*run)(void *ctx, int arm);
+} Arms;
+
+enum { T_MIN_RUNS = 30, T_MAX_RUNS = 120, T_MAXB = T_MAX_RUNS / 2, T_MAXARMS = 64 };
+
+static int tournament(const Arms *a, int m, char (*names)[96], const char *ab, const char *win, const char *head) {
+    double logs[T_MAXB];
+    int looks[16], nlooks = 0, leader = 0, switches = 0;
+
+    for (int b = T_MIN_RUNS / 2; b < T_MAX_RUNS / 2; b = (int)ceil(b * 1.5) > b + 1 ? (int)ceil(b * 1.5) : b + 1) {
+        looks[nlooks++] = 2 * b;
+    }
+
+    looks[nlooks++] = T_MAX_RUNS;
+
+    for (int j = 1; j < m; j++) {
+        double alpha = 0.05 / (double)(m - 1 - switches) / nlooks, sum[2] = {0, 0}, fast = 1, slow = 1;
+        const char *verdict = 0;
+        int nb = 0, look = 0;
+        reseed("t,%s,%d", head, j);
+
+        for (int b = -1; b < T_MAXB && !verdict; b++) {
+            int first = (int)(rnd() & 1), arm[2] = {first ? j : leader, first ? leader : j};
+            double tm[2][2];
+            a->block(a->ctx, leader);
+
+            for (int q = 0; q < 4; q++) {
+                int pos = q < 2 ? q : 3 - q;
+                tm[pos][q < 2 ? 0 : 1] = a->run(a->ctx, arm[pos]);
+            }
+
+            if (b < 0) {
                 continue;
             }
 
-            reseed("grid,%s,%u", FAMN[f], c);
+            int lp = arm[0] == leader ? 0 : 1, cp = 1 - lp;
+            logs[nb++] = (log(tm[cp][0]) + log(tm[cp][1]) - log(tm[lp][0]) - log(tm[lp][1])) / 2;
+            sum[0] += tm[lp][0] + tm[lp][1];
+            sum[1] += tm[cp][0] + tm[cp][1];
 
-            while (bytes < GRID_BYTES && ncalls < cap) {
-                GridCall *g = &calls[ncalls++];
-                size_t n = lo + 1 + rnd() % lo, so = rnd() % 4096, other = rnd();
-
-                if (f == 1) {
-                    g->s = (uint32_t)(hi + 4096 + so);
-                    g->d = (uint32_t)(g->s - (1 + other % (n - 1)));
-                } else if (f == 2) {
-                    g->s = (uint32_t)so;
-                    g->d = (uint32_t)(g->s + 1 + other % (n - 1));
-                } else {
-                    g->s = (uint32_t)so;
-                    g->d = (uint32_t)(other % 4096);
-                }
-
-                g->n = (uint32_t)n;
-                bytes += n;
+            if (2 * nb != looks[look]) {
+                continue;
             }
 
-            char line[16384], v[32];
-            size_t w = (size_t)snprintf(line, sizeof line, "GK,%s,%u,%d", FAMN[f], c, nk);
+            fast = ab_flips(logs, nb, 1, 0x9e3779b97f4a7c15ull ^ (uint64_t)nb);
+            slow = ab_flips(logs, nb, -1, 0x94d049bb133111ebull ^ (uint64_t)nb);
+            verdict = fast <= alpha ? "faster" : slow <= alpha ? "slower" : ++look == nlooks ? "same" : 0;
+        }
 
-            for (int i = 0; i < nk && w < sizeof line - 256; i++) {
-                w += (size_t)snprintf(line + w, sizeof line - w, ",%s", ks[i].name);
+        out("%s,%s,%s,%s,%d,%.4f,%.6g,%.6g,%.6g,%s\n", ab, head, names[leader], names[j], 2 * nb, 100 * (sum[1] - sum[0]) / sum[0], fast, slow, alpha * nlooks,
+            verdict);
+        fflush(stdout);
+
+        if (!strcmp(verdict, "faster")) {
+            leader = j;
+            switches++;
+        }
+    }
+
+    out("%s,%s,%s\n", win, head, names[leader]);
+    fflush(stdout);
+    return leader;
+}
+
+static int plan_cpus[8], plan_ncpus = 1;
+static const char *workers_spec;
+
+static int cpu_topo(int cpu, const char *what) {
+    char path[128], v[32];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/%s", cpu, what);
+    return read_line(path, 0, v, sizeof v) ? atoi(v) : -1;
+}
+
+static void plan_workers(int main_cpu, const int *all, int n) {
+    int pkg = cpu_topo(main_cpu, "physical_package_id"), core = cpu_topo(main_cpu, "core_id"), used[8];
+    plan_cpus[0] = main_cpu;
+    plan_ncpus = 1;
+    used[0] = pkg;
+
+    if (workers_spec) {
+        char buf[256], *sv;
+        snprintf(buf, sizeof buf, "%s", workers_spec);
+
+        for (char *w = strtok_r(buf, ",", &sv); w && plan_ncpus < 8; w = strtok_r(0, ",", &sv)) {
+            plan_cpus[plan_ncpus++] = atoi(w);
+        }
+
+        return;
+    }
+
+    for (int i = 0; i < n && plan_ncpus < 8 && pkg >= 0; i++) {
+        int p = cpu_topo(all[i], "physical_package_id"), seen = 0;
+
+        for (int j = 0; j < plan_ncpus; j++) {
+            seen |= used[j] == p;
+        }
+
+        if (!seen && cpu_topo(all[i], "core_id") == core) {
+            used[plan_ncpus] = p;
+            plan_cpus[plan_ncpus++] = all[i];
+        }
+    }
+}
+
+static void shared_decisions(int n, void (*one)(void *ctx, int i), void (*localize)(void *ctx), void *ctx) {
+    FILE *tf[8];
+    pid_t pids[8];
+    fflush(stdout);
+
+    for (int w = 1; w < plan_ncpus; w++) {
+        int fd = (int)syscall(319, "kbench-worker", 0);
+        CHECK(fd >= 0 && (tf[w] = fdopen(fd, "w+")));
+        pids[w] = fork();
+        CHECK(pids[w] >= 0);
+
+        if (!pids[w]) {
+            dup2(fileno(tf[w]), 1);
+            CHECK(!pin(plan_cpus[w]));
+
+            if (localize) {
+                localize(ctx);
             }
 
-            out("%s\n", line);
-            w = (size_t)snprintf(line, sizeof line, "GT,%s,%u,%zu,%zu", FAMN[f], c, ncalls, bytes);
-
-            for (int k = -1; k < nk; k++) {
-                const Kernel *x = &ks[k < 0 ? 0 : k];
-                u8x *src = a, *dst = f == 1 || f == 2 ? a : b;
-                install(x);
-                uint64_t t0 = now();
-
-                for (size_t i = 0; i < ncalls; i++) {
-                    if (f == FILLS) {
-                        vsink += (uintptr_t)((f_set)x->fn)(dst + calls[i].d, 0x5a, calls[i].n);
-                    } else if (f == CMPS) {
-                        vsink += (uintptr_t)((f_kcmp)x->fn)(src + calls[i].s, dst + calls[i].d, calls[i].n);
-                    } else if (f == CHRS) {
-                        vsink += (uintptr_t)((f_kchr)x->fn)(src + calls[i].s, 0x5a, calls[i].n);
-                    } else {
-                        vsink += (uintptr_t)((f_cpy)x->fn)(dst + calls[i].d, src + calls[i].s, calls[i].n);
-                    }
-                }
-
-                uint64_t t1 = now();
-
-                if (k >= 0) {
-                    w += (size_t)snprintf(line + w, sizeof line - w, ",%s", num((double)(t1 - t0), v, sizeof v));
-                }
+            for (int i = w; i < n; i += plan_ncpus) {
+                one(ctx, i);
             }
 
-            out("%s\n", line);
             fflush(stdout);
+            _exit(0);
         }
     }
 
-    free(calls);
+    for (int i = 0; i < n; i += plan_ncpus) {
+        one(ctx, i);
+    }
+
+    for (int w = 1; w < plan_ncpus; w++) {
+        int status;
+        CHECK(waitpid(pids[w], &status, 0) == pids[w] && WIFEXITED(status) && !WEXITSTATUS(status));
+        rewind(tf[w]);
+        char line[16384];
+
+        while (fgets(line, sizeof line, tf[w])) {
+            out("%s", line);
+        }
+
+        fclose(tf[w]);
+    }
+
+    fflush(stdout);
+}
+
+typedef struct {
+    int f;
+    unsigned c;
+    GridCall *calls;
+    size_t ncalls, span;
+    Kernel *ks;
+    u8x *a, *b;
+} GridCtx;
+
+static void grid_unmap(GridCtx *x) {
+    if (x->a) {
+        munmap(x->a, x->span);
+        munmap(x->b, x->span);
+        x->a = x->b = 0;
+    }
+}
+
+static void grid_block(void *p, int leader) {
+    GridCtx *x = p;
+    grid_unmap(x);
+    x->a = mmap(0, x->span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    x->b = mmap(0, x->span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(x->a != MAP_FAILED && x->b != MAP_FAILED);
+    memset(x->a, 1, x->span);
+    memset(x->b, x->f == CMPS ? 1 : 2, x->span);
+    install(&x->ks[leader]);
+    grid_pass(&x->ks[leader], x->f, x->a, x->b, x->calls, x->ncalls);
+}
+
+static double grid_arm(void *p, int arm) {
+    GridCtx *x = p;
+    install(&x->ks[arm]);
+    uint64_t t0 = now();
+    grid_pass(&x->ks[arm], x->f, x->a, x->b, x->calls, x->ncalls);
+    return (double)(now() - t0);
+}
+
+static int value_rank(const char *v, double *num);
+
+static int grid_slots[STR_CLASSES * NFAM][2], grid_nslots;
+
+static void grid_one(void *unused, int i) {
+    (void)unused;
+    int f = grid_slots[i][0];
+    unsigned c = (unsigned)grid_slots[i][1];
+    Kernel *ks = calloc(T_MAXARMS, sizeof *ks), *sorted = calloc(T_MAXARMS, sizeof *sorted);
+    static char names[T_MAXARMS][96];
+    int nk = grid_candidates(f, c, ks), rank[T_MAXARMS], order[T_MAXARMS];
+    double num;
+    CHECK(ks && sorted && nk <= T_MAXARMS);
+
+    for (int k = 0; k < nk; k++) {
+        rank[k] = value_rank(ks[k].name, &num);
+        order[k] = k;
+    }
+
+    for (int k = 1; k < nk; k++) {
+        for (int j = k; j > 0; j--) {
+            int x = order[j], y = order[j - 1], jx = rank[x] >= 16, jy = rank[y] >= 16;
+
+            if (jx < jy || (jx == jy && rank[x] % 16 > rank[y] % 16)) {
+                order[j] = y;
+                order[j - 1] = x;
+            }
+        }
+    }
+
+    char line[16384], head[64];
+    snprintf(head, sizeof head, "%s,%u", FAMN[f], c);
+    size_t w = (size_t)snprintf(line, sizeof line, "GK,%s,%d", head, nk);
+
+    for (int k = 0; k < nk; k++) {
+        sorted[k] = ks[order[k]];
+        snprintf(names[k], sizeof names[k], "%s", sorted[k].name);
+        w += (size_t)snprintf(line + w, sizeof line - w, ",%s", names[k]);
+    }
+
+    out("%s\n", line);
+    size_t hi = (size_t)2 << c, cap = GRID_BYTES / ((size_t)1 << c) + 1, bytes;
+    GridCtx x = {f, c, malloc(cap * sizeof(GridCall)), 0, 2 * hi + 3 * 4096, sorted, 0, 0};
+    CHECK(x.calls);
+    x.ncalls = grid_calls(f, c, x.calls, cap, hi, &bytes);
+    Arms arms = {&x, grid_block, grid_arm};
+    tournament(&arms, nk, names, "GA", "GW", head);
+    grid_unmap(&x);
+    free(x.calls);
     free(ks);
-    free(a);
-    free(b);
+    free(sorted);
 }
 
-static void pmu_try(char *list, size_t cap) {
-    static const struct { const char *name; uint64_t config; } ev[] = {{"cycles", 0}, {"instructions", 1}, {"branch-misses", 5}};
-    size_t w = 0;
-    list[0] = 0;
+static void grid(int quick) {
+    Kernel *ks = calloc(T_MAXARMS, sizeof *ks);
+    CHECK(ks);
+    grid_nslots = 0;
 
-    for (size_t i = 0; i < sizeof ev / sizeof *ev; i++) {
-        struct { uint32_t type, size; uint64_t config, period, sample_type, read_format, flags; uint32_t wakeup, bp_type; uint64_t config1; } at = {0};
-        at.size = sizeof at;
-        at.config = ev[i].config;
-        at.flags = 1 | 1 << 5 | 1 << 6;
-        long fd = syscall(298, &at, 0, -1, -1, 0);
-
-        if (fd >= 0) {
-            close((int)fd);
-            w += (size_t)snprintf(list + w, cap - w, "%s%s", w ? "," : "", ev[i].name);
+    for (int f = 0; f < NFAM; f++) {
+        for (unsigned c = GRID_FROM; c <= (quick ? GRID_FROM : GRID_TO); c++) {
+            if (grid_candidates(f, c, ks) >= 2) {
+                grid_slots[grid_nslots][0] = f;
+                grid_slots[grid_nslots++][1] = (int)c;
+            }
         }
+    }
+
+    free(ks);
+    fact("grid.bytes", "%zu", GRID_BYTES);
+    fact("grid.test", "a leader against each challenger in turn; LRRL/RLLR blocks on a fresh mapping each; a sign-flip test at 5 looks; Holm's 0.05 over the challengers");
+    shared_decisions(grid_nslots, grid_one, 0, 0);
+}
+
+typedef struct {
+    char slot[64], value[96];
+    Table t;
+    int rank;
+    double num;
+} SlotCand;
+
+static int value_rank(const char *v, double *num) {
+    static const char *units[] = {"sse2", "rep", "sse42", "avx2", "evex", "evex512"};
+    size_t l = strlen(v);
+    int jcc = l > 4 && !strcmp(v + l - 4, "_jcc"), r = 0;
+    char *end;
+    *num = !strcmp(v, "never") ? HUGE_VAL : strtod(v, &end);
+
+    if (strcmp(v, "never") && (end == v || *end)) {
+        *num = 0;
+    }
+
+    for (int i = 0; i < 6; i++) {
+        char tok[16];
+        snprintf(tok, sizeof tok, "_%s", units[i]);
+
+        for (const char *q = strstr(v, tok); q; q = strstr(q + 1, tok)) {
+            char after = q[strlen(tok)];
+            r = (after == 0 || after == '_') && i > r ? i : r;
+        }
+    }
+
+    return jcc * 16 + r;
+}
+
+static int cand_order(const void *pa, const void *pb) {
+    const SlotCand *a = pa, *b = pb;
+    int ja = a->rank >= 16, jb = b->rank >= 16;
+
+    if (ja != jb) {
+        return ja < jb ? -1 : 1;
+    }
+
+    if (a->rank != b->rank) {
+        return a->rank > b->rank ? -1 : 1;
+    }
+
+    if (a->num != b->num) {
+        return a->num < b->num ? -1 : 1;
+    }
+
+    return strcmp(a->value, b->value);
+}
+
+typedef struct {
+    const Rec *recs;
+    uint64_t count;
+    size_t iters, ssz, dsz;
+    const u8x *src0, *image;
+    u8x *src, *dst;
+    SlotCand *cands;
+    int ncands;
+} SlotCtx;
+
+static void slot_unmap(SlotCtx *x) {
+    if (x->src) {
+        munmap(x->src, x->ssz);
+        munmap(x->dst, x->dsz);
+        x->src = x->dst = 0;
     }
 }
 
-static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
+static double slot_replays(SlotCtx *x, int arm, size_t n) {
+    const Table *y = &x->cands[arm].t;
+    table_install(y);
+    memcpy(x->dst, x->image, x->dsz);
+    uint64_t a = now();
+
+    for (size_t it = 0; it < n; it++) {
+        vsink += mixed_run(y, x->recs, x->count, x->src, x->dst);
+    }
+
+    return (double)(now() - a);
+}
+
+static void slot_block(void *p, int leader) {
+    SlotCtx *x = p;
+    slot_unmap(x);
+    x->src = mmap(0, x->ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    x->dst = mmap(0, x->dsz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(x->src != MAP_FAILED && x->dst != MAP_FAILED);
+    memcpy(x->src, x->src0, x->ssz);
+    slot_replays(x, leader, 1);
+}
+
+static double slot_arm(void *p, int arm) {
+    SlotCtx *x = p;
+    return slot_replays(x, arm, x->iters);
+}
+
+static int slot_pointer(const char *slot) {
+    for (int s = 0; s < NSLOTS; s++) {
+        if (!strcmp(SLOTN[s], slot)) {
+            return s;
+        }
+    }
+
+    const char *dot = strchr(slot, '.');
+
+    for (int f = 0; dot && f < NFAM; f++) {
+        if ((size_t)(dot - slot) == strlen(FAMN[f]) && !strncmp(slot, FAMN[f], strlen(FAMN[f]))) {
+            return NSLOTS + f * STR_CLASSES + atoi(dot + 1);
+        }
+    }
+
+    return -1;
+}
+
+static struct {
+    const int *start, *count;
+} slot_decisions;
+
+static void slot_one(void *p, int i) {
+    SlotCtx *x = p;
+    static char names[T_MAXARMS][96];
+    SlotCand *c = x->cands + slot_decisions.start[i];
+    int m = slot_decisions.count[i];
+    SlotCtx y = *x;
+    y.cands = c;
+    y.ncands = m;
+    y.src = y.dst = 0;
+
+    for (int j = 0; j < m; j++) {
+        snprintf(names[j], sizeof names[j], "%s", c[j].value);
+    }
+
+    Arms arms = {&y, slot_block, slot_arm};
+    tournament(&arms, m, names, "TA", "TW", c[0].slot);
+    slot_unmap(&y);
+}
+
+static void slot_localize(void *p) {
+    SlotCtx *x = p;
+    Rec *recs = malloc(x->count * sizeof *recs);
+    u8x *src0, *image;
+    CHECK(recs && !posix_memalign((void **)&src0, 4096, x->ssz) && !posix_memalign((void **)&image, 4096, x->dsz));
+    memcpy(recs, x->recs, x->count * sizeof *recs);
+    memcpy(src0, x->src0, x->ssz);
+    memcpy(image, x->image, x->dsz);
+    x->recs = recs;
+    x->src0 = src0;
+    x->image = image;
+}
+
+static void slot_tournament(const Workload *w, int quick) {
+    enum { CUT = 512 };
+    const WTrace *mixed = 0;
+
+    for (int i = 0; i < w->ntraces; i++) {
+        mixed = !strcmp(w->traces[i].name, "mixed") ? &w->traces[i] : mixed;
+    }
+
+    CHECK(mixed && mixed->count);
+    Rec *cut = malloc(mixed->count * sizeof *cut);
+    uint64_t ncut = 0;
+    CHECK(cut);
+
+    for (uint64_t i = 0; i < mixed->count; i++) {
+        const Rec *q = &mixed->recs[i];
+        uint32_t n = q->op == W_STRNCAT || q->op == W_STRLCAT || q->op == W_MEMMEM ? (q->n & 0xffff) : q->n;
+
+        if (n <= CUT) {
+            cut[ncut++] = *q;
+        }
+    }
+
+    size_t ssz = w->src_size + w->src_zeros, dsz = w->dst_size + w->dst_zeros, iters = trace_count("mixed");
+    u8x *src, *image, *dst;
+    CHECK(!posix_memalign((void **)&src, 4096, ssz) && !posix_memalign((void **)&image, 4096, dsz) && !posix_memalign((void **)&dst, 4096, dsz));
+    memcpy(src, w->src, w->src_size);
+    memset(src + w->src_size, 0, w->src_zeros);
+    memcpy(image, w->dst, w->dst_size);
+    memset(image + w->dst_size, 0, w->dst_zeros);
+    fact("slots.trace", "mixed without its calls above %d bytes: %" PRIu64 " calls of %" PRIu64 "; %zu replays a run", CUT, ncut, mixed->count, iters);
+    Table base;
+    memset(&base, 0, sizeof base);
+    base.t = base_config->table;
+    through_table(&base.t);
+    base.ours = 1;
+    derived_of("ours", base.d);
+    static Kernel rk;
+    memset(&rk, 0, sizeof rk);
+    reach_table(&rk.table);
+    Table rt = base;
+    rt.t = rk.table;
+    table_install(&rt);
+    memcpy(dst, image, dsz);
+    vsink += mixed_run(&rt, cut, ncut, src, dst);
+    reach_trace_line("mixed512", ncut);
+    uint64_t reach[REACH_STUBS];
+    memcpy(reach, kb_reach_count, sizeof reach);
+    const char *cfg = base_config->name;
+    char pre[160];
+    snprintf(pre, sizeof pre, "ours/%s.t+", cfg);
+    size_t pl = strlen(pre);
+    SlotCand *cs = calloc((size_t)NK + 64, sizeof *cs);
+    int nc = 0;
+    CHECK(cs);
+
+    for (int i = 0; i < NK; i++) {
+        const char *sv = K[i].name + pl, *eq = strchr(sv, '=');
+
+        if (strncmp(K[i].name, pre, pl) || K[i].status != 1 || K[i].stub || !eq || (size_t)(eq - sv) >= sizeof cs->slot) {
+            continue;
+        }
+
+        SlotCand c;
+        memset(&c, 0, sizeof c);
+        snprintf(c.slot, sizeof c.slot, "%.*s", (int)(eq - sv), sv);
+        snprintf(c.value, sizeof c.value, "%s", eq + 1);
+        int dup = 0;
+
+        for (int j = 0; j < nc && !dup; j++) {
+            dup = !strcmp(cs[j].slot, c.slot) && !strcmp(cs[j].value, c.value);
+        }
+
+        if (dup) {
+            continue;
+        }
+
+        c.t = base;
+        c.t.t = K[i].table;
+        snprintf(c.t.name, sizeof c.t.name, "%s", K[i].name);
+        c.rank = value_rank(c.value, &c.num);
+        cs[nc++] = c;
+    }
+
+    for (int i = 0, n0 = nc; i < n0; i++) {
+        int seen = 0;
+
+        for (int j = 0; j < i && !seen; j++) {
+            seen = !strcmp(cs[j].slot, cs[i].slot);
+        }
+
+        if (seen) {
+            continue;
+        }
+
+        SlotCand c;
+        memset(&c, 0, sizeof c);
+        snprintf(c.slot, sizeof c.slot, "%s", cs[i].slot);
+        int s = slot_pointer(c.slot);
+
+        if (!strcmp(c.slot, "scan_tables")) {
+            if (base.t.scan_tables == SIZE_MAX) {
+                snprintf(c.value, sizeof c.value, "never");
+            } else {
+                snprintf(c.value, sizeof c.value, "%zu", base.t.scan_tables);
+            }
+        } else if (s >= NSLOTS) {
+            const struct str_kernel *kn = kernel_of(((void **)&base.t)[s]);
+            snprintf(c.value, sizeof c.value, "%s", kn ? kn->name : "?");
+        } else if (s >= 0) {
+            const char *nm = slot_fn_name(s, ((void **)&base.t)[s]), *dot = strchr(nm, '.');
+            snprintf(c.value, sizeof c.value, "%s", dot ? dot + 1 : nm);
+        } else {
+            continue;
+        }
+
+        int at = -1;
+
+        for (int j = 0; j < nc; j++) {
+            at = !strcmp(cs[j].slot, c.slot) && !strcmp(cs[j].value, c.value) ? j : at;
+        }
+
+        c.t = base;
+        snprintf(c.t.name, sizeof c.t.name, "%s%s=%s", pre, c.slot, c.value);
+        c.rank = value_rank(c.value, &c.num);
+
+        if (at >= 0) {
+            cs[at] = c;
+        } else {
+            cs[nc++] = c;
+        }
+    }
+
+    static SlotCand dc[T_MAXARMS];
+    static int dstart[512], dcount[512];
+    int nd = 0;
+    SlotCand *sorted = calloc((size_t)nc + 1, sizeof *sorted);
+    int ns = 0;
+    CHECK(sorted);
+
+    for (int i = 0; i < nc; i++) {
+        int seen = 0, m = 0;
+
+        for (int j = 0; j < i && !seen; j++) {
+            seen = !strcmp(cs[j].slot, cs[i].slot);
+        }
+
+        if (seen) {
+            continue;
+        }
+
+        for (int j = i; j < nc && m < T_MAXARMS; j++) {
+            if (!strcmp(cs[j].slot, cs[i].slot)) {
+                dc[m++] = cs[j];
+            }
+        }
+
+        int s = slot_pointer(dc[0].slot);
+        uint64_t hits = !strcmp(dc[0].slot, "scan_tables") ? reach[SLOT(strspn)] + reach[SLOT(strcspn)] : s >= 0 ? reach[s] : 0;
+
+        if (m < 2 || !hits || (quick && strcmp(dc[0].slot, "memcmp")) || nd >= 512) {
+            continue;
+        }
+
+        qsort(dc, (size_t)m, sizeof *dc, cand_order);
+        dstart[nd] = ns;
+        dcount[nd++] = m;
+        memcpy(sorted + ns, dc, sizeof *dc * (size_t)m);
+        ns += m;
+        char line[16384];
+        size_t wl = (size_t)snprintf(line, sizeof line, "TK,%s,%" PRIu64 ",%d", dc[0].slot, hits, m);
+
+        for (int j = 0; j < m && wl < sizeof line - 256; j++) {
+            wl += (size_t)snprintf(line + wl, sizeof line - wl, ",%s", dc[j].value);
+        }
+
+        out("%s\n", line);
+    }
+
+    fact("slots.test", "a leader against each challenger in turn; LRRL/RLLR blocks on a fresh mapping each; a sign-flip test at 5 looks; Holm's 0.05 over the challengers");
+    SlotCtx ctx = {cut, ncut, iters, ssz, dsz, src, image, 0, 0, sorted, 0};
+    slot_decisions.start = dstart;
+    slot_decisions.count = dcount;
+    shared_decisions(nd, slot_one, slot_localize, &ctx);
+    free(sorted);
+    free(cs);
+    free(cut);
+    free(src);
+    free(image);
+    free(dst);
+}
+
+static int aa_arms, aa_reps = 1;
+
+static void aa_tournaments(const Workload *w) {
+    enum { CUT = 512 };
+    const WTrace *mixed = 0;
+
+    for (int i = 0; i < w->ntraces; i++) {
+        mixed = !strcmp(w->traces[i].name, "mixed") ? &w->traces[i] : mixed;
+    }
+
+    CHECK(mixed && mixed->count && aa_arms >= 2 && aa_arms <= T_MAXARMS);
+    Rec *cut = malloc(mixed->count * sizeof *cut);
+    uint64_t ncut = 0;
+    CHECK(cut);
+
+    for (uint64_t i = 0; i < mixed->count; i++) {
+        const Rec *q = &mixed->recs[i];
+        uint32_t n = q->op == W_STRNCAT || q->op == W_STRLCAT || q->op == W_MEMMEM ? (q->n & 0xffff) : q->n;
+
+        if (n <= CUT) {
+            cut[ncut++] = *q;
+        }
+    }
+
+    size_t ssz = w->src_size + w->src_zeros, dsz = w->dst_size + w->dst_zeros;
+    u8x *src, *image;
+    CHECK(!posix_memalign((void **)&src, 4096, ssz) && !posix_memalign((void **)&image, 4096, dsz));
+    memcpy(src, w->src, w->src_size);
+    memset(src + w->src_size, 0, w->src_zeros);
+    memcpy(image, w->dst, w->dst_size);
+    memset(image + w->dst_size, 0, w->dst_zeros);
+    SlotCand *c = calloc((size_t)aa_arms, sizeof *c);
+    static char names[T_MAXARMS][96];
+    CHECK(c);
+
+    for (int i = 0; i < aa_arms; i++) {
+        c[i].t.t = base_config->table;
+        through_table(&c[i].t.t);
+        c[i].t.ours = 1;
+        derived_of("ours", c[i].t.d);
+        snprintf(c[i].slot, sizeof c[i].slot, "aa");
+        snprintf(names[i], sizeof names[i], "a%d", i);
+    }
+
+    for (int r = 0; r < aa_reps; r++) {
+        SlotCtx x = {cut, ncut, trace_count("mixed"), ssz, dsz, src, image, 0, 0, c, aa_arms};
+        Arms arms = {&x, slot_block, slot_arm};
+        char head[32];
+        snprintf(head, sizeof head, "aa%d", r);
+        tournament(&arms, aa_arms, names, "TA", "TW", head);
+        slot_unmap(&x);
+    }
+
+    free(c);
+    free(cut);
+    free(src);
+    free(image);
+}
+
+static void auto_plan(int jobs, int forced_cpu, int quick) {
     plan_t0 = time(0);
     out("STRBENCH,%d,%s\n", PLAN_VERSION, kl_build_id);
     phase("host");
@@ -4235,59 +4867,25 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
     phase("workload");
     Workload w;
     CHECK(!workload_generate(&w, 0));
-    want_libs = 1;
-    want_hybrid = 1;
-    build_tables();
-    static char ev[128];
-    pmu_try(ev, sizeof ev);
+    CHECK(!pin(cpus[0]));
+    neighbours_start(cpus[0]);
+    msr_open(cpus[0]);
+    fact("clock_ghz.start", "%.3f", clock_ghz());
+    plan_workers(cpus[0], all, nall);
+    fact("workers", "%d", plan_ncpus);
 
-    if (ev[0]) {
-        pmu_open(ev);
+    for (int i = 1; i < plan_ncpus; i++) {
+        fact("worker.cpu", "%d", plan_cpus[i]);
     }
 
-    fact("pmu", "%s", pmu_n ? "cycles,instructions,branch-misses (those that opened)" : "none");
-    parse_sizes(quick ? "64,4096" : POINTS);
-    parse_aligns("0:0,1:33,pe:pe", al2, &nal2, 1);
-    parse_aligns("0,17,pe", al1, &nal1, 0);
-    size_t maxn = 1 << 20;
-    bufcap = 2 * maxn + 6 * 4096;
-    CHECK(!posix_memalign((void **)&bufA, 4096, bufcap) && !posix_memalign((void **)&bufB, 4096, bufcap));
-    memset(bufA, 1, bufcap);
-    memset(bufB, 1, bufcap);
-
-    for (int c = 0; c < ncpu; c++) {
-        const char *where = c ? "second" : "main";
-        CHECK(!pin(cpus[c]));
-        neighbours_start(cpus[c]);
-        msr_open(cpus[c]);
-        double ghz = clock_ghz();
-        fact(c ? "clock_ghz.second.start" : "clock_ghz.start", "%.3f", ghz);
-        out("prim,scenario,regime,n,align,kernel,min_ns,med_ns,iters,ghz,pmu,%s\n", where);
-        phase("traces on cpu %d (%s)", cpus[c], where);
-        int every = ntables;
-        kfilter = "ours/";
-        kexclude = 0;
-        want_libs = 0;
-        want_mixed = 1;
-        ntables = 0;
-        reach_traces = !c;
-        traces(&w, 0, passes);
-        reach_traces = 0;
-        ntables = every;
-        want_mixed = 0;
-        kfilter = 0;
-        candidates_on_mixed(&w, 2 * passes, cpus[c]);
-
-        if (!c) {
-            phase("the size classes from 4 KiB, kernel by kernel");
-            grid(quick);
-        }
-
-        fact(c ? "clock_ghz.second.end" : "clock_ghz.end", "%.3f", clock_ghz());
-        double busy[2];
-        neighbours_busy(busy);
-        fact(c ? "neighbours.second" : "neighbours", "%.1f,%.1f", busy[0], busy[1]);
-    }
+    phase("the slots below 513 bytes on the mixed trace, a leader against its challengers");
+    slot_tournament(&w, quick);
+    phase("the slots from 513 bytes on the grid, a leader against its challengers");
+    grid(quick);
+    fact("clock_ghz.end", "%.3f", clock_ghz());
+    double busy[2];
+    neighbours_busy(busy);
+    fact("neighbours", "%.1f,%.1f", busy[0], busy[1]);
 
     phase("end");
     uint64_t lines = out_lines, bytes = out_bytes;
@@ -4312,7 +4910,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
 
 static int plan_args(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--cpu") || !strcmp(argv[i], "--jobs") || !strcmp(argv[i], "--as")) {
+        if (!strcmp(argv[i], "--cpu") || !strcmp(argv[i], "--jobs") || !strcmp(argv[i], "--as") || !strcmp(argv[i], "--workers")) {
             i++;
         } else if (strcmp(argv[i], "--tty")) {
             return 0;
@@ -4395,6 +4993,16 @@ int main(int argc, char **argv) {
             grid_only = 1;
         } else if (!strcmp(a, "--ab")) {
             ab_mode = 1;
+        } else if (OPT("--workers")) {
+            workers_spec = v;
+        } else if (OPT("--aa-arms")) {
+            aa_arms = atoi(v);
+        } else if (OPT("--aa-reps")) {
+            aa_reps = atoi(v);
+        } else if (!strcmp(a, "--in-process")) {
+            ab_in_process = 1;
+        } else if (!strcmp(a, "--in-process-block")) {
+            ab_in_process = 2;
         } else if (OPT("--once")) {
             once_table = v;
         } else if (OPT("--calls")) {
@@ -4517,7 +5125,7 @@ int main(int argc, char **argv) {
 
     if (plan) {
         int all[1024], n = allowed_cpus(all, 1024);
-        auto_plan(quick ? 3 : 9, n < 1 ? 1 : n > 32 ? 32 : n, cpu, quick);
+        auto_plan(n < 1 ? 1 : n > 32 ? 32 : n, cpu, quick);
         return 0;
     }
 
@@ -4532,6 +5140,24 @@ int main(int argc, char **argv) {
     ab_cpu = cpu;
     ab_trace_path = trace;
     tables_only |= ab_mode || once_table;
+
+    if (aa_arms) {
+        Workload w;
+        int zero = 0;
+
+        if (cpu >= 0) {
+            CHECK(!pin(cpu));
+        }
+
+        if (trace && strcmp(trace, "builtin")) {
+            load_workload(trace, &w, &zero);
+        } else {
+            CHECK(!workload_generate(&w, 0));
+        }
+
+        aa_tournaments(&w);
+        return 0;
+    }
 
     if (once_table) {
         if (cpu >= 0) {
@@ -4585,6 +5211,7 @@ int main(int argc, char **argv) {
     if (grid_only) {
         want_libs = 1;
         build_tables();
+        plan_cpus[0] = cpu;
         grid(quick);
         no_matrix = no_trace = 1;
     }

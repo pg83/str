@@ -257,32 +257,23 @@ ran is behind another implementation measured on the same machine.
 The tables of dispatch.c (str_configs) are made from these outputs at every
 build, by `dev/rules.py`: nothing in them is typed. A kind of machine is a set of
 the facts str_host_of tells; a slot's candidates are every implementation
-common.h declares for it that the kind executes. The choice is one aim
-(`dev/lab/objective.py`, from 2026-12-02): on each run of the kind's machines
-the geometric mean of S1, the mixed trace's time of the table that ran over
-the new table's, S2, the geometric mean of that over the functions' traces,
-and S3, the worst row (a trace, a cell, a sweep point) as the best any
-candidate reaches there over the new table; over the runs their geometric
-mean. A table's time in a row is the table that ran times, for each slot it
-has otherwise, the paired ratio of that slot's one-slot variant there; a
-slot's candidates are the values each run of the kind measured in every row
-where it measured the slot. It is maximised one slot at a time until no slot
-moves, each value judged by S1, S2 and the worst of the rows that slot changes
-(the rows it does not change are a tie there, so a worst row no candidate can
-help does not hold every other slot's choice). A slot with no measured choice
-keeps what ran on the kind's newest run, a class with neither the class
-below's, and a kind with no run each slot's first implementation. Before it a
-slot took its own least worst loss and gave a row to one slot where two
-claimed it, which dropped the very traces where a class's candidates differed
-(plan 22's tables lost the A/B on the three Xeons). `dev/rules.py --why`
-prints each run's S1, S2, S3 and worst row and each slot's choice with what
-every other candidate would cost the aim; `--top` the worst rows. A slot's
-rows are those that call it, by the bench's own count of the calls each cell
-and trace makes into each slot (R and RT lines), not every row where its
-variant was measured: the bench measures a function's every variant in every
-cell of it, and a two-byte set's kernel judged on the one-byte cells (whose
-loss came from the entry) tied with its rival there and kept the kernel
-twice as slow on two-byte sets. A table is taken against glibc on the
+common.h declares for it that the kind executes. The choice is two
+tournaments' (plan 30): each slot below 513 bytes takes the winner of its
+tournament on the mixed trace without its calls above 512 bytes, each slot
+from 513 bytes the winner of its tournament on the grid (both below, in the
+plan); of several machines of a kind the winner of most, a tie to the one
+first in the tournament's order; a slot the cut trace does not reach keeps
+what ran on the kind's newest run, an array's slot with neither the one
+below's, and a kind with no run each slot's first implementation.
+`dev/rules.py --why` prints each slot's winner, every machine's, and every
+comparison that was not slower. From 2026-12-02 to plan 29 the choice was one aim
+(`dev/lab/objective.py`'s Kind): the geometric mean over a kind's runs of
+the mixed trace's time, the functions' traces' and the worst row, each
+row's value the median of a slot's one-slot variant's paired ratios over 9
+passes, maximised one slot at a time; with no test, a difference within a
+row's noise moved a slot (the Broadwells' memcmp of 129 to 256 bytes took
+cmp_loop_sse2_jcc on a 0.01% difference, 1.7 to 2.0 times as slow in the
+cells). A table is taken against glibc on the
 mixed trace alone, as dev/perf.py of ../ay compares two binaries
 (`dev/lab/accept.py run --tag T`, then `report --tag T`): kbench runs
 the full mixed trace through glibc as dispatched (glibc/dispatch) and
@@ -519,20 +510,63 @@ the same as the lab's:
 The plan (kbench `--auto`, what strbench runs without arguments; `--cpu N` to
 choose the core, `--tty` to print to a terminal).
 
-From plan 25 it is short, some 6 minutes on the Zen 5 here: the host and
-the validation; every trace with ours alone (the table that ran, each slot
-and each class below 513 bytes replaced, 9 passes); the candidates on the mixed
-trace (18 passes); and the grid: for each family and class from 513 bytes
-(class 9) to 16 MiB (class 23) one sequence of calls from the class's seed,
-each call's length drawn evenly in the class and its source's and
-destination's offsets in their pages evenly in 0..4095 (an overlapping
-copy: the source's offset and the distance between the two, evenly in
-1..n-1; a compare: two equal runs of bytes, so that the kernel reads them
-whole; a search: bytes without the one sought), as many calls as make 512 MiB (counts.h GRID_BYTES, the same for
-every class); every kernel of the family the host runs, called itself,
-goes through the sequence once, after one untimed pass, and the least time
-takes the class (GK and GT lines; the probing kernels at 2, 4, 8 and 16 KiB,
-one setting for all their classes). The workload
+From plan 30 it is the host and the validation and two tournaments, nothing
+else. Both are of slots: a slot is a pointer of str_table, a scalar one
+(memcpy, strcspn_1, ...), a threshold (scan_tables) or an element of an
+array (copy_no[12], the copies of 4097 to 8192 bytes; chr[9], memchr's rest
+of 513 to 1024 bytes). The first is for every slot below 513 bytes that the
+mixed trace reaches without its calls above 512 bytes (259587 of its 262144;
+RT,mixed512 the calls into each), on that cut trace; the second for the
+slots from 513 bytes, copy_no[9..23] and the like, on the grid. In both a
+slot's candidates (for the first, the table that ran with that one slot
+another value, the table's own value among them) are in the order of their
+instruction sets from the widest (EVEX512, EVEX, AVX2, SSE4.2, rep, SSE2,
+then the twins for the JCC erratum in the same order, a threshold's values
+ascending); the first leads, every other in turn runs against the leader in
+blocks of four runs, LRRL or RLLR at random, one unmeasured block first, a
+block the mean of its two runs' log(challenger / leader), and at 30, 46, 70,
+106 and 120 runs a side a one-sided sign-flip test, as the acceptance's; a
+challenger decided faster takes the lead, slower or the same at 120 leaves
+it. The level of the j-th test is Holm's in the order of the tests, 0.05
+over the challengers not yet taken, split over the five looks: whatever the
+order, the chance that the lead passes to a kernel that is not faster stays
+within 0.05 a slot (TK, TA and TW lines; GK, GA and GW). A block is one fresh
+mapping of the buffers and one unmeasured run of the leader on it, then its
+four runs: on the cut trace a run is its replays of counts.h (2) through the
+table, on the grid one pass of the slot's sequence of calls with the kernel
+called itself. Of a kind's machines the winner of most takes the slot.
+
+The plan splits the slots among workers, each a process pinned to a core of
+its own: one on each other socket by default (the lab's Xeons have two,
+each with its L3 and its memory), `--workers` to name more (the Zen 5 here
+runs on its four Zen 5 cores, CPU 0 to 3, which share one L3). What these
+choices stand on, A/As of the same table against itself on the cut trace:
+four at once on cores that share an L3 kept the spread on the Zen 5 (the
+median |difference| at 120 runs 0.054% alone, 0.032% four at once; 90th
+percentile 0.105%, 0.102%) and on the Skylake-SP (0.150%, 0.131%; 0.254%,
+0.288%), and doubled it on the Broadwells (lab1 0.101%, 0.167%; 0.207%,
+0.348%; lab3 0.086%, 0.177%; 0.269%, 0.451%), so those take one a socket. A
+fresh mapping a block rather than a run kept the spread (a block's on lab1,
+lab2, lab3: 1.71/1.86%, 2.14/1.51%, 2.27/2.42% on the full mixed trace; the
+runs' as much), so a run's noise is its own time, not the placement of the
+memory. A block of the leader and every challenger left, twice each in a
+palindrome of a random order, widened it (median 0.054 to 0.074%, 0.101 to
+0.137%, 0.150 to 0.183%; 90th percentile up to 1.85 times) and was dropped.
+Runs in the plan's own process (a fresh mapping a run) against a process a
+run: 112 A/As each, 11 and 8 decided, the same spread. The short plan
+(`--quick`, memcmp's slot and the grid's slots of 513 to 1024 bytes) went
+from 311 to 75 seconds on the Zen 5.
+
+The grid: for each family and slot from 513 bytes (copy_no[9]) to 16 MiB
+(copy_no[23]) one sequence of calls from the slot's seed, each call's length
+drawn evenly in the slot and its source's and destination's offsets in their
+pages evenly in 0..4095 (an overlapping copy: the source's offset and the
+distance between the two, evenly in 1..n-1; a compare: two equal runs of
+bytes, so that the kernel reads them whole; a search: bytes without the one
+sought), as many calls as make 512 MiB (counts.h GRID_BYTES, the same for
+every slot); the probing kernels at 2, 4, 8 and 16 KiB, one setting for all
+their slots, the value most slots' winners have. Until plan 29 every kernel went
+through the sequence once and the least time took the class. The workload
 strbench makes for itself has no call above 4 KiB (the 1% of memcpy,
 memmove and memset calls that were, 0.5 to 8 MiB long, took 40 to 56% of
 those traces' time; the classes they reach are the grid's); the lab's

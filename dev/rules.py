@@ -126,17 +126,17 @@ def decide(root=ROOT):
         able = {slot: src.order(slot, facts) for slot in every}
         for slot in every:
             assert able[slot], 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
-        model = objective.Kind(runs, able) if runs else None
-        grid = objective.Grid(runs, able) if runs else None
-        mine = [m for u in newest for m in (model.machines if model else []) if m.u is u]
-        picks, score = model.optimize(mine[0].ran) if model and model.choices else ({}, 0.0)
+        slots = objective.Tournament(runs, able, 'slot_win', 'slot_order', 'slot_ab') if runs else None
+        grid = objective.Tournament(runs, able, 'grid_win', 'grid_order', 'grid_ab') if runs else None
+        mine = [u for u in newest if u in runs]
+        picks, _ = slots.choose() if slots else ({}, {})
         sized, fixed = grid.choose() if grid else ({}, {})
-        kind['model'], kind['grid'], kind['picks'], kind['sized'], kind['score'] = model, grid, picks, sized, score
+        kind['tournament'], kind['grid'], kind['picks'], kind['sized'] = slots, grid, picks, sized
         for slot in every:
             family, _, k = slot.partition('.')
             below = kind['slots'].get('%s.%d' % (family, int(k) - 1)) if k else None
             below = below[0] if below and below[0] in able[slot] else None
-            ran = next((m.ran[slot] for m in mine if m.ran.get(slot) in able[slot]), None)
+            ran = next((u.table[slot] for u in mine if u.table.get(slot) in able[slot]), None)
             if objective.large(slot):
                 pick = sized[slot].split('+')[0] if slot in sized else below or ran
             else:
@@ -146,9 +146,9 @@ def decide(root=ROOT):
             fns = [fn for fn in readers if fn in src.unit and set(UNITS[src.unit[fn]]) <= set(facts)]
             if not fns:
                 continue
-            value = fixed.get(setting) or picks.get(setting) or next((m.ran[setting] for m in mine if setting in m.ran), None)
+            value = fixed.get(setting) or picks.get(setting) or next((u.params[setting] for u in mine if setting in u.params), None)
             value = value or next((u.params[setting] for u in newest if setting in u.params), None)
-            value = int(value) if value is not None else PROBE
+            value = int(objective.setting_value(value)) if value is not None else PROBE
             kind['settings'][setting] = (value, {}, fns, setting not in picks and setting not in fixed)
         kinds.append(kind)
     configs = []
@@ -224,49 +224,29 @@ def make(root=ROOT):
 
 def why(root=ROOT):
     src, kinds, configs = decide(root)
-    import math
     lines = []
     say = lines.append
     say('the configurations: %s' % '; '.join('%s = %s' % (c['name'], ', '.join('{%s}' % ' '.join(k['facts']) for k in c['kinds'])) for c in configs))
-    say('a table\'s rating: the geometric mean of the times of the traces, the mixed one among them, against the table that ran; each slot and each size '
-        'class below 4 KiB takes the candidate whose table rates least; each size class from 4 KiB takes the kernel with the least geometric mean of its '
-        'times over the class\'s grid (sizes, alignments, overlaps, the state of the caches)')
+    say('each slot below 513 bytes takes the winner of its tournament on the mixed trace without its calls above 512 bytes, each slot from 513 '
+        'bytes the winner of its tournament on the grid: the first candidate the leader, each other against it in paired runs until a sign-flip test '
+        'decides at Holm\'s level over the challengers, faster takes the lead; of several machines the winner of most')
     for kind in kinds:
         config = next(c for c in configs if kind in c['kinds'])
-        model = kind['model']
         say('=' * 110)
         say('{%s}: the configuration %s' % (' '.join(kind['facts']), config['name']))
         say('   %d runs: %s' % (len(kind['runs']), ', '.join(u.name for u in kind['runs']) or '-'))
-        if not model:
-            say('   no run: each slot the first implementation declared')
-            continue
-        for name, whole, rows, worst in model.report():
-            say('   %-36s the table against the one that ran, over %d traces: %.4f; slowest %s' % (name, rows, whole, worst))
-        for slot in sorted(model.choices):
-            pick = kind['picks'][slot]
-            alts = sorted((model.score(slot, v), v) for v in model.choices[slot] if v != pick)
-            say('   %-13s %-22s %s' % (slot, pick, '; '.join('%s x%.4f' % (v, math.exp(r)) for r, v in alts)))
-        grid = kind['grid']
-        for slot in sorted(grid.cands, key=lambda s: (s.split('.')[0], int(s.split('.')[1]))):
-            pick = kind['sized'][slot]
-            alts = sorted((grid.rating(slot, c) - grid.rating(slot, pick), c) for c in grid.cands[slot] if c != pick)
-            say('   %-13s %-34s %d points; %s' % (slot, pick, len(grid.points[slot]), '; '.join('%s x%.3f' % (c, math.exp(r)) for r, c in alts[:6])))
+        for part, picks in (('tournament', kind['picks']), ('grid', kind['sized'])):
+            t = kind[part]
+            if not t:
+                continue
+            for slot in sorted(t.cands, key=lambda s: (s.split('.')[0], int(s.split('.')[1]) if '.' in s else 0)):
+                say('   %-13s %-34s the winners %s' % (slot, picks[slot], ', '.join(t.wins[slot])))
+                for name, leader, challenger, runs, pct, fast, slow, level, verdict in t.paths[slot]:
+                    if verdict != 'slower':
+                        say('      %s: %s against %s, %d runs a side, %+.2f%%, p %.3g/%.3g at %.3g: %s' % (name, challenger, leader, runs, pct, fast, slow, level, verdict))
         for setting, (value, record, readers, unmeasured) in kind['settings'].items():
             if unmeasured:
-                say('   %-13s %-22s not measured at two values here: what ran' % (setting, value))
-    return '\n'.join(lines) + '\n'
-
-
-def top(root=ROOT, count=12):
-    src, kinds, configs = decide(root)
-    import math
-    lines = []
-    for kind in kinds:
-        model = kind['model']
-        for m in (model.machines if model else []):
-            lines.append('%s, %s: the rows where the chosen table is slowest against the table that ran' % (kind['name'], m.u.name))
-            for i in sorted(range(len(m.keys)), key=lambda i: -m.p[i])[:count]:
-                lines.append('   %6.2fx  %s' % (math.exp(m.p[i]), m.keys[i]))
+                say('   %-13s %-22s not measured: what ran' % (setting, value))
     return '\n'.join(lines) + '\n'
 
 
@@ -274,8 +254,6 @@ def main():
     args = sys.argv[1:]
     if args == ['--why']:
         sys.stdout.write(why())
-    elif args == ['--top']:
-        sys.stdout.write(top())
     elif len(args) == 1:
         Path(args[0]).write_text(make())
     else:

@@ -61,25 +61,11 @@ class Unit:
         self.params = dict(kv.split('=') for kv in f.get('ours.params', '').split(';') if '=' in kv)
         self.build = run.build or ''
         self.commit = BUILDS.get(self.build, {}).get('commit', '?')
-        self.traces = {}
-        for r in run.rows[cpu]:
-            if r['regime'] == 'trace' and r['prim'] != 'lib':
-                self.traces[(r['prim'], r['scenario'][6:], r['kernel'])] = (float(r['min_ns']), float(r['med_ns']))
-        self.trace_paired = getattr(run, 'trace_paired', {}).get(cpu, {})
-        self.trace_reach = getattr(run, 'trace_reach', {})
-        self.base, self.pre = 'ours/%s.t' % self.config, 'ours/%s.t+' % self.config
-        if not any(k == self.base for (_, _, k) in self.traces):
-            self.base = 'ours/' + self.config
-        self.mix = {}
-        for batch in run.mixed.get(cpu, []):
-            stand, ref = batch.get('noop', (0.0, 0.0)), batch.get('ours/%s.t' % self.config)
-            if ref:
-                for k, v in batch.items():
-                    if k.startswith(self.pre):
-                        self.mix[k] = tuple((v[i] - stand[i]) / (ref[i] - stand[i]) for i in (0, 1))
-        self.grid = collections.defaultdict(dict)
-        for fam, cls, k, ns in (getattr(run, 'grid', []) if cpu == 'main' else []):
-            self.grid[(fam, cls)][k] = ns
+        slot = lambda key: '%s.%d' % key
+        self.grid_win = {slot(k): v for k, v in run.grid_win.items()}
+        self.grid_order = {slot(k): v for k, v in run.grid_order.items()}
+        self.grid_ab = [('%s.%d' % (r[0], r[1]),) + tuple(r[2:]) for r in run.grid_ab]
+        self.slot_win, self.slot_order, self.slot_ab = dict(run.slot_win), dict(run.slot_order), list(run.slot_ab)
 
     def describe(self):
         vm = ', under %s' % self.vm if self.vm else ''
@@ -104,7 +90,7 @@ def load(only=None):
     for _, _, name, run in sorted(runs, key=lambda r: r[:2]):
         seen[name] += 1
         unique = name if seen[name] == 1 else '%s~%d' % (name, seen[name])
-        units += [Unit(unique, run, cpu) for cpu in ('main', 'second') if run.rows[cpu]]
+        units.append(Unit(unique, run, 'main'))
     return sorted(units, key=lambda u: u.name)
 
 
@@ -149,8 +135,8 @@ def cmd_add(args):
         if crc in have:
             print('%s: already here, %s' % (path, have[crc].name))
             continue
-        if not run.facts.get('brand') or not run.rows['main']:
-            print('%s: not an output of strbench (no brand, no rows): left out' % path, file=sys.stderr)
+        if not run.facts.get('brand') or not (run.rows['main'] or run.slot_win or run.grid_win):
+            print('%s: not an output of strbench (no brand, no rows, no tournament): left out' % path, file=sys.stderr)
             bad += 1
             continue
         if 'ours.as' in run.facts:

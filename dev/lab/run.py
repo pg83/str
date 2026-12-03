@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 HOSTS = {
-    'local': dict(ssh=None, cpu=2, note='AMD Ryzen AI 9 HX 370 (Zen 5), AVX-512 on 256-bit units'),
+    'local': dict(ssh=None, cpu=2, workers='0,1,3', note='AMD Ryzen AI 9 HX 370 (Zen 5), AVX-512 on 256-bit units'),
     'lab1': dict(ssh='root@lab1.mesh', cpu=2, note='Intel Xeon E5-2696 v4 (Broadwell-EP), AVX2; usually loaded'),
     'lab2': dict(ssh='root@lab2.mesh', cpu=2, note='Intel Xeon Gold 6148 (Skylake-SP), AVX-512'),
     'lab3': dict(ssh='root@lab3.mesh', cpu=2, note='Intel Xeon E5-2690 v4 (Broadwell-EP), AVX2'),
