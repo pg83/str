@@ -181,7 +181,7 @@ def cmd_import(args):
         clock = [float(f.get('clock_ghz.start' if where == 'main' else 'clock_ghz.second.start', 0)),
                  float(f.get('clock_ghz.end' if where == 'main' else 'clock_ghz.second.end', 0))]
         meta = {'brand': f.get('brand', ''), 'features': int(f.get('features', '0'), 16), 'clock_ghz': clock, 'ours_config': f.get('ours.config', ''),
-                'base_rev': '', 'stand': 0, 'glibc': {k[6:]: v for k, v in f.items() if k.startswith('glibc.') and k != 'glibc.facts'},
+                'stand': 0, 'glibc': {k[6:]: v for k, v in f.items() if k.startswith('glibc.') and k != 'glibc.facts'},
                 'kernels': r.kernels, 'strbench': {'version': r.version, 'build': r.build, 'facts': f, 'cpuid': r.cpuid, 'check': problem or 'whole',
                                                    'cpu': where, 'file': str(Path(args.file).resolve())}}
         (out / 'meta.json').write_text(json.dumps(meta, indent=1) + '\n')

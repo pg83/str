@@ -70,8 +70,7 @@ def classify(sym, source):
 def classify_derived(sym, source):
     D = '|'.join(DERIVED)
     patterns = {'freebsd': (r'^fbsd_(?:__)?(%s)$' % D, lambda m: []), 'musl': (r'^musl_(%s)$' % D, lambda m: []),
-                'llvm': (r'^llvm_(v[234])_(%s)$' % D, lambda m: LLVM_LEVELS[m.group(1)]), 'ours': (r'^str_(%s)$' % D, lambda m: []),
-                'base': (r'^base_str_(%s)$' % D, lambda m: [])}
+                'llvm': (r'^llvm_(v[234])_(%s)$' % D, lambda m: LLVM_LEVELS[m.group(1)]), 'ours': (r'^str_(%s)$' % D, lambda m: [])}
     if source not in patterns:
         return None
     m = re.match(patterns[source][0], sym)
@@ -163,11 +162,6 @@ def main():
     ap.add_argument('--binary', required=True, type=Path)
     ap.add_argument('--canary', action='store_true', help='add canary/*.c, kernels broken on purpose: validation must reject every one')
     ap.add_argument('--only', help='comma list of globs under kernels/ to compile instead of all')
-    ap.add_argument('--base', type=Path, help="another revision's libstr.a (base.py), linked beside ours with its symbols prefixed base_")
-    ap.add_argument('--base-rev-file', type=Path, help='a file with its revision, for the meta')
-    ap.add_argument('--base-first', action='store_true',
-                    help="link the base revision before ours: an A/B in both orders cancels where in the binary each lies (a library "
-                         "against itself read 1.105 on the Zen 5's strspn_long, 0.90 on its strlen)")
     ap.add_argument('--musl', type=Path, help="strbench: linked against this musl (dev/musl.py's root), glibc an island, no asmlib")
     ap.add_argument('--part', action='append', default=[], metavar='NAME=DIR',
                     help="a part dev/lab/parts.py built (build.py's lab_* nodes), taken as it is: freebsd, musl, llvm, island, kl, canary")
@@ -175,8 +169,8 @@ def main():
                     help="strbench: another build of ours (strcc.py --phase), linked beside with its names prefixed NAME_")
     args = ap.parse_args()
     portable = args.musl is not None
-    if portable and (args.base or args.canary):
-        ap.error('strbench has no base revision and no canaries')
+    if portable and args.canary:
+        ap.error('strbench has no canaries')
     work = args.work.resolve()
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -218,25 +212,6 @@ def main():
     (work / 'ours.globalize').write_text(''.join(n + '\n' for n in local))
     run(['llvm-objcopy', '--globalize-symbols=' + str(work / 'ours.globalize'), args.libstr, ours], work, 'ours-globalize')
 
-    base_lib, base_gen = [], ['const struct str_config *const kl_base_configs = 0;', 'const unsigned *const kl_base_count = 0;',
-                              'const unsigned kl_base_bytes = 0;', 'void *const kl_base_table = 0;', 'const unsigned kl_base_table_bytes = 0;', 'const char kl_base_rev[] = "";']
-    if args.base:
-        a = work / 'base.a'
-        run(['llvm-objcopy', '--prefix-symbols=base_', '--set-section-alignment', '.text=4096', args.base, a], work, 'base-prefix')
-        listing = subprocess.run(['llvm-nm', '-S', str(args.base)], capture_output=True, text=True, check=True).stdout.splitlines()
-        defined = {f[-1]: f for f in (line.split() for line in listing) if len(f) >= 3 and f[-2] != 'U'}
-        external = sorted({f[-1] for f in (line.split() for line in listing) if len(f) == 2 and f[0] == 'U'} - set(defined))
-        if external:
-            run(['llvm-objcopy', *['--redefine-sym=base_%s=%s' % (s, s) for s in external], a], work, 'base-externals')
-        size = {s: int(defined[s][1], 16) for s in ('str_configs', 'str_table')}
-        base_lib = [a]
-        base_gen = ['extern const struct str_config base_str_configs[];', 'extern char base_str_table[];',
-                    'extern const unsigned base_str_nconfigs;',
-                    'const struct str_config *const kl_base_configs = base_str_configs;',
-                    'const unsigned *const kl_base_count = &base_str_nconfigs;', 'const unsigned kl_base_bytes = %d;' % size['str_configs'],
-                    'void *const kl_base_table = base_str_table;', 'const unsigned kl_base_table_bytes = %d;' % size['str_table'],
-                    'const char kl_base_rev[] = "%s";' % (args.base_rev_file.read_text().strip() if args.base_rev_file else '')]
-
     alt_libs, alt_gen, alt_entries = [], [], []
     for spec in args.alt:
         name, _, path = spec.partition('=')
@@ -264,11 +239,6 @@ def main():
         d = classify_derived(sym, 'ours')
         if d:
             derived.append((d[0], sym, d[1], d[2]))
-    for a in base_lib:
-        for sym in sorted(set(nm(a, '--defined-only', '-g'))):
-            d = classify_derived(sym, 'base')
-            if d:
-                derived.append((d[0], sym, d[1], d[2]))
     glibc_syms = [s[len('glibc_'):] for s in nm(island_obj, '--defined-only', '-g') if s.startswith('glibc_')] if portable else nm(glibc / 'libc.a', '--defined-only', '-g')
     glibc_prefix = 'glibc_' if portable else ''
     variants = sorted({s for s in glibc_syms if classify(s, 'glibc')})
@@ -312,7 +282,6 @@ def main():
     gen += ['};', 'const unsigned kl_nderived = %d;' % len(derived)]
     jcc = re.findall(r'^(\w+): [^\n]*, the JCC padding$', args.post_report.read_text(), re.M) if args.post_report else []
     gen += ['const char *const kl_jcc_configs[] = {%s};' % ', '.join(['"%s"' % c for c in jcc] + ['0'])]
-    gen += base_gen
     gen += alt_gen
     gen.append('const char *glibc_variant(void *p) {')
     gen += ['    if (p == (void *)kl_d%d) return "%s";' % (i, shown(d)) for i, d in enumerate(defs) if d[0] == 'glibc']
@@ -357,7 +326,7 @@ def main():
         run([*link, '-Wl,-z,norelro', lib / 'crt1.o', lib / 'crti.o', *objs, *[o for o, _ in kl], ours, *alt_libs, *inputs, island_obj, '-Wl,--start-group', lib / 'libc.a',
              gcc / 'libgcc.a', '-Wl,--end-group', lib / 'crtn.o', '-o', args.binary], work, 'link')
     else:
-        run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], *([*base_lib, ours] if args.base_first else [ours, *base_lib]), *inputs, '-Wl,--start-group',
+        run([*link, glibc / 'crt1.o', glibc / 'crti.o', gcc / 'crtbeginT.o', *objs, *[o for o, _ in kl], ours, *inputs, '-Wl,--start-group',
              glibc / 'libc.a', *sorted(glibc.glob('libm-*.a')), gcc / 'libgcc.a', gcc / 'libgcc_eh.a', '-Wl,--end-group', gcc / 'crtend.o', glibc / 'crtn.o', '-o',
              args.binary], work, 'link')
     print(args.binary)

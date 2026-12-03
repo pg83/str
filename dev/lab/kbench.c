@@ -186,7 +186,6 @@ typedef struct {
     int ours;
     struct str_table table;
     struct str_table *tgt;
-    const void *base;
     int status;
     char why[160];
     double est;
@@ -227,14 +226,6 @@ static void share_name(char *name, size_t cap, size_t share) {
     } else {
         snprintf(name, cap, "ours/%s.t+scan_tables=%zu", base_config->name, share);
     }
-}
-
-static unsigned base_nconfigs(void) {
-    return kl_base_count ? *kl_base_count : 0;
-}
-
-static const struct str_config *base_cfg(unsigned c) {
-    return (const struct str_config *)(const void *)((const char *)kl_base_configs + c * (kl_base_bytes / *kl_base_count));
 }
 
 static const char *slot_fn_name(int slot, void *fn) {
@@ -508,18 +499,6 @@ static void build_kernels(void) {
             k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
         }
 
-        for (unsigned c = 0; c < base_nconfigs(); c++) {
-            Kernel *k = add_kernel();
-            snprintf(k->name, sizeof k->name, "base/%s", base_cfg(c)->name);
-            k->origin = "base";
-            k->prim = p;
-            k->ours = 1;
-            k->base = &base_cfg(c)->table;
-            k->fn = ((void *const *)k->base)[p];
-            unsigned n = base_cfg(c)->needs;
-            k->needs = (n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0);
-        }
-
         for (unsigned a = 0; a < kl_nalts; a++) {
             for (unsigned c = 0; c < kl_alts[a].nconfigs; c++) {
                 if (strcmp(kl_alts[a].configs[c].name, base_config->name)) {
@@ -599,9 +578,7 @@ static void build_kernels(void) {
 }
 
 static void install(const Kernel *k) {
-    if (k->base) {
-        memcpy(kl_base_table, k->base, kl_base_table_bytes);
-    } else if (k->ours) {
+    if (k->ours) {
         *(k->tgt ? k->tgt : &str_table) = k->table;
     }
 }
@@ -2269,8 +2246,6 @@ typedef struct {
     void *d[D_N];
     int ours;
     struct str_table *tgt;
-    const void *base;
-    int whole;
     int on;
     double s[64], ghz[64];
     size_t iters;
@@ -2280,13 +2255,7 @@ typedef struct {
 static Table tables[64];
 
 static void table_install(const Table *x) {
-    if (!x->whole) {
-        *(x->tgt ? x->tgt : &str_table) = x->t;
-    }
-
-    if (x->base) {
-        memcpy(kl_base_table, x->base, kl_base_table_bytes);
-    }
+    *(x->tgt ? x->tgt : &str_table) = x->t;
 }
 
 static int ntables;
@@ -2490,33 +2459,6 @@ static void build_tables(void) {
         x->t = str_configs[c].table;
         x->ours = 1;
         derived_of("ours", x->d);
-    }
-
-    for (unsigned c = 0; c < base_nconfigs(); c++) {
-        unsigned n = base_cfg(c)->needs;
-
-        if (((n & STR_SSE42 ? F_SSE42 : 0) | (n & STR_AVX2 ? F_AVX2 : 0) | (n & STR_AVX512 ? F_AVX512 : 0)) & ~host) {
-            continue;
-        }
-
-        Table *x = &tables[ntables++];
-        snprintf(x->name, sizeof x->name, "base/%s", base_cfg(c)->name);
-        memcpy(&x->t, &base_cfg(c)->table, P_N * sizeof(void *));
-        x->ours = 1;
-        x->base = &base_cfg(c)->table;
-        x->whole = 1;
-        derived_of("base", x->d);
-
-        for (int p = 0; want_hybrid && strcmp(base_cfg(c)->name, base_config->name) == 0 && p < P_N; p++) {
-            Table *h = &tables[ntables++];
-            CHECK(ntables <= (int)(sizeof tables / sizeof *tables));
-            snprintf(h->name, sizeof h->name, "hyb/%s", PN[p]);
-            h->t = base_config->table;
-            ((void **)&h->t)[p] = ((void *const *)&base_cfg(c)->table)[p];
-            h->ours = 1;
-            h->base = &base_cfg(c)->table;
-            derived_of("ours", h->d);
-        }
     }
 
     Table *g = &tables[ntables++];
@@ -3116,7 +3058,7 @@ static void traces(const Workload *w, int zero, int passes) {
         int derived = !strcmp(name, "strpbrk") || !strcmp(name, "strsep") || !strcmp(name, "strtok") || !strcmp(name, "strtok_r");
 
         for (int i = 0; i < NK; i++) {
-            if (K[i].prim == p && kernel_wanted(&K[i]) && (!derived || (K[i].ours && !K[i].base && !K[i].tgt))) {
+            if (K[i].prim == p && kernel_wanted(&K[i]) && (!derived || (K[i].ours && !K[i].tgt))) {
                 ks[nk++] = &K[i];
                 classed |= K[i].at != 0;
             }
@@ -3319,8 +3261,8 @@ static void parse_aligns(const char *spec, Align *out, int *n, int two) {
 static void meta(const char *path) {
     FILE *f = fopen(path, "w");
     CHECK(f);
-    fprintf(f, "{\n \"brand\": \"%s\",\n \"features\": %u,\n \"clock_ghz\": [%.3f, %.3f],\n \"ours_config\": \"%s\",\n \"base_rev\": \"%s\",\n \"stand\": %d,\n \"glibc\": {",
-            brand, host, ghz_start, ghz_end, base_config->name, kl_base_rev, stand);
+    fprintf(f, "{\n \"brand\": \"%s\",\n \"features\": %u,\n \"clock_ghz\": [%.3f, %.3f],\n \"ours_config\": \"%s\",\n \"stand\": %d,\n \"glibc\": {",
+            brand, host, ghz_start, ghz_end, base_config->name, stand);
 
     for (int p = 0; p < P_N; p++) {
         fprintf(f, "%s\"%s\": \"%s\"", p ? ", " : "", PN[p], glibc_variant(resolved_glibc(kl_glibc_entries[p])));
@@ -4184,7 +4126,7 @@ static void usage(void) {
                     "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--grid] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
                     "       [--tables NAMES [--ab: base against ours on the traces, alternating until decided]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
-                    "       [--hybrid: ours with each public function glibc's, and the base revision's if linked]\n");
+                    "       [--hybrid: ours with each public function glibc's]\n");
     exit(2);
 }
 

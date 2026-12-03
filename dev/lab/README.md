@@ -18,8 +18,6 @@ dev/lab/run.py --tag lib-1 -- --prims none --no-matrix --libs   # whole librarie
 dev/lab/libs.py 'lib-*'                             # the platform x library table, glibc = 1
 dev/lab/run.py --tag h-1 --hosts lab3 -- --prims none --no-matrix --libs --hybrid --pmu cycles,branch-misses,r0479
                                                     # ours with each function glibc's in the mix; counters per call
-ix run lib/c bld/compiler -- python3 dev/lab/base.py HEAD   # .build/lab/kbench-base: ours and HEAD's in one binary
-dev/lab/run.py --tag ab-1 --binary .build/lab/kbench-base -- --prims none --no-matrix --libs && dev/lab/libs.py 'ab-*'
 dev/lab/split.py .build/lab/workload.bin .lab/split.bin --traces memset --edges 0,128,256,512,4096
 dev/lab/run.py --tag s-1 --trace .lab/split.bin -- --prims memset --no-matrix   # a trace per size bucket
 ix run lib/c bld/compiler -- ./build lab_canary     # kernels broken on purpose: every one must be rejected
@@ -184,12 +182,6 @@ caches all of it by content.
   function glibc's, for each function: which of ours lose to glibc's in the
   mix, the trace's change divided by the function's share being its cost a
   call there.
-- **Two revisions in one binary** (`base.py REV`, `./build lab_base`): the
-  libstr.a of REV linked beside this tree's with its symbols prefixed
-  `base_`, the kernels `base/<config>`, the library `base` in `libs.py`, and
-  with `--hybrid` ours with each function the base's. Two kbench builds
-  differ in the place of everything; an A/B across binaries measured the
-  stand, not the change.
 - **The stand**, the loops over a trace, is in every number: built with
   every branch clear of 32-byte boundaries (Skylake's JCC erratum: a branch
   cut by one leaves the uop cache) and every block a jump lands on and
@@ -285,12 +277,13 @@ and trace makes into each slot (R and RT lines), not every row where its
 variant was measured: the bench measures a function's every variant in every
 cell of it, and a two-byte set's kernel judged on the one-byte cells (whose
 loss came from the entry) tied with its rival there and kept the kernel
-twice as slow on two-byte sets. A table is taken against the base on the
+twice as slow on two-byte sets. A table is taken against glibc on the
 mixed trace alone, as dev/perf.py of ../ay compares two binaries
-(`dev/lab/accept.py run --tag T`, then `report --tag T`): kbench-base
-runs the full mixed trace through base's table and ours alternately, in
-blocks of four, LRRL or RLLR at random, one unmeasured block first; a
-block gives log(ours/base) as the mean of its two runs of each; at 30, 46,
+(`dev/lab/accept.py run --tag T`, then `report --tag T`): kbench runs
+the full mixed trace through glibc as dispatched (glibc/dispatch) and
+ours alternately, in blocks of four, LRRL or RLLR at random, one
+unmeasured block first; a block gives log(ours/glibc) as the mean of its
+two runs of each; at 30, 46,
 70, 106 and 120 runs a side a one-sided sign-flip permutation test (every
 flip up to 20 blocks, 200000 drawn flips past them) at 0.05/5 a look says
 ours faster or slower and stops, or at 120 says the same (AB lines). A new output
@@ -441,7 +434,7 @@ the same as the lab's:
   picks and computes the same thresholds (`strbench --facts` against kbench's).
 - **ours** (libstr.a as built), **FreeBSD**, **LLVM libc**, **musl**'s string
   files and the lab's **kernels**, as in kbench; not asmlib (GPL: not for a
-  binary given away) and no base revision.
+  binary given away).
 - **The workload** made in the binary (workload.c): workload.py's generator
   in C, CPython's Mersenne Twister and the random module's algorithms with
   libm's functions as CPython calls them, so the same 65 MB, byte for byte

@@ -48,13 +48,6 @@ extern const KlDerived kl_derived[];
 extern const unsigned kl_nderived;
 extern const char *const kl_jcc_configs[];
 
-extern const struct str_config *const kl_base_configs;
-extern const unsigned *const kl_base_count;
-extern const unsigned kl_base_bytes;
-extern void *const kl_base_table;
-extern const unsigned kl_base_table_bytes;
-extern const char kl_base_rev[];
-
 const char *glibc_variant(void *p);
 void *resolved_glibc(void *entry);
 
