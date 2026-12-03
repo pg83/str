@@ -18,9 +18,13 @@ WORK_SET = 2 << 20
 DST_SIZE = 2 << 20
 RECORDS = 1 << 18
 PER_FUNCTION = 1 << 17
+LARGE = 4096
 
 
 LOGNORMAL = {'string': (8, 1.2, 0.04), 'memcpy': (16, 1.8, 0.025), 'memmove': (14, 1.3, 0.01), 'memcmp': (14, 0.95, 0.001), 'memset': (29, 1.6, 0.007)}
+TAIL = {'memcpy': 0.01, 'memmove': 0.01, 'memset': 0.01}
+TAIL_POWER = 1.0
+TAIL_MAX = 8 << 20
 BIG = 16 << 20
 
 
@@ -58,8 +62,9 @@ def text(rng, n):
     return bytes(rng.choice(LETTERS) for _ in range(n))
 
 
-def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
+def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION, full=True):
     rng = random.Random(seed)
+    tail_rng = random.Random(seed + 1000)
     src, dst = Pool(SRC_SIZE), Pool(DST_SIZE)
     draw = make_draw(rng)
     sets = {'ws': src.place(b' \t\0', rng), 'd1': src.place(b',\0', rng), 'd2': src.place(b';\0', rng), 'd3': src.place(b'=\t\0', rng), 'd4': src.place(b' ,;\0', rng)}
@@ -134,6 +139,15 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
         delim = {'d1': b',', 'd2': b';', 'd3': b'=', 'd4': b','}[setname]
         s = text(rng, n) + delim + text(rng, rng.randrange(8)) + b'\0'
         objects['strcspn'].append((n, src.place(s, rng), sets[setname]))
+    def record(op):
+        r = body(op)
+        if op in TAIL and tail_rng.random() < TAIL[op]:
+            n = min(TAIL_MAX, max(4097, int(4096 / (1 - tail_rng.random()) ** (1 / TAIL_POWER))))
+            a, b = SRC_SIZE + tail_rng.randrange(BIG - n), DST_SIZE + tail_rng.randrange(BIG - n)
+            if full:
+                return (op, n, r[2], b) if op == 'memset' else (op, n, a, b)
+        return r
+
     def body(op):
         if op in ('memcpy', 'memmove'):
             n = draw(op)
@@ -187,9 +201,9 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
 
     ops = list(MIX)
     weights = [MIX[o] for o in ops]
-    traces = [('mixed', [body(op) for op in rng.choices(ops, weights, k=records)])]
+    traces = [('mixed', [record(op) for op in rng.choices(ops, weights, k=records)])]
     for op in ops:
-        traces.append((op, [body(op) for _ in range(per_function if op in PRIMITIVES else per_function // 4)]))
+        traces.append((op, [record(op) for _ in range(per_function if op in PRIMITIVES else per_function // 4)]))
     src.pos = max(src.pos, WORK_SET)
     long_sets = []
     for _ in range(16):
@@ -209,6 +223,9 @@ def generate(seed=1, records=RECORDS, per_function=PER_FUNCTION):
     traces.append(('strcspn_long', cspn_long))
     one = [o for o in objects['strcspn'] if o[2] == sets['d4']]
     traces.append(('strcspn_one', [('strcspn', *rng.choice(one)) for _ in range(per_function)]))
+    by = dict(traces)
+    for name in ('memcpy', 'memmove', 'memset') if full else ():
+        traces.append((name + '_large', [r for r in by[name] if r[1] >= LARGE]))
     return bytes(src.data), bytes(dst.data), traces
 
 

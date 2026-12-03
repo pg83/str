@@ -2897,7 +2897,8 @@ static int trace_prim(const char *full) {
     static const struct { const char *t; int p; } map[] = {{"memcpy", P_MEMCPY}, {"memmove", P_MEMMOVE}, {"memset", P_MEMSET}, {"memcmp", P_MEMCMP},
         {"strlen", P_STRLEN}, {"strcpy", P_STRCPY}, {"strcat", P_STRCAT}, {"strcmp", P_STRCMP}, {"strspn", P_STRSPN}, {"strcspn", P_STRCSPN},
         {"memchr", P_MEMCHR}, {"strnlen", P_STRNLEN}, {"strspn_long", P_STRSPN}, {"strcspn_long", P_STRCSPN}, {"strcspn_one", P_STRCSPN},
-        {"strpbrk", P_STRCSPN}, {"strsep", P_STRCSPN}, {"strtok", P_STRSPN}, {"strtok_r", P_STRCSPN}};
+        {"strpbrk", P_STRCSPN}, {"strsep", P_STRCSPN}, {"strtok", P_STRSPN}, {"strtok_r", P_STRCSPN}, {"memcpy_large", P_MEMCPY},
+        {"memmove_large", P_MEMMOVE}, {"memset_large", P_MEMSET}};
 
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) {
         if (!strcmp(map[i].t, name)) {
@@ -4230,7 +4231,7 @@ static void auto_plan(int passes, int jobs, int forced_cpu, int quick) {
 
     phase("workload");
     Workload w;
-    CHECK(!workload_generate(&w));
+    CHECK(!workload_generate(&w, 0));
     want_libs = 1;
     want_hybrid = 1;
     build_tables();
@@ -4431,7 +4432,7 @@ int main(int argc, char **argv) {
     if (write_workload) {
         Workload w;
         FILE *f = fopen(write_workload, "wb");
-        CHECK(f && !workload_generate(&w) && !workload_write(&w, f) && !fclose(f));
+        CHECK(f && !workload_generate(&w, 1) && !workload_write(&w, f) && !fclose(f));
         return 0;
     }
 
@@ -4569,7 +4570,7 @@ int main(int argc, char **argv) {
         int zero = 0;
 
         if (!strcmp(trace, "builtin")) {
-            CHECK(!workload_generate(&w));
+            CHECK(!workload_generate(&w, 1));
         } else {
             load_workload(trace, &w, &zero);
         }

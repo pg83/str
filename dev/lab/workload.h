@@ -23,6 +23,6 @@ typedef struct {
     WTrace traces[48];
 } Workload;
 
-int workload_generate(Workload *w);
+int workload_generate(Workload *w, int full);
 int workload_write(const Workload *w, FILE *f);
 #endif

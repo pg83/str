@@ -463,10 +463,14 @@ every class); every kernel of the family the host runs, called itself,
 goes through the sequence once, after one untimed pass, and the least time
 takes the class (GK and GT lines; the probing kernels at 2, 4, 8 and 16 KiB,
 one setting for all their classes). The workload
-has no call above 4 KiB any more (the 1% of memcpy, memmove and memset
-calls that were, 0.5 to 8 MiB long, took 40 to 56% of those traces' time),
-and memcpy_large, memmove_large and memset_large are gone with them; the
-matrix of cells, the sweeps and the tuned table are gone too. The items
+strbench makes for itself has no call above 4 KiB (the 1% of memcpy,
+memmove and memset calls that were, 0.5 to 8 MiB long, took 40 to 56% of
+those traces' time; the classes they reach are the grid's) and no
+memcpy_large, memmove_large or memset_large; the lab's workload.bin, which
+run.py and accept.py run, is the full one: a table is accepted on the full
+traces alone, ours against the base in one binary, by the geometric mean
+over the traces. The matrix of cells, the sweeps and the tuned table are
+gone from the plan. The items
 below are the plan up to 24:
 
 1. **the host**: cpuid's every leaf and subleaf, xgetbv, uname without the

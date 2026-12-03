@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIBS = ['ours', 'base', 'glibc', 'freebsd', 'llvm', 'musl', 'asmlib']
 TRACES = ['mixed', 'memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strspn_long',
-          'strcspn_long', 'strcspn_one', 'bcmp', 'bcopy', 'bzero', 'mempcpy', 'strnlen', 'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep', 'strtok', 'strtok_r',
+          'strcspn_long', 'strcspn_one', 'memcpy_large', 'memmove_large', 'memset_large', 'bcmp', 'bcopy', 'bzero', 'mempcpy', 'strnlen', 'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep', 'strtok', 'strtok_r',
           'memmem', 'strstr']
 
 

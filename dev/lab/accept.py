@@ -15,7 +15,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from libs import TRACES as TRACE_NAMES, sign_rank
 
-TRACES = ['--no-matrix', '--libs', '--exclude', '.t,alt/']
+TRACES = ['--no-matrix', '--mixed', '--exclude', '.t,alt/']
 BINARIES = {'ord1': ROOT / '.build/lab/kbench-base', 'ord2': ROOT / '.build/lab/kbench-base-first'}
 
 
@@ -45,12 +45,12 @@ def cmd_run(args):
 
 
 def read(path, ours, base):
-    traces = {}
+    got = {}
     with gzip.open(path, 'rt') as f:
         for r in csv.DictReader(f):
-            if r['prim'] == 'QT' and r['scenario'] == 'lib' and r['n'] == base and r['regime'] in TRACE_NAMES:
-                traces[r['regime']] = math.log1p(float(r['align'].split(':')[0]) / 100)
-    return traces
+            if r['prim'] == 'QT' and r['n'] in (ours, base) and r['regime'] in TRACE_NAMES and (r['scenario'] == 'lib') == (r['regime'] == 'mixed'):
+                got.setdefault(r['regime'], {})[r['n']] = math.log1p(float(r['align'].split(':')[0]) / 100)
+    return {t: ks[base] - ks[ours] for t, ks in got.items() if ours in ks and base in ks}
 
 
 def aim(rows):
@@ -72,8 +72,7 @@ def cmd_report(args):
         verdict = 'not told' if not k else 'ours ahead' if srt[k - 1] > 0 else 'base ahead' if srt[-k] < 0 else 'not told'
         print('%s (%s), %d runs, %d traces: base over ours, the geometric mean over the traces %+.2f%%; by the runs at 90%%: %s'
               % (host, config, len(runs), len(median), 100 * math.expm1(aim(median)), verdict))
-        for label, rows in (('worst', sorted(median.items(), key=lambda kv: kv[1])[:4]), ('best', sorted(median.items(), key=lambda kv: -kv[1])[:4])):
-            print('   ours\' %s traces: %s' % (label, '; '.join('%s %+.1f%%' % (key, 100 * math.expm1(v)) for key, v in rows)))
+        print('   by trace: %s' % '; '.join('%s %+.1f%%' % (key, 100 * math.expm1(v)) for key, v in sorted(median.items(), key=lambda kv: kv[1])))
     return 0
 
 
