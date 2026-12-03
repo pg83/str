@@ -1,12 +1,12 @@
 {
- "libstr:9a438e9fb10b kbench.c:57d8eb5fec25 kl.h:88d24b1287a2 workload.c:236b14b2336b counts.h:fd900e6c2a56 lab.py:aaa0f477e0e7 parts.py:c2616d760a4f": {
-  "commit": "7aba65d+",
-  "note": "the binary of 2026-12-02, the plan's version 23: a point to 16 KiB the lengths of half an octave in a random order, the libraries' matrix on them too; the stand's blocks fallen into not padded; on a function's trace each class of the table that ran also with a stub that returns at once, the class's own time there; the sweeps' cold batches each after other data written through the last level, and a clean mode; fill_probe_avx2 among the fills and copy_probe_avx2 among the copies; strcspn_one, strcspn's calls with one set; the probing kernels' stretch at 2, 4, 8 and 16 KiB in the sweeps; strpbrk's, strsep's, strtok's and strtok_r's traces for ours' tables of strspn and strcspn; memcpy_large, memmove_large and memset_large, those functions' calls of 4 KiB and more; every count fixed before the run, in counts.h, chosen once from the Zen 5's run of plan 21: a cell's calls (its fastest kernel there 40 us), a trace's replays (its median table there 10 ms), a sweep batch's bytes; 31 passes a cell, 9 a trace and a sweep; each measurement's order of kernels and inputs seeded from its name; each table against the table that ran pass by pass, a sign test's interval, Q, QW and QT lines; the workstation's run with its clock held at 2.0 GHz; memset's offset its destination's; the library's short copies and fills of evex512 with the masked window moved back to end at the object where it would cross a page; its tables by the aim of objective.py from plan 22's runs of the four lab machines",
-  "changed": []
- },
  "libstr:025978090e59 kbench.c:48ba7f17e77c kl.h:88d24b1287a2 workload.c:3dd8ff8486f7 counts.h:ca2ad0a30b9a lab.py:52a7a615be08 parts.py:c2616d760a4f": {
   "commit": "aecedca+",
   "note": "plan 27: copies split into copy_no, copy_of, copy_ob, no mid kernels; the classes from 513 bytes to 16 MiB by one uniform random sequence of 512 MiB per class (length, offsets in the page, overlap distance), each kernel once; the rest on the traces alone; no call above 4 KiB in the workload",
+  "changed": []
+ },
+ "libstr:4ff2cf964a6c kbench.c:b84feb3b6575 kl.h:9e3d15da71ec workload.c:05944ca0e821 counts.h:642c18faee70 lab.py:d625e0b712db parts.py:c2616d760a4f": {
+  "commit": "45fed94",
+  "note": "plan 27: copies split into copy_no, copy_of, copy_ob; the classes from 513 bytes to 16 MiB by one uniform random sequence of 512 MiB per class, each kernel once; the rest on the traces alone, the workload cut at 4 KiB",
   "changed": []
  }
 }

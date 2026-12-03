@@ -2699,7 +2699,7 @@ static double ab_flips(const double *v, int n, double sign, uint64_t seed) {
 
 static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
     enum { MIN_RUNS = 30, MAX_RUNS = 120 };
-    Table *side[2] = {0, 0};
+    Table *side[3] = {0, 0, 0};
     uint64_t used = 0;
     int looks[16], nlooks = 0;
     double logs[MAX_RUNS / 2];
@@ -2709,12 +2709,14 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
     }
 
     for (int i = 0; i < ntables; i++) {
-        if (table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
+        if (!strcmp(tables[i].name, "noop")) {
+            side[2] = &tables[i];
+        } else if (table_runs(&tables[i], used) && table_wanted(tables[i].name)) {
             side[!strncmp(tables[i].name, "ours/", 5)] = &tables[i];
         }
     }
 
-    CHECK(side[0] && side[1]);
+    CHECK(side[0] && side[1] && side[2]);
 
     for (int b = MIN_RUNS / 2; b < MAX_RUNS / 2; b = (int)ceil(b * 1.5) > b + 1 ? (int)ceil(b * 1.5) : b + 1) {
         looks[nlooks++] = 2 * b;
@@ -2723,15 +2725,15 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
     looks[nlooks++] = MAX_RUNS;
     double alpha = 0.05 / nlooks;
     reseed("ab,%s", name);
-    out("ABK,%s,%s,%s,%d,%g\n", name, side[0]->name, side[1]->name, nlooks, alpha);
+    out("ABK,%s,%s,%s,%d,%g,%s\n", name, side[0]->name, side[1]->name, nlooks, alpha, side[2]->name);
 
     for (int b = -1, nb = 0, look = 0; b < MAX_RUNS / 2; b++) {
-        static const int lrrl[4] = {0, 1, 1, 0}, rllr[4] = {1, 0, 0, 1};
+        static const int lrrl[6] = {2, 0, 1, 1, 0, 2}, rllr[6] = {2, 1, 0, 0, 1, 2};
         const int *order = rnd() & 1 ? rllr : lrrl;
-        double t[2][2];
-        int k[2] = {0, 0};
+        double t[3][2];
+        int k[3] = {0, 0, 0};
 
-        for (int j = 0; j < 4; j++) {
+        for (int j = 0; j < 6; j++) {
             Table *x = side[order[j]];
 
             if (x->ours) {
@@ -2748,7 +2750,9 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count, u8x *src
             continue;
         }
 
-        logs[nb++] = (log(t[1][0]) + log(t[1][1]) - log(t[0][0]) - log(t[0][1])) / 2;
+        double s = (t[2][0] + t[2][1]) / 2;
+        CHECK(t[0][0] > s && t[0][1] > s && t[1][0] > s && t[1][1] > s);
+        logs[nb++] = (log(t[1][0] - s) + log(t[1][1] - s) - log(t[0][0] - s) - log(t[0][1] - s)) / 2;
 
         if (2 * nb != looks[look]) {
             continue;
@@ -4124,7 +4128,7 @@ static void usage(void) {
                     "       [--sizes quick|full|list] [--aligns2 list] [--aligns1 list] [--regimes thr,lat] [--trace FILE|builtin] [--traces NAMES] [--passes P]\n"
                     "       [--auto [--quick] [--tty]] [--facts] [--as HEX: as a host of these facts] [--write-workload FILE]\n"
                     "       [--jobs J] [--meta FILE] [--list] [--validate-only] [--grid] [--no-matrix] [--no-trace] [--mixed|--libs [--table NAME=CONFIG:SLOT=FN,...]]\n"
-                    "       [--tables NAMES [--ab: base against ours on the traces, alternating until decided]]\n"
+                    "       [--tables NAMES [--ab: the other against ours on the traces, net of the stand, alternating until decided]]\n"
                     "       [--pmu cycles,instructions,branches,branch-misses,rHEX] [--stand 0..3]\n"
                     "       [--hybrid: ours with each public function glibc's]\n");
     exit(2);

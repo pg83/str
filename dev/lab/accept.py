@@ -25,7 +25,7 @@ def config_of(tag, host):
 def cmd_run(args):
     def one(host):
         config = config_of(args.tag, host)
-        ab = ['--no-matrix', '--mixed', '--traces', 'mixed', '--tables', 'ours/%s,glibc/dispatch' % config, '--ab']
+        ab = ['--no-matrix', '--libs', '--traces', 'mixed', '--tables', 'ours/%s,glibc/dispatch' % config, '--ab']
         print('%s: %s' % (host, runpy(args.tag, host, ab)), flush=True)
     threads = [threading.Thread(target=one, args=(h,)) for h in args.hosts.split(',')]
     for t in threads:
@@ -45,8 +45,8 @@ def cmd_report(args):
             print('%s: no A/B' % path.parent.name)
             continue
         last = looks[-1]
-        print('%s, the %s trace, %s (left) against %s (right): %s after %s runs a side; ours against glibc %+.2f%%'
-              % (path.parent.name, head[1], head[2], head[3], last[6] if last[6] != '-' else 'undecided', last[2], float(last[3])))
+        print('%s, the %s trace net of %s, %s (left) against %s (right): %s after %s runs a side; ours against glibc %+.2f%%'
+              % (path.parent.name, head[1], head[6], head[2], head[3], last[6] if last[6] != '-' else 'undecided', last[2], float(last[3])))
         for x in looks:
             print('   %4s runs: %+.3f%%, p(ours faster) %s, p(ours slower) %s' % (x[2], float(x[3]), x[4], x[5]))
     return 0

@@ -281,9 +281,10 @@ twice as slow on two-byte sets. A table is taken against glibc on the
 mixed trace alone, as dev/perf.py of ../ay compares two binaries
 (`dev/lab/accept.py run --tag T`, then `report --tag T`): kbench runs
 the full mixed trace through glibc as dispatched (glibc/dispatch) and
-ours alternately, in blocks of four, LRRL or RLLR at random, one
-unmeasured block first; a block gives log(ours/glibc) as the mean of its
-two runs of each; at 30, 46,
+ours alternately, with the stand (noop, the replay with no call) at a
+block's two ends, SLRRLS or SRLLRS at random, one unmeasured block first; a
+block gives log((ours - S)/(glibc - S)), S the mean of its stand's two
+runs, as the mean of its two runs of each; at 30, 46,
 70, 106 and 120 runs a side a one-sided sign-flip permutation test (every
 flip up to 20 blocks, 200000 drawn flips past them) at 0.05/5 a look says
 ours faster or slower and stops, or at 120 says the same (AB lines). A new output
