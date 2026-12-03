@@ -108,12 +108,26 @@ def load(only=None):
     return sorted(units, key=lambda u: u.name)
 
 
-SSE42, AMD = 1, 32
+SSE42, AMD, JCC = 1, 32, 64
+
+
+def signatures(name):
+    text = (ROOT / 'dispatch.c').read_text()
+    out = set()
+    for s in re.findall(r'0x[0-9a-f]+', re.search(r'\b%s\[\] = \{(.*?)\};' % name, text, re.S).group(1)):
+        v = int(s, 16)
+        family = (v >> 8) & 15
+        out.add((family + ((v >> 20) & 255) if family == 15 else family, ((v >> 4) & 15) | ((v >> 12) & 0xf0), v & 15))
+    return out
+
+
+JCC_ERRATUM = signatures('jcc_erratum')
 
 
 def facts_of(u):
-    host = int(u.facts.get('ours.host', '0'), 16)
+    host = int(u.facts.get('ours.host', '0'), 16) & ~JCC
     host |= AMD if u.vendor == 'AuthenticAMD' else 0
+    host |= JCC if u.vendor == 'GenuineIntel' and (u.family, u.model, u.stepping) in JCC_ERRATUM else 0
     return host & ~SSE42 if u.brand.startswith('VirtualApple') else host
 
 

@@ -2,7 +2,7 @@
 #define STR_DISPATCH_H
 #include "common.h"
 
-enum { STR_SSE42 = 1, STR_AVX2 = 2, STR_AVX512 = 4, STR_ZMM = 8, STR_ERMS = 16, STR_AMD = 32 };
+enum { STR_SSE42 = 1, STR_AVX2 = 2, STR_AVX512 = 4, STR_ZMM = 8, STR_ERMS = 16, STR_AMD = 32, STR_JCC = 64 };
 
 struct str_cpuid {
     unsigned max_leaf;

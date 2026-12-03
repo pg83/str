@@ -54,6 +54,9 @@ static unsigned model_of(const struct str_cpuid *c) {
     return ((c->eax1 >> 4) & 0xf) | ((c->eax1 >> 12) & 0xf0);
 }
 
+static const unsigned jcc_erratum[] = {0x406e3, 0x506e3, 0x50654, 0x50657, 0x806e9, 0x806ea, 0x806eb, 0x806ec,
+                                       0x906e9, 0x906ea, 0x906eb, 0x906ec, 0x906ed, 0xa0652, 0xa0653, 0xa0660};
+
 STR_INTERNAL unsigned str_host_of(const struct str_cpuid *c) {
     unsigned have = is_amd(c) ? STR_AMD : 0;
 
@@ -65,6 +68,10 @@ STR_INTERNAL unsigned str_host_of(const struct str_cpuid *c) {
     unsigned family = family_of(c), model = model_of(c);
     unsigned ecx1 = c->ecx1, ebx7 = c->ebx7, ecx81 = c->ecx81;
     have |= bit(ebx7, 9) ? STR_ERMS : 0;
+
+    for (unsigned i = 0; intel && i < sizeof jcc_erratum / sizeof *jcc_erratum; i++) {
+        have |= (c->eax1 & 0xfff0fff) == jcc_erratum[i] ? STR_JCC : 0;
+    }
 
     if (!(bit(ecx1, 0) && bit(ecx1, 9) && bit(ecx1, 19) && bit(ecx1, 20) && bit(ecx1, 23) && bit(ecx1, 13) && bit(ecx81, 0))) {
         return have;
@@ -105,7 +112,7 @@ unsigned str_host(void) {
 #endif
 
 STR_INTERNAL const struct str_config *str_choose_for(unsigned host) {
-    const unsigned facts = STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD;
+    const unsigned facts = STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD | STR_JCC;
     const struct str_kind *best = &str_kinds[0];
     unsigned most = 0;
 

@@ -316,6 +316,23 @@ the same candidates was in, the lab's of plan 7 too, whose cells of one length
 (`set_16 1023`) the bench no longer has and whose kernels were the code of
 2026-11-30, and they decided the Zen 5's set scans' threshold among others.
 
+One fact is the JCC erratum (STR_JCC). On Skylake's core a microcode update
+keeps out of the decoded ICache every jump that crosses a 32-byte boundary or
+ends on one: Jcc, a macro-fused op+Jcc, jmp, call, ret, indirect (Intel's
+white paper 341810, Mitigations for Jump Conditional Code Erratum, November
+2019, 2.1; the update that fixes the erratum is the cost). str_host_of tells
+it by the CPUID signature (leaf 1 EAX without the type bits) of each stepping
+Intel lists as affected: the white paper's 4.0 and the specification
+updates' SKX102 (336065), CLX32 (338848), KBL142 (334663), WHL123 (338025),
+CFL134 (337346), CML120 (615213), SKW175 (333133) and CFW127 (338014):
+406E3, 506E3, 50654, 50657, 806E9 to 806EC, 906E9 to 906ED, A0652, A0653 and
+A0660. Not Comet Lake's A0655 and A0661 (N/A there), nor Cooper Lake
+(634897) or Ice Lake (637780), whose updates do not have it. A kind with the
+fact is laid out for the erratum (dev/opt/asm.py's padding, the jcc. twins);
+before 2026-12-03 a kind was when most of its runs had run such a table.
+fleet.py tells it of a run in fleet/ from the CPUID the run printed, by the
+same list read from dispatch.c.
+
 A class of a copy or a fill is such a slot (`copy.12`, `fill.9`): its
 candidates are the kernels STR_COPY and STR_FILL declare correct in it, and
 the runs have each of them in that one class of the table that ran, on the

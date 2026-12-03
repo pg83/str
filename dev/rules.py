@@ -112,8 +112,7 @@ def decide(root=ROOT):
     for bits in sorted({0} | {fleet.facts_of(u) for u in units}, key=lambda b: (bin(b).count('1'), b)):
         facts = tuple(f for f in order if bits & src.bits[f])
         runs = [u for u in units if fleet.facts_of(u) == bits]
-        padded = {u.name.split('~')[0]: any(v.endswith('_jcc') for v in u.table.values()) for u in runs}
-        kind = {'bits': bits, 'facts': facts, 'name': name_of(facts), 'runs': runs, 'jcc': sum(padded.values()) * 2 > len(padded), 'slots': {}, 'settings': {}}
+        kind = {'bits': bits, 'facts': facts, 'name': name_of(facts), 'runs': runs, 'jcc': 'JCC' in facts, 'slots': {}, 'settings': {}}
         every = list(src.slots) + src.classes(facts)
         able = {slot: [objective.plain(fn) for fn in src.order(slot, facts)] for slot in every}
         for slot in every:
@@ -228,7 +227,7 @@ def why(root=ROOT):
         config = next(c for c in configs if kind in c['kinds'])
         model = kind['model']
         say('=' * 110)
-        say('{%s}: the configuration %s%s' % (' '.join(kind['facts']), config['name'], '; laid out for the JCC erratum, as its runs measured it' if kind['jcc'] else ''))
+        say('{%s}: the configuration %s%s' % (' '.join(kind['facts']), config['name'], '; laid out for the JCC erratum, a fact of its CPUs' if kind['jcc'] else ''))
         say('   %d runs: %s' % (len(kind['runs']), ', '.join(u.name for u in kind['runs']) or '-'))
         if not model:
             say('   no run: each slot the first implementation declared')
