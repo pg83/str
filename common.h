@@ -41,11 +41,9 @@ struct str_table {
     size_t (*strcspn)(const char *, const char *);
     void *(*memchr)(const void *, int, size_t);
     size_t (*strnlen)(const char *, size_t);
-    int (*memcmp_large)(const u8 *a, const u8 *b, size_t n);
     size_t (*strlen_tail)(const u8 *a, const u8 *s);
     int (*strcmp_tail)(const u8 *a, const u8 *b);
     void *(*strcpy_long)(u8 *d, const u8 *s, const u8 *a);
-    void *(*memchr_large)(const u8 *s, u8 c, size_t n);
     size_t (*strnlen_large)(const u8 *s, const u8 *from, size_t n);
     size_t (*strspn_1)(const u8 *from, const u8 *s, u8 c);
     size_t (*strspn_2)(const u8 *from, const u8 *s, u8 c0, u8 c1);
@@ -55,6 +53,8 @@ struct str_table {
     void *(*copy_of[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
     void *(*copy_ob[STR_CLASSES])(u8 *d, const u8 *s, size_t n);
     void *(*fill[STR_CLASSES])(u8 *d, int c, size_t n);
+    int (*cmp[STR_CLASSES])(const u8 *a, const u8 *b, size_t n);
+    void *(*chr[STR_CLASSES])(const u8 *s, u8 c, size_t n);
     size_t scan_tables;
     size_t fill_probe;
     size_t copy_probe;
@@ -101,10 +101,8 @@ int strcmp_sse2(const char *, const char *);
 size_t strspn_sse2(const char *, const char *);
 size_t strcspn_sse2(const char *, const char *);
 void *memchr_sse2(const void *, int, size_t);
-void *memchr_large_sse2(const u8 *s, u8 c, size_t n);
 size_t strnlen_sse2(const char *, size_t);
 size_t strnlen_large_sse2(const u8 *s, const u8 *from, size_t n);
-int memcmp_large_sse2(const u8 *a, const u8 *b, size_t n);
 size_t strlen_tail_sse2(const u8 *a, const u8 *s);
 int strcmp_tail_sse2(const u8 *a, const u8 *b);
 void *strcpy_long_sse2(u8 *d, const u8 *s, const u8 *a);
@@ -133,10 +131,8 @@ size_t strspn_2_avx2(const u8 *from, const u8 *s, u8 c0, u8 c1);
 size_t strcspn_1_avx2(const u8 *from, const u8 *s, u8 c);
 size_t strcspn_2_avx2(const u8 *from, const u8 *s, u8 c0, u8 c1);
 void *memchr_avx2(const void *, int, size_t);
-void *memchr_large_avx2(const u8 *s, u8 c, size_t n);
 size_t strnlen_avx2(const char *, size_t);
 size_t strnlen_large_avx2(const u8 *s, const u8 *from, size_t n);
-int memcmp_large_avx2(const u8 *a, const u8 *b, size_t n);
 size_t strlen_tail_avx2(const u8 *a, const u8 *s);
 int strcmp_tail_avx2(const u8 *a, const u8 *b);
 void *strcpy_long_avx2(u8 *d, const u8 *s, const u8 *a);
@@ -159,6 +155,8 @@ void *strcpy_long_evex512(u8 *d, const u8 *s, const u8 *a);
 #define STR_COPY_OF(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
 #define STR_COPY_OB(name, from, to) void *name(u8 *d, const u8 *s, size_t n);
 #define STR_FILL(name, from, to) void *name(u8 *d, int c, size_t n);
+#define STR_CMP(name, from, to) int name(const u8 *a, const u8 *b, size_t n);
+#define STR_CHR(name, from, to) void *name(const u8 *s, u8 c, size_t n);
 STR_COPY_NO(copy_no_128_sse2, 6, 6)
 STR_COPY_NO(copy_no_loop_sse2, 7, 63)
 STR_COPY_NO(copy_no_rep, 7, 63)
@@ -200,6 +198,14 @@ STR_FILL(fill_nt_avx2, 8, 63)
 STR_FILL(fill_probe_avx2, 8, 63)
 STR_FILL(fill_256_evex512, 7, 7)
 STR_FILL(fill_loop_evex512, 8, 63)
+STR_CMP(cmp_loop_sse2, 7, 63)
+STR_CMP(cmp_loop_avx2, 7, 63)
+STR_CMP(cmp_loop_evex, 7, 63)
+STR_CMP(cmp_loop_evex512, 7, 63)
+STR_CHR(chr_loop_sse2, 4, 63)
+STR_CHR(chr_loop_avx2, 4, 63)
+STR_CHR(chr_loop_evex, 4, 63)
+STR_CHR(chr_loop_evex512, 4, 63)
 static inline size_t page_left(const void *p) {
     return PAGE_SIZE - ((uintptr_t)p & PAGE_MASK);
 }

@@ -337,7 +337,7 @@ size_t strlen_avx2(const char *str) {
     return str_table.strlen_tail(a, s);
 }
 
-void *memchr_large_avx2(const u8 *s, u8 c, size_t n) {
+void *chr_loop_avx2(const u8 *s, u8 c, size_t n) {
     if (n > PTRDIFF_MAX) {
         n = PTRDIFF_MAX;
     }
@@ -602,7 +602,8 @@ void *memchr_avx2(const void *p, int c, size_t n) {
     }
 
     const u8 *from = a - 32;
-    return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
+    size_t rest = n - (size_t)(from - s);
+    return str_table.chr[size_class(rest)](from, (u8)c, rest);
 }
 
 static inline void copy_forward_loop(u8 *d, const u8 *s, size_t n) {
@@ -1070,7 +1071,7 @@ static inline int pair_differs(const u8 *a, const u8 *b, size_t o1, size_t o2, i
     return 1;
 }
 
-int memcmp_large_avx2(const u8 *a, const u8 *b, size_t n) {
+int cmp_loop_avx2(const u8 *a, const u8 *b, size_t n) {
     int result;
     size_t i = 64 - ((uintptr_t)(a + 64) & 31);
 
@@ -1146,7 +1147,7 @@ int memcmp_avx2(const void *pa, const void *pb, size_t n) {
             return byte_diff(a, b, (size_t)__builtin_ctzll(lo));
         }
 
-        return str_table.memcmp_large(a, b, n);
+        return str_table.cmp[size_class(n)](a, b, n);
     }
 
     return 0;

@@ -30,6 +30,8 @@ struct str_kernel {
     unsigned needs, from, to, family;
     void *(*copy)(u8 *d, const u8 *s, size_t n);
     void *(*fill)(u8 *d, int c, size_t n);
+    int (*cmp)(const u8 *a, const u8 *b, size_t n);
+    void *(*chr)(const u8 *s, u8 c, size_t n);
 };
 
 const struct str_config *str_choose(void);

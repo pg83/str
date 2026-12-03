@@ -50,6 +50,65 @@ static inline unsigned ctz64(unsigned long long m) {
     return (unsigned)__builtin_ctzll(m);
 }
 
+static inline unsigned long long nonzero_mask64(__m512i v) {
+    return _mm512_test_epi8_mask(v, v);
+}
+
+static inline void *found_before(const u8 *r, const u8 *end) {
+    return r < end ? (void *)r : 0;
+}
+
+void *chr_loop_evex512(const u8 *s, u8 c, size_t n) {
+    if (n > PTRDIFF_MAX) {
+        n = PTRDIFF_MAX;
+    }
+
+    __m512i v = _mm512_set1_epi8((char)c);
+    const u8 *end = s + n, *from = align_down(s + 32, 16), *a = align_down(from, 64);
+    unsigned long long m = _mm512_cmpeq_epi8_mask(load512a(a), v) >> (from - a) << (from - a);
+
+    if (m) {
+        return found_before(a + ctz64(m), end);
+    }
+
+    for (a += 64; ((uintptr_t)a & 255) && a < end; a += 64) {
+        m = _mm512_cmpeq_epi8_mask(load512a(a), v);
+
+        if (m) {
+            return found_before(a + ctz64(m), end);
+        }
+    }
+
+    for (; a < end; a += 256) {
+        __m512i x0 = _mm512_xor_si512(load512a(a), v), x1 = _mm512_xor_si512(load512a(a + 64), v);
+        __m512i x2 = _mm512_xor_si512(load512a(a + 128), v), x3 = _mm512_xor_si512(load512a(a + 192), v);
+
+        if (zero_mask64(_mm512_min_epu8(_mm512_min_epu8(x0, x1), _mm512_min_epu8(x2, x3)))) {
+            m = zero_mask64(x0);
+
+            if (m) {
+                return found_before(a + ctz64(m), end);
+            }
+
+            m = zero_mask64(x1);
+
+            if (m) {
+                return found_before(a + 64 + ctz64(m), end);
+            }
+
+            m = zero_mask64(x2);
+
+            if (m) {
+                return found_before(a + 128 + ctz64(m), end);
+            }
+
+            return found_before(a + 192 + ctz64(zero_mask64(x3)), end);
+        }
+    }
+
+    return 0;
+}
+
 size_t strlen_tail_evex512(const u8 *a, const u8 *s) {
     const u8 *start = align_down(a, 64);
     unsigned long long first = zero_mask64(load512a(start)) >> (a - start);
@@ -181,7 +240,8 @@ void *memchr_evex512(const void *p, int c, size_t n) {
     }
 
     const u8 *from = a - 32;
-    return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
+    size_t rest = n - (size_t)(from - s);
+    return str_table.chr[size_class(rest)](from, (u8)c, rest);
 }
 
 size_t strnlen_evex512(const char *str, size_t n) {
@@ -535,6 +595,69 @@ void *memset_evex512(void *dst, int c, size_t n) {
     return str_table.fill[size_class(n)](d, c, n);
 }
 
+static inline int diff4(const u8 *a, const u8 *b, size_t i, __m512i x0, __m512i x1, __m512i x2, __m512i x3) {
+    unsigned long long m = nonzero_mask64(x0);
+
+    if (m) {
+        return byte_diff(a, b, i + ctz64(m));
+    }
+
+    m = nonzero_mask64(x1);
+
+    if (m) {
+        return byte_diff(a, b, i + 64 + ctz64(m));
+    }
+
+    m = nonzero_mask64(x2);
+
+    if (m) {
+        return byte_diff(a, b, i + 128 + ctz64(m));
+    }
+
+    return byte_diff(a, b, i + 192 + ctz64(nonzero_mask64(x3)));
+}
+
+int cmp_loop_evex512(const u8 *a, const u8 *b, size_t n) {
+    unsigned long long m;
+
+    if (n <= 256) {
+        m = _mm512_cmpneq_epu8_mask(load512(a + 64), load512(b + 64));
+
+        if (m) {
+            return byte_diff(a, b, 64 + ctz64(m));
+        }
+
+        m = _mm512_cmpneq_epu8_mask(load512(a + n - 128), load512(b + n - 128));
+
+        if (m) {
+            return byte_diff(a, b, n - 128 + ctz64(m));
+        }
+
+        m = _mm512_cmpneq_epu8_mask(load512(a + n - 64), load512(b + n - 64));
+        return m ? byte_diff(a, b, n - 64 + ctz64(m)) : 0;
+    }
+
+    __m512i x0, x1, x2, x3;
+
+    for (size_t i = 64 - ((uintptr_t)a & 63); i + 256 < n; i += 256) {
+        x0 = _mm512_xor_si512(load512a(a + i), load512(b + i));
+        x1 = _mm512_xor_si512(load512a(a + i + 64), load512(b + i + 64));
+        x2 = _mm512_xor_si512(load512a(a + i + 128), load512(b + i + 128));
+        x3 = _mm512_xor_si512(load512a(a + i + 192), load512(b + i + 192));
+
+        if (nonzero_mask64(_mm512_or_si512(_mm512_ternarylogic_epi32(x0, x1, x2, 0xfe), x3))) {
+            return diff4(a, b, i, x0, x1, x2, x3);
+        }
+    }
+
+    size_t i = n - 256;
+    x0 = _mm512_xor_si512(load512(a + i), load512(b + i));
+    x1 = _mm512_xor_si512(load512(a + i + 64), load512(b + i + 64));
+    x2 = _mm512_xor_si512(load512(a + i + 128), load512(b + i + 128));
+    x3 = _mm512_xor_si512(load512(a + i + 192), load512(b + i + 192));
+    return nonzero_mask64(_mm512_or_si512(_mm512_ternarylogic_epi32(x0, x1, x2, 0xfe), x3)) ? diff4(a, b, i, x0, x1, x2, x3) : 0;
+}
+
 int memcmp_evex512(const void *pa, const void *pb, size_t n) {
     const u8 *a = (const u8 *)pa, *b = (const u8 *)pb;
     unsigned long long m;
@@ -558,7 +681,7 @@ int memcmp_evex512(const void *pa, const void *pb, size_t n) {
         return byte_diff(a, b, ctz64(m));
     }
 
-    return str_table.memcmp_large(a, b, n);
+    return str_table.cmp[size_class(n)](a, b, n);
 }
 
 static inline unsigned long long stop_mask64(__m512i x, __m512i y) {

@@ -6,10 +6,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = {'sse2': (), 'sse42': ('SSE42',), 'avx2': ('SSE42', 'AVX2'), 'evex': ('SSE42', 'AVX2', 'AVX512'), 'evex512': ('SSE42', 'AVX2', 'AVX512')}
-ROWS = (4, 4, 4, 3, 3, 4)
+ROWS = (4, 4, 4, 4, 4)
 PROBE = 4096
 COPY = ('void *', 'u8 *d, const u8 *s, size_t n')
-FAMILIES = {'copy_no': COPY, 'copy_of': COPY, 'copy_ob': COPY, 'fill': ('void *', 'u8 *d, int c, size_t n')}
+FAMILIES = {'copy_no': COPY, 'copy_of': COPY, 'copy_ob': COPY, 'fill': ('void *', 'u8 *d, int c, size_t n'), 'cmp': ('int ', 'const u8 *a, const u8 *b, size_t n'),
+            'chr': ('void *', 'const u8 *s, u8 c, size_t n')}
 TYPES = {'void', 'char', 'int', 'unsigned', 'long', 'size_t', 'u8', 'const'}
 
 
@@ -52,7 +53,7 @@ class Sources:
         longest = sorted(self.slots, key=len, reverse=True)
         self.kernels = {family: [] for family in FAMILIES}
         declared = re.findall(r'^([\w \*]+?)\b(\w+)\((.*?)\);', text, re.M)
-        for macro, name, lo, hi in re.findall(r'^STR_(COPY_NO|COPY_OF|COPY_OB|FILL)\((\w+), (\d+), (\d+)\)$', text, re.M):
+        for macro, name, lo, hi in re.findall(r'^STR_(COPY_NO|COPY_OF|COPY_OB|FILL|CMP|CHR)\((\w+), (\d+), (\d+)\)$', text, re.M):
             assert name in defined, 'common.h declares the kernel %s, which no unit defines' % name
             self.kernels[macro.lower()].append((name, int(lo), int(hi)))
             self.unit[name], self.prototype[name] = defined[name], FAMILIES[macro.lower()]
@@ -215,7 +216,8 @@ def make(root=ROOT):
              'const struct str_kernel str_kernels[] = {']
     for i, family in enumerate(FAMILIES):
         for name, lo, hi in src.kernels[family]:
-            text.append('    {"%s", %s, %d, %d, %d, %s},' % (name, mask(UNITS[src.unit[name]]), lo, hi, i, '0, %s' % name if family == 'fill' else '%s, 0' % name))
+            fns = ', '.join(name if f == ('copy' if family.startswith('copy') else family) else '0' for f in ('copy', 'fill', 'cmp', 'chr'))
+            text.append('    {"%s", %s, %d, %d, %d, %s},' % (name, mask(UNITS[src.unit[name]]), lo, hi, i, fns))
     text += ['};', '', 'const unsigned str_nkernels = sizeof str_kernels / sizeof str_kernels[0];', '#endif']
     return '\n'.join(text + [''])
 

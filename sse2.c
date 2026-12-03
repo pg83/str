@@ -369,7 +369,7 @@ void *memset_sse2(void *dst, int c, size_t n) {
     return dst;
 }
 
-int memcmp_large_sse2(const u8 *a, const u8 *b, size_t n) {
+int cmp_loop_sse2(const u8 *a, const u8 *b, size_t n) {
     size_t i = 0;
 
     while (i + 16 < n) {
@@ -424,7 +424,7 @@ int memcmp_sse2(const void *pa, const void *pb, size_t n) {
         return byte_diff(a, b, (size_t)__builtin_ctzll(lo));
     }
 
-    return str_table.memcmp_large(a, b, n);
+    return str_table.cmp[size_class(n)](a, b, n);
 }
 
 int strcmp_tail_sse2(const u8 *a, const u8 *b) {
@@ -481,7 +481,7 @@ char *strcat_sse2(char *dst, const char *src) {
     return dst;
 }
 
-void *memchr_large_sse2(const u8 *s, u8 c, size_t n) {
+void *chr_loop_sse2(const u8 *s, u8 c, size_t n) {
     if (n > PTRDIFF_MAX) {
         n = PTRDIFF_MAX;
     }
@@ -578,7 +578,7 @@ void *memchr_sse2(const void *p, int c, size_t n) {
         return 0;
     }
 
-    return str_table.memchr_large(s, (u8)c, n);
+    return str_table.chr[size_class(n)](s, (u8)c, n);
 }
 
 size_t strnlen_sse2(const char *str, size_t n) {

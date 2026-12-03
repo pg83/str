@@ -28,6 +28,113 @@ static inline int window_out(const void *p, unsigned w) {
     return ((uintptr_t)p & 4095) > 4096 - w;
 }
 
+static inline unsigned zero_mask32(__m256i v) {
+    return _mm256_testn_epi8_mask(v, v);
+}
+
+static inline unsigned nonzero_mask32(__m256i v) {
+    return _mm256_test_epi8_mask(v, v);
+}
+
+static inline void *found_before(const u8 *r, const u8 *end) {
+    return r < end ? (void *)r : 0;
+}
+
+void *chr_loop_evex(const u8 *s, u8 c, size_t n) {
+    if (n > PTRDIFF_MAX) {
+        n = PTRDIFF_MAX;
+    }
+
+    __m256i v = _mm256_set1_epi8((char)c);
+    const u8 *end = s + n, *from = align_down(s + 32, 16), *a = align_down(from, 32);
+    unsigned m = _mm256_cmpeq_epi8_mask(load256a(a), v) >> (from - a) << (from - a);
+
+    if (m) {
+        return found_before(a + ctz(m), end);
+    }
+
+    for (a += 32; ((uintptr_t)a & 127) && a < end; a += 32) {
+        m = _mm256_cmpeq_epi8_mask(load256a(a), v);
+
+        if (m) {
+            return found_before(a + ctz(m), end);
+        }
+    }
+
+    for (; a < end; a += 128) {
+        __m256i x0 = _mm256_xor_si256(load256a(a), v), x1 = _mm256_xor_si256(load256a(a + 32), v);
+        __m256i x2 = _mm256_xor_si256(load256a(a + 64), v), x3 = _mm256_xor_si256(load256a(a + 96), v);
+
+        if (zero_mask32(_mm256_min_epu8(_mm256_min_epu8(x0, x1), _mm256_min_epu8(x2, x3)))) {
+            m = zero_mask32(x0);
+
+            if (m) {
+                return found_before(a + ctz(m), end);
+            }
+
+            m = zero_mask32(x1);
+
+            if (m) {
+                return found_before(a + 32 + ctz(m), end);
+            }
+
+            m = zero_mask32(x2);
+
+            if (m) {
+                return found_before(a + 64 + ctz(m), end);
+            }
+
+            return found_before(a + 96 + ctz(zero_mask32(x3)), end);
+        }
+    }
+
+    return 0;
+}
+
+static inline int diff4(const u8 *a, const u8 *b, size_t i, __m256i x0, __m256i x1, __m256i x2, __m256i x3) {
+    unsigned m = nonzero_mask32(x0);
+
+    if (m) {
+        return byte_diff(a, b, i + ctz(m));
+    }
+
+    m = nonzero_mask32(x1);
+
+    if (m) {
+        return byte_diff(a, b, i + 32 + ctz(m));
+    }
+
+    m = nonzero_mask32(x2);
+
+    if (m) {
+        return byte_diff(a, b, i + 64 + ctz(m));
+    }
+
+    return byte_diff(a, b, i + 96 + ctz(nonzero_mask32(x3)));
+}
+
+int cmp_loop_evex(const u8 *a, const u8 *b, size_t n) {
+    __m256i x0, x1, x2, x3;
+
+    for (size_t i = 64 - ((uintptr_t)a & 31); i + 128 < n; i += 128) {
+        x0 = _mm256_xor_si256(load256a(a + i), load256(b + i));
+        x1 = _mm256_xor_si256(load256a(a + i + 32), load256(b + i + 32));
+        x2 = _mm256_xor_si256(load256a(a + i + 64), load256(b + i + 64));
+        x3 = _mm256_xor_si256(load256a(a + i + 96), load256(b + i + 96));
+
+        if (nonzero_mask32(_mm256_or_si256(_mm256_ternarylogic_epi32(x0, x1, x2, 0xfe), x3))) {
+            return diff4(a, b, i, x0, x1, x2, x3);
+        }
+    }
+
+    size_t i = n - 128;
+    x0 = _mm256_xor_si256(load256(a + i), load256(b + i));
+    x1 = _mm256_xor_si256(load256(a + i + 32), load256(b + i + 32));
+    x2 = _mm256_xor_si256(load256(a + i + 64), load256(b + i + 64));
+    x3 = _mm256_xor_si256(load256(a + i + 96), load256(b + i + 96));
+    return nonzero_mask32(_mm256_or_si256(_mm256_ternarylogic_epi32(x0, x1, x2, 0xfe), x3)) ? diff4(a, b, i, x0, x1, x2, x3) : 0;
+}
+
 void *memchr_evex(const void *p, int c, size_t n) {
     const u8 *s = (const u8 *)p;
     __m256i v = _mm256_set1_epi8((char)c);
@@ -92,7 +199,8 @@ void *memchr_evex(const void *p, int c, size_t n) {
     }
 
     const u8 *from = a - 32;
-    return str_table.memchr_large(from, (u8)c, n - (size_t)(from - s));
+    size_t rest = n - (size_t)(from - s);
+    return str_table.chr[size_class(rest)](from, (u8)c, rest);
 }
 
 int strcmp_evex(const char *left, const char *right) {

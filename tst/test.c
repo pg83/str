@@ -188,8 +188,12 @@ static int in_classes(const struct str_table *base, const struct str_kernel *ker
     for (unsigned c = kernel->from; c <= kernel->to; c++) {
         if (kernel->copy) {
             copies[kernel->family][c] = kernel->copy;
-        } else {
+        } else if (kernel->fill) {
             str_table.fill[c] = kernel->fill;
+        } else if (kernel->cmp) {
+            str_table.cmp[c] = kernel->cmp;
+        } else {
+            str_table.chr[c] = kernel->chr;
         }
     }
 
@@ -248,7 +252,7 @@ static void kernel_sets(unsigned from, unsigned to, unsigned char *a, unsigned c
         phase = (snprintf(phase_buf, sizeof phase_buf, "large sizes%s", of), phase_buf);
 
         for (size_t k = 0; k < sizeof sizes / sizeof *sizes; k++) {
-            for (size_t ao = 0; ao < 64 && in_kernel(set, sizes[k]) && (!set || str_kernels[set - 1].family % 3 == 0); ao += 13) {
+            for (size_t ao = 0; ao < 64 && in_kernel(set, sizes[k]) && (!set || str_kernels[set - 1].family % 3 == 0 || str_kernels[set - 1].family > 3); ao += 13) {
                 for (size_t bo = 0; bo < 64; bo += 17) {
                     size_t n = sizes[k];
                     unsigned char *s = a + ao, *d = b + bo;
@@ -274,6 +278,15 @@ static void kernel_sets(unsigned from, unsigned to, unsigned char *a, unsigned c
                     CHECK(T->memset(d, 0xa7, n) == d);
                     memset(ref, 0xa7, n);
                     CHECK(!memcmp(d, ref, n) && d[n] == 0x55);
+                    CHECK(T->memchr(d, 0x3c, n) == 0 && T->memchr(d, 0x55, n) == 0 && T->memchr(d, 0x55, n + 1) == d + n);
+
+                    for (int t = 0; n && t < 8; t++) {
+                        size_t at = t < 2 ? (t ? n - 1 : 0) : rnd() % n;
+                        d[at] = 0x3c;
+                        CHECK(T->memchr(d, 0x3c, n) == d + at && T->memchr(d, 0x3c, at) == 0 && T->memchr(d, 0x3c, SIZE_MAX) == d + at);
+                        d[at] = 0xa7;
+                    }
+
                     s[n] = 0;
                     CHECK(T->strlen((char *)s) == n);
                     CHECK(T->strnlen((char *)s, n + 1) == n && T->strnlen((char *)s, n + 4096) == n && T->strnlen((char *)s, n - n / 3) == n - n / 3);
@@ -304,7 +317,7 @@ static void kernel_sets(unsigned from, unsigned to, unsigned char *a, unsigned c
             continue;
         }
 
-        phase = (snprintf(phase_buf, sizeof phase_buf, "huge fills and copies%s", of), phase_buf);
+        phase = (snprintf(phase_buf, sizeof phase_buf, "huge sizes%s", of), phase_buf);
 
         for (size_t k = 0; k < sizeof huge / sizeof *huge; k++) {
             for (size_t o = 0; o < 64; o += 31) {
@@ -335,6 +348,23 @@ static void kernel_sets(unsigned from, unsigned to, unsigned char *a, unsigned c
                     CHECK(T->memmove(d + 97, d, n - 97) == d + 97 && !memcmp(d + 97, e, n - 97));
                     memcpy(d, e, n);
                     CHECK(T->memmove(d, d + 97, n - 97) == d && !memcmp(d, e + 97, n - 97) && d[n] == 0x22);
+                }
+
+                if (!set || str_kernels[set - 1].cmp) {
+                    memset(d, 0x6b, n);
+                    memset(e, 0x6b, n);
+                    CHECK(T->memcmp(d, e, n) == 0);
+                    e[n - 1] = 0x6c;
+                    CHECK(T->memcmp(d, e, n) < 0);
+                    e[n / 2] = 0x6a;
+                    CHECK(T->memcmp(d, e, n) > 0);
+                }
+
+                if (!set || str_kernels[set - 1].chr) {
+                    memset(d, 0x6b, n);
+                    CHECK(T->memchr(d, 0x22, n) == 0 && T->memchr(d, 0x22, n + 1) == d + n);
+                    d[n - 1] = 0x22;
+                    CHECK(T->memchr(d, 0x22, n) == d + n - 1 && T->memchr(d, 0x22, SIZE_MAX) == d + n - 1);
                 }
             }
         }

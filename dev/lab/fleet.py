@@ -54,7 +54,7 @@ class Unit:
         self.vm = run.hypervisor()
         self.config = f.get('ours.config', '')
         self.table = {k[10:]: v.split('.')[-1] for k, v in f.items() if k.startswith('ours.slot.')}
-        for family in ('copy_no', 'copy_of', 'copy_ob', 'fill'):
+        for family in ('copy_no', 'copy_of', 'copy_ob', 'fill', 'cmp', 'chr'):
             for fn, span in (part.split(':') for part in f.get('ours.' + family, '').split(';') if ':' in part):
                 for k in range(int(span.split('-')[0]), int(span.split('-')[-1]) + 1):
                     self.table['%s.%d' % (family, k)] = fn

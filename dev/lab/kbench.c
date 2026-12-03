@@ -50,14 +50,15 @@ static void out(const char *fmt, ...) {
 
 static const char *PN[P_N] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen"};
 static const char *SLOTN[] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp", "strspn", "strcspn", "memchr", "strnlen",
-                              "memcmp_large", "strlen_tail", "strcmp_tail", "strcpy_long", "memchr_large", "strnlen_large", "strspn_1", "strspn_2",
-                              "strcspn_1", "strcspn_2"};
+                              "strlen_tail", "strcmp_tail", "strcpy_long", "strnlen_large", "strspn_1", "strspn_2", "strcspn_1", "strcspn_2"};
 #define SLOT(f) ((int)(offsetof(struct str_table, f) / sizeof(void *)))
 #define NSLOTS SLOT(copy_no)
 #define NPOINTERS SLOT(scan_tables)
-static const char *FAMN[] = {"copy_no", "copy_of", "copy_ob", "fill"};
-#define NFAM 4
+static const char *FAMN[] = {"copy_no", "copy_of", "copy_ob", "fill", "cmp", "chr"};
+#define NFAM 6
 #define FILLS 3
+#define CMPS 4
+#define CHRS 5
 #define GRID_FROM 9
 
 typedef void *(*f_cpy)(void *, const void *, size_t);
@@ -68,6 +69,8 @@ typedef char *(*f_scpy)(char *, const char *);
 typedef int (*f_scmp)(const char *, const char *);
 typedef size_t (*f_spn)(const char *, const char *);
 typedef void *(*f_chr)(const void *, int, size_t);
+typedef int (*f_kcmp)(const u8 *, const u8 *, size_t);
+typedef void *(*f_kchr)(const u8 *, u8, size_t);
 typedef void (*f_bcopy)(const void *, void *, size_t);
 typedef void (*f_bzero)(void *, size_t);
 typedef size_t (*f_nlen)(const char *, size_t);
@@ -267,14 +270,12 @@ static int prim_slots(int p, int *out) {
 
     switch (p) {
     case P_MEMMOVE: out[n++] = SLOT(memcpy); break;
-    case P_MEMCMP: out[n++] = SLOT(memcmp_large); break;
     case P_STRLEN: out[n++] = SLOT(strlen_tail); break;
     case P_STRCPY: out[n++] = SLOT(strcpy_long); break;
     case P_STRCAT: out[n++] = SLOT(strlen); out[n++] = SLOT(strcpy); out[n++] = SLOT(strlen_tail); out[n++] = SLOT(strcpy_long); break;
     case P_STRCMP: out[n++] = SLOT(strcmp_tail); break;
     case P_STRSPN: out[n++] = SLOT(strspn_1); out[n++] = SLOT(strspn_2); break;
     case P_STRCSPN: out[n++] = SLOT(strcspn_1); out[n++] = SLOT(strcspn_2); break;
-    case P_MEMCHR: out[n++] = SLOT(memchr_large); break;
     case P_STRNLEN: out[n++] = SLOT(strnlen_large); break;
     default: break;
     }
@@ -283,7 +284,7 @@ static int prim_slots(int p, int *out) {
 }
 
 static unsigned prim_families(int p) {
-    return p == P_MEMCPY ? 1u : p == P_MEMMOVE ? 7u : p == P_MEMSET ? 1u << FILLS : 0;
+    return p == P_MEMCPY ? 1u : p == P_MEMMOVE ? 7u : p == P_MEMSET ? 1u << FILLS : p == P_MEMCMP ? 1u << CMPS : p == P_MEMCHR ? 1u << CHRS : 0;
 }
 
 static void *const *family_slots(const struct str_table *t, int f) {
@@ -292,7 +293,7 @@ static void *const *family_slots(const struct str_table *t, int f) {
 
 static const struct str_kernel *kernel_of(void *fn) {
     for (unsigned i = 0; fn && i < str_nkernels; i++) {
-        if ((void *)str_kernels[i].copy == fn || (void *)str_kernels[i].fill == fn) {
+        if ((void *)str_kernels[i].copy == fn || (void *)str_kernels[i].fill == fn || (void *)str_kernels[i].cmp == fn || (void *)str_kernels[i].chr == fn) {
             return &str_kernels[i];
         }
     }
@@ -301,7 +302,7 @@ static const struct str_kernel *kernel_of(void *fn) {
 }
 
 static void *kernel_fn(const struct str_kernel *k) {
-    return k->copy ? (void *)k->copy : (void *)k->fill;
+    return k->copy ? (void *)k->copy : k->fill ? (void *)k->fill : k->cmp ? (void *)k->cmp : (void *)k->chr;
 }
 
 static unsigned kernel_needs(const struct str_kernel *k) {
@@ -378,6 +379,28 @@ static void *stub_fill(u8 *d, int c, size_t n) {
     return d;
 }
 
+static int stub_cmp(const u8 *a, const u8 *b, size_t n) {
+    (void)a;
+    (void)b;
+    (void)n;
+    return 0;
+}
+
+static void *stub_chr(const u8 *s, u8 c, size_t n) {
+    (void)s;
+    (void)c;
+    (void)n;
+    return 0;
+}
+
+static void *stub_of(int f) {
+    return f == FILLS ? (void *)stub_fill : f == CMPS ? (void *)stub_cmp : f == CHRS ? (void *)stub_chr : (void *)stub_copy;
+}
+
+static int prim_of_family(int f) {
+    return f == FILLS ? P_MEMSET : f == CMPS ? P_MEMCMP : f == CHRS ? P_MEMCHR : P_MEMCPY;
+}
+
 static void class_variants(int p, const struct str_table *plain) {
     for (int f = 0; f < NFAM; f++) {
         for (unsigned c = 0; (prim_families(p) >> f & 1) && c < GRID_FROM; c++) {
@@ -388,7 +411,7 @@ static void class_variants(int p, const struct str_table *plain) {
                 k->prim = p;
                 k->ours = 1;
                 k->table = *plain;
-                classes_in(&k->table, f)[c] = f == FILLS ? (void *)stub_fill : (void *)stub_copy;
+                classes_in(&k->table, f)[c] = stub_of(f);
                 k->at = NSLOTS + f * STR_CLASSES + (int)c;
                 k->fn = ((void **)&k->table)[p];
                 k->needs = table_needs(plain, p);
@@ -542,7 +565,7 @@ static void build_kernels(void) {
             k->needs = table_needs(&plain, p);
         }
 
-        if (p == P_MEMCPY || p == P_MEMMOVE || p == P_MEMSET) {
+        if (prim_families(p)) {
             class_variants(p, &plain);
         }
     }
@@ -1951,7 +1974,7 @@ static int kernel_wanted(const Kernel *k) {
     return 0;
 }
 
-#define REACH_STUBS 280
+#define REACH_STUBS 410
 __attribute__((used)) uint64_t kb_reach_count[REACH_STUBS];
 __attribute__((used)) void *kb_reach_real[REACH_STUBS];
 extern const char kb_reach_stubs[];
@@ -1960,7 +1983,7 @@ __asm__(".pushsection .text\n"
         ".globl kb_reach_stubs\n"
         ".hidden kb_reach_stubs\n"
         "kb_reach_stubs:\n"
-        ".irp a,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27\n"
+        ".irp a,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40\n"
         ".irp b,0,1,2,3,4,5,6,7,8,9\n"
         "incq kb_reach_count+80*\\a+8*\\b(%rip)\n"
         "jmp *kb_reach_real+80*\\a+8*\\b(%rip)\n"
@@ -3476,7 +3499,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 28
+#define PLAN_VERSION 29
 
 static time_t plan_t0;
 
@@ -4032,7 +4055,7 @@ static int grid_candidates(int f, unsigned c, Kernel *ks) {
             Kernel *k = &ks[nk++];
             memset(k, 0, sizeof *k);
             k->origin = "ours";
-            k->prim = f == FILLS ? P_MEMSET : P_MEMCPY;
+            k->prim = prim_of_family(f);
             k->ours = 1;
             k->table = base_config->table;
             k->fn = kernel_fn(kn);
@@ -4072,6 +4095,10 @@ static void grid(int quick) {
     CHECK(ks && calls);
 
     for (int f = 0; f < NFAM; f++) {
+        if (f == CMPS) {
+            memset(b, 1, span);
+        }
+
         for (unsigned c = GRID_FROM; c <= (quick ? GRID_FROM : GRID_TO); c++) {
             size_t lo = (size_t)1 << c, ncalls = 0, bytes = 0;
             int nk = grid_candidates(f, c, ks);
@@ -4120,6 +4147,10 @@ static void grid(int quick) {
                 for (size_t i = 0; i < ncalls; i++) {
                     if (f == FILLS) {
                         vsink += (uintptr_t)((f_set)x->fn)(dst + calls[i].d, 0x5a, calls[i].n);
+                    } else if (f == CMPS) {
+                        vsink += (uintptr_t)((f_kcmp)x->fn)(src + calls[i].s, dst + calls[i].d, calls[i].n);
+                    } else if (f == CHRS) {
+                        vsink += (uintptr_t)((f_kchr)x->fn)(src + calls[i].s, 0x5a, calls[i].n);
                     } else {
                         vsink += (uintptr_t)((f_cpy)x->fn)(dst + calls[i].d, src + calls[i].s, calls[i].n);
                     }

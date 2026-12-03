@@ -1,7 +1,7 @@
 {
- "libstr:eb35895c705e kbench.c:21d2e14fdda4 kl.h:54dd30233876 workload.c:05944ca0e821 counts.h:642c18faee70 lab.py:0e95fe53066f parts.py:c2616d760a4f": {
-  "commit": "3629657+",
-  "note": "plan 28: each candidate's twin laid out for the JCC erratum (name_jcc) a candidate of its own, beside it on the traces and in the grid's classes",
+ "libstr:15b52f4cdd25 kbench.c:f3e442fdc259 kl.h:54dd30233876 workload.c:05944ca0e821 counts.h:642c18faee70 lab.py:8122dbc99ba4 parts.py:c2616d760a4f": {
+  "commit": "366d672+",
+  "note": "plan 29: memcmp's and memchr's long parts classes of their own (cmp, chr), their kernels on the traces below 513 bytes and in the grid's classes from it",
   "changed": []
  }
 }

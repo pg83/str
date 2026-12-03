@@ -56,9 +56,14 @@ NAME=DIR` and makes any it is not given itself.
   4 KiB is a slot as any other: `ours/CONFIG.t+copy_no.9=copy_no_rep` is the
   table that ran with copy_no_rep in the class of 513..1024 bytes; the
   classes from 513 bytes are measured kernel by kernel on a grid of their own
-  (plan 25). common.h's STR_COPY_NO, STR_COPY_OF, STR_COPY_OB and STR_FILL
-  say of a kernel only the classes it is correct in; which kernel a class
-  gets is the measurements'.
+  (plan 25). A compare's and a search's long part are classes the same way
+  (plan 29): memcmp past its first 128 bytes, the first 64 of them equal,
+  goes on in cmp, keyed by n; memchr past its first blocks goes on in chr,
+  keyed by the length it passes on, with no match before the next 16
+  bytes' boundary past 32 bytes of the pointer it passes (the contract
+  memcmp_large and memchr_large had). common.h's STR_COPY_NO, STR_COPY_OF,
+  STR_COPY_OB, STR_FILL, STR_CMP and STR_CHR say of a kernel only the classes
+  it is correct in; which kernel a class gets is the measurements'.
 - **FreeBSD** `lib/libc/amd64/string`: scalar, baseline and x86_64_v2 variants.
 - **musl** 1.2.5: its string files (C, and x86_64 `memcpy`/`memmove`/`memset` in asm).
 - **LLVM libc**: the string functions in the Linux configuration, built for
@@ -345,8 +350,27 @@ full mixed trace, net of the stand: Zen 5 -2.32% (decided at 30 runs a
 side), lab1 -0.06%, lab2 +0.51% and lab3 -0.09% the same; the shipped
 library 192 functions, 67 that nothing reaches left out.
 
-A class of a copy or a fill is such a slot (`copy.12`, `fill.9`): its
-candidates are the kernels STR_COPY and STR_FILL declare correct in it, and
+Plan 29, memcmp's and memchr's long parts classes of their own (cmp, chr)
+with kernels of 256 and 512 bits after glibc's loops of four vectors
+(cmp_loop_evex, cmp_loop_evex512, chr_loop_evex, chr_loop_evex512), against
+plan 28's tables in the matrix's cells against glibc as dispatched (the same
+code linked twice the same within 0.5% in 90% of the cells, glibc's own
+times the same, median 1.000): from 1 KiB, where the grid chose, the Zen 5's
+memchr went from 1.4 to 3.3 times glibc's time to 1.00 to 1.25 and its
+memcmp of equal runs of 512 bytes to 8 KiB from 0.9 to 1.0 to 0.68 to 0.94;
+the Skylake-SP's memchr from 1.06 to 1.48 to 0.56 to 0.84 and its memcmp from
+0.92 to 1.44 to 0.59 to 0.81; the Broadwells' the same (their kernels are
+AVX2's old ones). Below 513 bytes the traces chose, and there the kernels
+were apart by 0.01 to 0.05%, a draw: the Broadwells' memcmp of 129 to 256
+bytes took cmp_loop_sse2_jcc and ran 1.7 to 2.0 times as long as before, the
+Skylake-SP's memchr of 384 bytes to 1 KiB 1.06 to 1.22 times. The grid's
+searches find nothing, so a kernel's exit is not in its time: the Zen 5's
+memchr with the byte at the end of 768 bytes to 1.5 KiB ran 1.13 to 1.27
+times as long, without it 1.6 to 3 times faster.
+
+A class of a copy, a fill, a compare or a search is such a slot (`copy.12`,
+`fill.9`, `cmp.10`, `chr.7`): its candidates are the kernels STR_COPY,
+STR_FILL, STR_CMP and STR_CHR declare correct in it, and
 the runs have each of them in that one class of the table that ran, on the
 traces that reach the class, on the mixed trace, at the sizes of the class
 by size and in the large copies and fills. Nothing of a machine is read at start for it: the stores around the
@@ -503,7 +527,8 @@ trace (18 passes); and the grid: for each family and class from 513 bytes
 each call's length drawn evenly in the class and its source's and
 destination's offsets in their pages evenly in 0..4095 (an overlapping
 copy: the source's offset and the distance between the two, evenly in
-1..n-1), as many calls as make 512 MiB (counts.h GRID_BYTES, the same for
+1..n-1; a compare: two equal runs of bytes, so that the kernel reads them
+whole; a search: bytes without the one sought), as many calls as make 512 MiB (counts.h GRID_BYTES, the same for
 every class); every kernel of the family the host runs, called itself,
 goes through the sequence once, after one untimed pass, and the least time
 takes the class (GK and GT lines; the probing kernels at 2, 4, 8 and 16 KiB,
