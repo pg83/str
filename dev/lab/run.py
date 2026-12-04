@@ -77,10 +77,6 @@ def run_host(name, tag, kargs, binary, trace, info, failed, hold):
             for rname in ('out.csv.gz', 'err.log', 'meta.json', 'freq.log'):
                 with open(out / rname, 'wb') as f:
                     sh(ssh(host) + ['cat %s/%s' % (remote, rname)], stdout=f)
-            if '--calls' in kargs:
-                rname = kargs[kargs.index('--calls') + 1]
-                with open(out / rname, 'wb') as f:
-                    sh(ssh(host) + ['cat %s/%s' % (remote, rname)], stdout=f)
             if rc:
                 raise RuntimeError('kbench exited with %s, see %s' % (rc, out / 'err.log'))
         near = neighbours((out / 'err.log').read_text(errors='replace'))

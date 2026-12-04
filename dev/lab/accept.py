@@ -25,7 +25,7 @@ def config_of(tag, host):
 def cmd_run(args):
     def one(host):
         config = config_of(args.tag, host)
-        ab = ['--no-matrix', '--libs', '--traces', 'mixed', '--tables', 'ours/%s,glibc/dispatch' % config, '--ab']
+        ab = ['--traces', 'mixed', '--tables', 'ours/%s,glibc/dispatch' % config, '--ab']
         print('%s: %s' % (host, runpy(args.tag, host, ab)), flush=True)
     threads = [threading.Thread(target=one, args=(h,)) for h in args.hosts.split(',')]
     for t in threads:

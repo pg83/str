@@ -10,16 +10,12 @@ configurations and slot choices, each new idea in `kernels/`.
 ix run lib/c bld/compiler -- ./build lab            # .build/lab/kbench, .build/lab/workload.bin
 .build/lab/kbench --list                            # every kernel, what it needs
 .build/lab/kbench --validate-only --jobs 12
-.build/lab/kbench --cpu 2 --prims strlen --kernels kl/,glibc/__strlen_evex,ours/evex512 --sizes quick --regimes lat
-dev/lab/run.py --tag r1 -- --regimes thr,lat        # local, lab2, lab3 in parallel: .lab/r1/<host>/, the lab hosts' clock held
-dev/lab/run.py --tag m1 --hosts lab2 --clock free -- --prims none --no-matrix --mixed --table 'old=evex:strlen=strlen_evex_jcc'
-dev/lab/report.py r1 --regime lat                   # winners per size bucket, where ours lose
-dev/lab/run.py --tag lib-1 -- --prims none --no-matrix --libs   # whole libraries on the workload (repeat: lib-2..5)
-dev/lab/libs.py 'lib-*'                             # the platform x library table, glibc = 1
-dev/lab/run.py --tag h-1 --hosts lab3 -- --prims none --no-matrix --libs --hybrid --pmu cycles,branch-misses,r0479
-                                                    # ours with each function glibc's in the mix; counters per call
-dev/lab/split.py .build/lab/workload.bin .lab/split.bin --traces memset --edges 0,128,256,512,4096
-dev/lab/run.py --tag s-1 --trace .lab/split.bin -- --prims memset --no-matrix   # a trace per size bucket
+sudo .build/lab/kbench --cpu 2 --auto > plan.txt    # 1. slots: every slot by a tournament (the plan)
+sudo .build/lab/kbench --cpu 2 --slots memcmp,fill.8 > s.txt   #    the same, these slots only
+sudo .build/lab/kbench --cpu 2 --traces memcmp      # 2. traces: memcmp's kernels on memcmp's trace, a tournament, each one's counters
+dev/lab/run.py --tag t1 -- --traces memcmp,strlen   #    on local, lab2, lab3 at once: .lab/t1/<host>/, the lab hosts' clock held
+dev/lab/accept.py run --tag a1                      # 3. acceptance: ours against glibc on the mixed trace, every host
+dev/lab/accept.py report --tag a1
 ix run lib/c bld/compiler -- ./build lab_canary     # kernels broken on purpose: every one must be rejected
 dev/lab/fleet.py add ~/res.txt                      # an output of strbench that came back: kept in dev/lab/fleet/ as it is
 dev/lab/fleet.py solve --out .lab/fleet             # every machine's choices from the kept outputs, by one rule
@@ -102,134 +98,84 @@ caches all of it by content.
   KiB, 20 offsets per pointer, high bytes, every overlap direction, guard
   pages on both sides of every object, strspn sets of 1 to 64 bytes (also at
   a page end).
-- **The matrix**: scenarios (memmove disjoint and overlapping by ±1 and ±n/2;
-  memset a byte and zero; memcmp/strcmp equal, differing first and last;
-  strspn/strcspn sets of 1, 2, 4, 8, 16, 32 and 64 bytes, the powers of two
-  over the scans' paths (1..16: pcmpistri, a byte's long scan a compare;
-  32: a pair of pcmpistrm; 64: the tables), and of 24 and 40; memchr absent
-  and last;
-  strnlen with the NUL at n within the limit and with the limit n cutting a
-  longer string),
-  sizes (`full`: 0..64 each, then to 1 MiB, 115 points; `quick`: 34), offset
-  pairs (22 for two pointers, 14 for one; `pe` ends the object at a page end;
-  memset's one offset is its destination's from plan 23, before it the source's,
-  which memset has not, so every fill was at a page's start).
-  In a cell all kernels of the primitive in a shuffled order per round, a
-  batch of about 40 us each, 5 rounds, the minimum and median ns per call of
-  thread CPU time. Regimes: `thr`, independent calls; `lat`, each call's
-  pointers depend on the previous result (what a caller that uses the result
-  sees).
+- **Three modes, one test.** Every comparison of kbench is a tournament: a
+  leader against each challenger in turn, in blocks of four runs LRRL or
+  RLLR (at random), each block on a fresh mapping of the workload's memory
+  after one unmeasured run of the leader, a one-sided sign-flip test of the
+  blocks' log ratios at 30, 46, 70, 106 and 120 runs a side, Holm's 0.05 over
+  the challengers split over the looks; a challenger decided faster takes
+  the lead. kbench has three modes and no other:
+  1. **slots** (`--auto`, the plan, what strbench runs; `--slots
+     memcmp,fill.8` the slots named alone): every slot of the table, the
+     ones below 513 bytes on the mixed trace without its calls above 512
+     bytes, the rest on the grid (below); what the fleet and the tables'
+     choice are made of (TA/TW and GA/GW lines);
+  2. **traces** (`--traces NAMES`, `--kernels` and `--exclude` to narrow):
+     each function's kernels on that function's own trace, the leader the
+     table's own kernel (`ours/CONFIG.t`), the challengers its one-slot
+     variants and the libraries' kernels in the registry's order (KK, KA,
+     KW lines); after the tournament each kernel once more on a fresh
+     mapping with the counters on (KC: ns, cycles, instructions,
+     branch-misses and L1D load misses a call; a counter the host refuses
+     is left out). Only the kernels of the functions asked for are
+     validated. It is where a new kernel is judged first;
+  3. **acceptance** (`--ab`, which `accept.py` runs): ours as the host's
+     configuration against glibc as dispatched on the full mixed trace, a
+     process a run (`--once`), net of the stand (below).
 - **Traces** (`workload.py`): every function's trace of the workload and the
-  long strspn/strcspn ones, each kernel, 7 passes, checksums against glibc.
-  strcspn's trace draws each call's set of four (`,`, `;`, `=\t`, ` ,;`), so
-  a branch on the set's length is missed as often as a program with four
-  sites in turn would miss it; strcspn_one (plan 16) is the same calls with
-  ` ,;` alone, a site that calls with one set, and a choice is the least
-  worst over both. A pass runs each table over the trace as many times as
-  make some 10 ms, the same count for every table of a trace, from the
-  median of their first timings (plan 20). Before, each table's count came
-  from its own first timing, and a trace near 10 ms a run got one run for
-  some tables and two for others, the second over warm caches: on lab3's
-  memmove trace the table that ran had one at 73.2 ns a call, 119 of its
-  one-class variants two at a median of 69.2, every class's every kernel
-  6% ahead of it, and the libraries' traces the same between libraries.
-  strpbrk's, strsep's, strtok's and strtok_r's traces run for ours' tables
-  of strspn and strcspn too (plan 21), derived.c's functions through the
-  table installed: they are where a set of one or two bytes is most often
-  scanned, and with plan 19's choice of a late hand-off they were 2 to 5%
-  slower in an A/B that no row of the choice had shown.
-  memcpy_large, memmove_large and memset_large (plan 22) are those
-  functions' traces' calls of 4 KiB and more, some 1400 each, in their
-  order and at their places: a class of 64 KiB is 2 to 5% of the time of
-  the whole trace, where a kernel's 20 or 40% in it was within the
-  trace's doubt and the choice of the large classes was the sweeps', each
-  of one state; here the classes are most of the time and the states mix
-  as the workload mixes them.
+  long strspn/strcspn ones, checksums against glibc. strcspn's trace draws
+  each call's set of four (`,`, `;`, `=\t`, ` ,;`), so a branch on the set's
+  length is missed as often as a program with four sites in turn would miss
+  it; strcspn_one (plan 16) is the same calls with ` ,;` alone, a site that
+  calls with one set. strpbrk's, strsep's, strtok's and strtok_r's traces
+  run ours' tables of strspn and strcspn, derived.c's functions through the
+  table installed (plan 21): they are where a set of one or two bytes is
+  most often scanned. The per-function traces are drawn on their own and
+  long (131 072 calls): a short one replayed many times is learned by the
+  branch predictor. The mixed trace draws each call's function by the mix's
+  weights (`workload.py MIX`: memcpy 25, strlen 20, strcmp 12, memset and
+  memcmp 10, strcpy 8, strcspn, memmove and memchr 5, strspn 3, strcat 2,
+  derived.c's functions that allocate nothing 6 together, strnlen and
+  strstr 1 each): there each function's branches see the others' in the
+  history, the store buffer drains between calls and a clock license one
+  function takes slows the others.
 - Every count of a measurement is fixed before the run (plan 22), in
-  counts.h, chosen once from the Zen 5's run of plan 21 at 2.0 GHz: a
-  cell's calls, one count for every kernel of it, that give its fastest
-  kernel there 40 us; a trace's replays, one count for kernels and
-  libraries, that give the median one there 10 ms; a sweep's batch, a
-  number of bytes for each function and mode, 5 ms of the median kernel
-  there, divided by the size (the clean mode also no more than an eighth
-  of the last level cache, which is the host's). Passes are fixed: 31 for
-  a cell, 9 for a trace and a sweep, 18 and 36 for the tuned table and the
-  candidates on the mixed trace. Each measurement seeds its random order
-  of kernels and its sequence of inputs from its own name, so it is the
-  same wherever and after whatever it runs. Before, the counts followed
-  each kernel's first estimate and the passes went on until the paired
-  interval closed: one count of calls a kernel, one count of replays a
-  table (so a table on the edge of 10 ms made 1 replay where its variants
-  made 2 and looked 6% slower than the same code), and the inputs of a
-  cell depended on how many calls all the cells before it had made.
-  `--mixed`: the whole workload, each call's function drawn by the mix's
-  weights (`workload.py MIX`, a float each: memcpy 25, strlen 20, strcmp
-  12, memset and memcmp 10, strcpy 8, strcspn, memmove and memchr 5, strspn
-  3, strcat 2, and derived.c's functions that allocate nothing a small flow,
-  6 together, strnlen and strstr 1 each; explicit_bzero is left out: LLVM
-  libc and FreeBSD have none), for whole tables: every configuration of ours, glibc as
-  dispatched, and `--table NAME=CONFIG:SLOT=FN,...` (a configuration through
-  the table, as `ours/CONFIG.t`, with slots replaced: a kernel slot as well
-  as a public one, which takes any kernel of its primitive by symbol;
-  `NAME=CONFIG:` replaces nothing and is the reference with the same calls.
-  A configuration's own copies call their kernels directly, so a kernel
-  replaced in their table would not be reached: until 2026-11-11 it was
-  not, and such a table measured the configuration as it was). In the mix each function's branches see the others' in the
-  history and the store buffer drains between calls: the per-function trace
-  of memset is a benchmark of back-to-back memsets, where the order of the
-  stores counts 1.3x, and the mix is not (there the branches on the size
-  count). A clock license one function takes slows the others, which only
-  the mix shows. The per-function traces are drawn on their own and long
-  (131 072 calls): a short one replayed many times is learned by the branch
-  predictor. `split.py` cuts a trace into size buckets (short, so the
-  predictor learns them: for stores and loads, not for branches).
-- **Hybrids** (`--hybrid`): the host's configuration of ours with one public
-  function glibc's, for each function: which of ours lose to glibc's in the
-  mix, the trace's change divided by the function's share being its cost a
-  call there.
-- **The stand**, the loops over a trace, is in every number: built with
+  counts.h: a trace's replays a run (one count for every kernel and table
+  of the trace, chosen once from the Zen 5's run of plan 21 at 2.0 GHz to
+  give the median one there 10 ms) and the grid's bytes a slot (512 MiB).
+  Each measurement seeds its random order and its inputs from its own
+  name, so it is the same wherever and after whatever it runs.
+- **The stand**, the loop over a trace, is in every number: built with
   every branch clear of 32-byte boundaries (Skylake's JCC erratum: a branch
   cut by one leaves the uop cache) and every block a jump lands on and
-  every loop's head on a 64-byte line (the switch's first case right after
-  its jump cost the empty stand 5.4 legacy-decoded uops a call of the
-  memcpy trace on Broadwell; now none on any trace). Before plan 13 every
-  block was on a line of its own, the ones fallen into too, and the path
-  of a record ran through the padding: 12 of the empty stand's 29
-  instructions were NOPs, 13 cycles a record on a Broadwell and 10 on a
-  Skylake-SP where it is 8 and 7 now, still with no uop decoded. What is
-  left is the loop's own taken branches, the switch's jump, the call, the
-  return and the jump back: on a Zen 5 some two cycles each, 8.3 a record
-  with strspn_avx2 over a short string and with nothing in its place
-  alike, so a function that short the trace does not time there, and a
-  time net of the stand is not one. It is linked first in `.text` with
-  glibc's variants after it in a fixed order (`order.txt`), so that neither
-  moves with a change of ours or of kbench. `--stand 0..3` runs one of four
-  copies 16 bytes apart. Before, moving the stand by 16 bytes took its
-  legacy-decoded uops from 14 to 36 a call on Skylake-SP and moved ours'
-  strcmp by 25% and glibc's memcmp by 7%, in opposite directions; after, the
-  four copies (same shape, different addresses) agree on the mixed trace
-  within 1-2%, on the short calls' gross times within 4% (ours and glibc
-  alike); a net time can move more, as the empty stand's own does (memcmp
-  on Skylake-SP: the gross time of ours equal in all four, the stand 5.2
-  or 4.9 ns, the net 2.5..2.9).
-- **Counters** (`--pmu cycles,instructions,branches,branch-misses,rHEX`):
-  perf_event_open for the thread in user mode, one more pass of each trace
-  after the timed ones, per call in the column `pmu`; rHEX is a raw event
-  (Intel: umask << 8 | event, cmask << 24), more events than counters take
-  turns, scaled.
-- **Whole libraries** (`--libs`, the workload stand of the old bench.c
-  `--workload`): ours as dispatched, glibc as dispatched, FreeBSD, LLVM libc
-  at the host's level, musl, asmlib, each with its own function for every
-  primitive and for every derived function (ours through the table, as
-  derived.c calls them; the others' by name, `parts.py DERIVED`, taken as they
-  are: the mixed trace's checksum against glibc is their check; strnlen is a
-  primitive since 2026-11-11, validated and in the matrix like memchr), on the
-  mixed trace and every function's trace; noop measures the stand's own
-  cost per call, which `libs.py` subtracts. A library runs a trace only with
-  a valid function for every call in it.
-- **The core's clock** of every trace pass from APERF/MPERF where
-  `/dev/cpu/N/msr` can be read (root: the lab hosts; here run.py uses sudo):
-  turbo and the AVX-512 licenses in numbers (the `ghz` column).
+  every loop's head on a 64-byte line. What is left is the loop's own taken
+  branches, the switch's jump, the call, the return and the jump back: on
+  a Zen 5 some two cycles each, 8.3 a record with strspn_avx2 over a short
+  string and with nothing in its place alike. On the mixed trace the
+  switch over a random order of functions is mispredicted: the empty
+  stand there (noop) is 36 cycles and 0.88 branch-misses a call on the
+  Zen 5, ours 64 and 1.18 (2026-12-04), so the acceptance takes the stand
+  off and the tournaments, which compare two tables over the same calls,
+  carry it as noise. The stand is linked first in `.text` with glibc's
+  variants after it in a fixed order (`order.txt`), so that neither moves
+  with a change of ours or of kbench.
+- **Removed on 2026-12-04**: the matrix of cells (`--sizes`, `--aligns1`,
+  `--aligns2`, `--regimes`, report.py), the timed passes of traces and of
+  whole libraries (`--passes`, `--mixed`, `--libs`, `--table`, `--hybrid`),
+  the per-call times (`--calls`, calls.py), the four copies of the stand
+  (`--stand`), the in-process A/B, the A/A tournaments, `--pmu` and
+  `--quick` (now `--slots`). A cell held a call's length within half an
+  octave and its outcome fixed, its data in L1: on Zen 5 the memcmp cells
+  had 0.000 to 0.004 branch-misses and no L1D miss a call, memcmp's trace
+  0.07 to 1.5 and 1.5 to 2.0, and the cells ranked memcmp's kernels the
+  other way round (memcmp_evex with its branches 6.6 cycles a call in the
+  cells against memcmp_evex512's 8.7, 38.4 against 13.0 on the trace),
+  where the trace's differences were the slot tournament's (memcmp_evex
+  without branches, memcmp_avx2, memcmp_sse2: +1.90, +2.87, +3.07 ns a
+  memcmp call on the trace, +1.5, +2.8, +2.4 to 3.8 in the tournament). The
+  timed passes of the mixed trace through tables (least of 7 passes, the
+  same memory) put memcmp_evex 3 to 7.5 ns a memcmp call ahead of
+  memcmp_evex512, the tournament 1.5 behind (p 0.0004); why was not found.
 
 On the lab's hosts the clock is held at the nominal frequency for a run
 (`freq.py`: boost or turbo off, the performance governor, or on a host
@@ -470,11 +416,10 @@ for those, one static binary with its plan built in:
 ```
 ./build strbench                                   # .build/strbench/strbench (and check_workload)
 ./strbench > strbench.txt                          # there: some 6 to 15 minutes, stdout the results
-./strbench --quick > q.txt                         # a short plan, to see that it runs
+./strbench --slots memcmp > q.txt                  # one slot, to see that it runs
 dev/lab/strbench.py check strbench.txt             # back here: whole? (lines, bytes, CRC-32 of its E line)
 dev/lab/strbench.py report strbench.txt            # the host, the validation, the mixed trace, the entries' places
 dev/lab/strbench.py import strbench.txt --tag sb-1 --host epyc-9654   # .lab/sb-1/epyc-9654/, as run.py leaves a run
-dev/lab/report.py sb-1 --hosts epyc-9654; dev/lab/libs.py sb-1 --hosts epyc-9654
 ```
 
 What it is made of, so that one binary runs anywhere and its numbers mean
@@ -554,8 +499,14 @@ palindrome of a random order, widened it (median 0.054 to 0.074%, 0.101 to
 0.137%, 0.150 to 0.183%; 90th percentile up to 1.85 times) and was dropped.
 Runs in the plan's own process (a fresh mapping a run) against a process a
 run: 112 A/As each, 11 and 8 decided, the same spread. The short plan
-(`--quick`, memcmp's slot and the grid's slots of 513 to 1024 bytes) went
-from 311 to 75 seconds on the Zen 5.
+(`--quick` then, memcmp's slot and the grid's slots of 513 to 1024 bytes;
+`--slots` names the slots since 2026-12-04) went from 311 to 75 seconds on
+the Zen 5. From plan 31 a grid slot whose buffers take more than half the
+core's L2 (two of 2^(c+1) bytes, one for fill and chr) runs on one worker an
+L3 (sysfs' L3 id and package): on the Zen 5 the slots from 256 KiB run four
+at once on its one L3 and run alone had other winners in 10 slots of 36,
+and on fill[23] fill_nt_avx2 was 28.9% faster than the leader with three
+neighbours and 25.7% slower alone.
 
 The grid: for each family and slot from 513 bytes (copy_no[9]) to 16 MiB
 (copy_no[23]) one sequence of calls from the slot's seed, each call's length
