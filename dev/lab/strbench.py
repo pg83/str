@@ -99,7 +99,7 @@ class Run:
                 self.grid_order[(f[1], int(f[2]))] = f[4:]
             elif kind == 'GA':
                 f = line.split(',')
-                self.grid_ab.append((f[1], int(f[2]), f[3], f[4], int(f[5]), float(f[6]), float(f[7]), float(f[8]), float(f[9]), f[10]))
+                self.grid_ab.append((f[1], int(f[2]), f[3], f[4], int(f[5]), float(f[6]), float(f[7]), float(f[8]), float(f[9]), f[10]) + tuple(float(v) for v in f[11:12]))
             elif kind == 'GW':
                 f = line.split(',')
                 self.grid_win[(f[1], int(f[2]))] = f[3]
@@ -108,7 +108,7 @@ class Run:
                 self.slot_order[f[1]] = f[4:]
             elif kind == 'TA':
                 f = line.split(',')
-                self.slot_ab.append((f[1], f[2], f[3], int(f[4]), float(f[5]), float(f[6]), float(f[7]), float(f[8]), f[9]))
+                self.slot_ab.append((f[1], f[2], f[3], int(f[4]), float(f[5]), float(f[6]), float(f[7]), float(f[8]), f[9]) + tuple(float(v) for v in f[10:11]))
             elif kind == 'TW':
                 f = line.split(',')
                 self.slot_win[f[1]] = f[2]

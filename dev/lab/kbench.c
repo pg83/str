@@ -2164,7 +2164,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 31
+#define PLAN_VERSION 34
 
 static time_t plan_t0;
 
@@ -2717,64 +2717,176 @@ typedef struct {
 } Arms;
 
 enum { T_MIN_RUNS = 30, T_MAX_RUNS = 120, T_MAXB = T_MAX_RUNS / 2, T_MAXARMS = 64 };
+#define RES_TRACE 0.004
+#define RES_GRID 0.02
 
-static int tournament(const Arms *a, int m, char (*names)[96], const char *ab, const char *win, const char *head) {
-    double logs[T_MAXB];
-    int looks[16], nlooks = 0, leader = 0, switches = 0;
+static void cand_facts(const char *v, int *jcc, int *unit, double *num) {
+    static const char *units[] = {"sse2", "rep", "sse42", "avx2", "evex", "evex512"};
+    const char *plus = strchr(v, '+'), *eq = strchr(v, '='), *n = eq ? eq + 1 : v;
+    char base[128], *end;
+    size_t l = plus ? (size_t)(plus - v) : strlen(v);
+    snprintf(base, sizeof base, "%.*s", (int)l, v);
+    *jcc = l > 4 && !strcmp(base + l - 4, "_jcc");
+    *unit = -1;
+
+    for (int i = 0; i < 6; i++) {
+        char tok[16];
+        snprintf(tok, sizeof tok, "_%s", units[i]);
+
+        for (const char *q = strstr(base, tok); q; q = strstr(q + 1, tok)) {
+            char after = q[strlen(tok)];
+            *unit = (after == 0 || after == '_') && i > *unit ? i : *unit;
+        }
+    }
+
+    *num = !strcmp(n, "never") ? HUGE_VAL : strtod(n, &end);
+
+    if (strcmp(n, "never") && (end == n || *end)) {
+        *num = 0;
+    }
+}
+
+static int unit_pref(int unit, unsigned facts) {
+    static const int zmm[] = {5, 4, 3, 2, 1, 0}, ymm[] = {5, 4, 3, 2, 0, 1};
+    return unit < 0 ? 6 : (facts & STR_ZMM ? zmm : ymm)[unit];
+}
+
+static int cand_before(const char *a, double ca, const char *b, double cb, unsigned facts) {
+    int ja, ua, jb, ub, want = (facts & STR_JCC) != 0;
+    double na, nb;
+    cand_facts(a, &ja, &ua, &na);
+    cand_facts(b, &jb, &ub, &nb);
+
+    if ((ja == want) != (jb == want)) {
+        return ja == want;
+    }
+
+    if (unit_pref(ua, facts) != unit_pref(ub, facts)) {
+        return unit_pref(ua, facts) < unit_pref(ub, facts);
+    }
+
+    if (na != nb) {
+        return na < nb;
+    }
+
+    return ca != cb ? ca < cb : strcmp(a, b) < 0;
+}
+
+static double paired(const Arms *a, int ref, int j, char (*names)[96], const char *ab, const char *head, const int *looks, int nlooks, double alpha, int early,
+                     double *se) {
+    double logs[T_MAXB], sum[2] = {0, 0}, fast = 1, slow = 1, mean = 0, var = 0;
+    const char *verdict = 0;
+    int nb = 0, look = 0;
+
+    if (ref) {
+        reseed("t2,%s,%d,%d", head, ref, j);
+    } else {
+        reseed("t,%s,%d", head, j);
+    }
+
+    for (int b = -1; b < T_MAXB && !verdict; b++) {
+        int first = (int)(rnd() & 1), arm[2] = {first ? j : ref, first ? ref : j};
+        double tm[2][2];
+        a->block(a->ctx, ref);
+
+        for (int q = 0; q < 4; q++) {
+            int pos = q < 2 ? q : 3 - q;
+            tm[pos][q < 2 ? 0 : 1] = a->run(a->ctx, arm[pos]);
+        }
+
+        if (b < 0) {
+            continue;
+        }
+
+        int lp = arm[0] == ref ? 0 : 1, cp = 1 - lp;
+        logs[nb++] = (log(tm[cp][0]) + log(tm[cp][1]) - log(tm[lp][0]) - log(tm[lp][1])) / 2;
+        sum[0] += tm[lp][0] + tm[lp][1];
+        sum[1] += tm[cp][0] + tm[cp][1];
+
+        if (2 * nb != looks[look]) {
+            continue;
+        }
+
+        fast = ab_flips(logs, nb, 1, 0x9e3779b97f4a7c15ull ^ (uint64_t)nb);
+        slow = ab_flips(logs, nb, -1, 0x94d049bb133111ebull ^ (uint64_t)nb);
+        int last = ++look == nlooks;
+        verdict = (early || last) && fast <= alpha ? "faster" : (early || last) && slow <= alpha ? "slower" : last ? "same" : 0;
+    }
+
+    for (int i = 0; i < nb; i++) {
+        mean += logs[i] / nb;
+    }
+
+    for (int i = 0; i < nb; i++) {
+        var += (logs[i] - mean) * (logs[i] - mean) / (nb - 1);
+    }
+
+    *se = sqrt(var / nb);
+    out("%s,%s,%s,%s,%d,%.4f,%.6g,%.6g,%.6g,%s,%.4f\n", ab, head, names[ref], names[j], 2 * nb, 100 * (sum[1] - sum[0]) / sum[0], fast, slow, alpha * nlooks,
+        verdict, 100 * *se);
+    fflush(stdout);
+    return log(sum[1] / sum[0]);
+}
+
+static int tournament(const Arms *a, int m, char (*names)[96], const char *ab, const char *win, const char *head, double res) {
+    static unsigned long long t_idle[1024], t_total[1024];
+    double cost[T_MAXARMS], se[T_MAXARMS], busy[2], lo = 0, hi = 10;
+    int looks[16], nlooks = 0, best = 0, pick = -1, on = nb_cpu >= 0 && cpu_times(t_idle, t_total, 1024) > nb_cpu;
+    unsigned facts = ours_host();
 
     for (int b = T_MIN_RUNS / 2; b < T_MAX_RUNS / 2; b = (int)ceil(b * 1.5) > b + 1 ? (int)ceil(b * 1.5) : b + 1) {
         looks[nlooks++] = 2 * b;
     }
 
     looks[nlooks++] = T_MAX_RUNS;
+    double alpha = 0.05 / (double)(m - 1) / nlooks;
+    cost[0] = se[0] = 0;
 
     for (int j = 1; j < m; j++) {
-        double alpha = 0.05 / (double)(m - 1 - switches) / nlooks, sum[2] = {0, 0}, fast = 1, slow = 1;
-        const char *verdict = 0;
-        int nb = 0, look = 0;
-        reseed("t,%s,%d", head, j);
+        cost[j] = paired(a, 0, j, names, ab, head, looks, nlooks, alpha, 1, &se[j]);
+        best = cost[j] < cost[best] ? j : best;
+    }
 
-        for (int b = -1; b < T_MAXB && !verdict; b++) {
-            int first = (int)(rnd() & 1), arm[2] = {first ? j : leader, first ? leader : j};
-            double tm[2][2];
-            a->block(a->ctx, leader);
+    while (hi - lo > 1e-6) {
+        double mid = (lo + hi) / 2;
+        *(0.5 * erfc(mid / sqrt(2)) > alpha ? &lo : &hi) = mid;
+    }
 
-            for (int q = 0; q < 4; q++) {
-                int pos = q < 2 ? q : 3 - q;
-                tm[pos][q < 2 ? 0 : 1] = a->run(a->ctx, arm[pos]);
-            }
+    int ref = best;
+    double base = cost[ref], sr = se[ref];
 
-            if (b < 0) {
-                continue;
-            }
+    for (int j = 0; j < m; j++) {
+        cost[j] -= base;
+        se[j] = j == ref ? 0 : sqrt(se[j] * se[j] + sr * sr);
+    }
 
-            int lp = arm[0] == leader ? 0 : 1, cp = 1 - lp;
-            logs[nb++] = (log(tm[cp][0]) + log(tm[cp][1]) - log(tm[lp][0]) - log(tm[lp][1])) / 2;
-            sum[0] += tm[lp][0] + tm[lp][1];
-            sum[1] += tm[cp][0] + tm[cp][1];
-
-            if (2 * nb != looks[look]) {
-                continue;
-            }
-
-            fast = ab_flips(logs, nb, 1, 0x9e3779b97f4a7c15ull ^ (uint64_t)nb);
-            slow = ab_flips(logs, nb, -1, 0x94d049bb133111ebull ^ (uint64_t)nb);
-            verdict = fast <= alpha ? "faster" : slow <= alpha ? "slower" : ++look == nlooks ? "same" : 0;
-        }
-
-        out("%s,%s,%s,%s,%d,%.4f,%.6g,%.6g,%.6g,%s\n", ab, head, names[leader], names[j], 2 * nb, 100 * (sum[1] - sum[0]) / sum[0], fast, slow, alpha * nlooks,
-            verdict);
-        fflush(stdout);
-
-        if (!strcmp(verdict, "faster")) {
-            leader = j;
-            switches++;
+    for (int j = 0; j < m; j++) {
+        if (j != ref && cost[j] <= log1p(res) + hi * se[j]) {
+            cost[j] = paired(a, ref, j, names, ab, head, looks, nlooks, alpha, 0, &se[j]);
+            best = cost[j] < cost[best] ? j : best;
         }
     }
 
-    out("%s,%s,%s\n", win, head, names[leader]);
+    char line[8192];
+    size_t w = 0;
+    line[0] = 0;
+
+    for (int j = 0; j < m; j++) {
+        if (cost[j] - cost[best] <= fmax(log1p(res), hi * sqrt(se[j] * se[j] + se[best] * se[best]))) {
+            pick = pick < 0 || cand_before(names[j], cost[j], names[pick], cost[pick], facts) ? j : pick;
+            w += w < sizeof line - 128 ? (size_t)snprintf(line + w, sizeof line - w, "%s%s", w ? ";" : "", names[j]) : 0;
+        }
+    }
+
+    out("%s,%s,%s,%s\n", win, head, names[pick], line);
+
+    if (on) {
+        neighbours_since(t_idle, t_total, busy);
+        out("SB,%s,%.1f,%.1f\n", head, busy[0], busy[1]);
+    }
+
     fflush(stdout);
-    return leader;
+    return pick;
 }
 
 static int plan_cpus[8], plan_ncpus = 1;
@@ -2948,7 +3060,7 @@ static void grid_one(void *unused, int i) {
     CHECK(x.calls);
     x.ncalls = grid_calls(f, c, x.calls, cap, hi, &bytes);
     Arms arms = {&x, grid_block, grid_arm};
-    tournament(&arms, nk, names, "GA", "GW", head);
+    tournament(&arms, nk, names, "GA", "GW", head, RES_GRID);
     grid_unmap(&x);
     free(x.calls);
     free(ks);
@@ -3021,7 +3133,7 @@ static void grid(void) {
 
     free(ks);
     fact("grid.bytes", "%zu", GRID_BYTES);
-    fact("grid.test", "a leader against each challenger in turn; LRRL/RLLR blocks on a fresh mapping each; a sign-flip test at 5 looks; Holm's 0.05 over the challengers");
+    fact("grid.test", "each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
     int nsmall = grid_nslots, keep[8], nkeep = 0, cpus[8], ncpus = plan_ncpus;
     memcpy(cpus, plan_cpus, sizeof cpus);
 
@@ -3187,7 +3299,7 @@ static void slot_one(void *p, int i) {
     }
 
     Arms arms = {&y, slot_block, slot_arm};
-    tournament(&arms, m, names, "TA", "TW", c[0].slot);
+    tournament(&arms, m, names, "TA", "TW", c[0].slot, RES_TRACE);
     slot_unmap(&y);
 }
 
@@ -3382,7 +3494,7 @@ static void slot_tournament(const Workload *w) {
         out("%s\n", line);
     }
 
-    fact("slots.test", "a leader against each challenger in turn; LRRL/RLLR blocks on a fresh mapping each; a sign-flip test at 5 looks; Holm's 0.05 over the challengers");
+    fact("slots.test", "each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_TRACE * 100, RES_TRACE * 100);
     SlotCtx ctx = {cut, ncut, iters, ssz, dsz, src, image, 0, 0, sorted, 0};
     slot_decisions.start = dstart;
     slot_decisions.count = dcount;
@@ -3546,7 +3658,7 @@ static void kernel_trace(const char *name, int p, const Rec *recs, uint64_t coun
 
     if (nk >= 2) {
         Arms arms = {&x, kernel_block, kernel_arm};
-        tournament(&arms, nk, names, "KA", "KW", name);
+        tournament(&arms, nk, names, "KA", "KW", name, RES_TRACE);
     }
 
     for (int i = 0; i < nk; i++) {
@@ -3657,9 +3769,9 @@ static void auto_plan(int jobs, int forced_cpu) {
         fact("slots.only", "%s", slots_spec);
     }
 
-    phase("the slots below 513 bytes on the mixed trace, a leader against its challengers");
+    phase("the slots below 513 bytes on the mixed trace, each candidate against the first, the close ones against the best");
     slot_tournament(&w);
-    phase("the slots from 513 bytes on the grid, a leader against its challengers");
+    phase("the slots from 513 bytes on the grid, each candidate against the first, the close ones against the best");
     grid();
     fact("clock_ghz.end", "%.3f", clock_ghz());
     double busy[2];

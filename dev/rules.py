@@ -115,6 +115,7 @@ def decide(root=ROOT):
     sys.modules['fleet'] = fleet
     objective = load(root, 'str_objective', 'dev/lab/objective.py')
     units = fleet.load()
+    res = {k: float(v) for k, v in re.findall(r'^#define RES_(\w+) ([\d.]+)$', (root / 'dev/lab/kbench.c').read_text(), re.M)}
     order = sorted(src.bits, key=src.bits.get)
     newest = sorted(units, key=lambda u: (-int(u.run.version or 0), u.name))
     kinds = []
@@ -126,8 +127,8 @@ def decide(root=ROOT):
         able = {slot: src.order(slot, facts) for slot in every}
         for slot in every:
             assert able[slot], 'no implementation of %s for a machine with the facts %s' % (slot, ' '.join(facts) or 'of any x86-64')
-        slots = objective.Tournament(runs, able, 'slot_win', 'slot_order', 'slot_ab') if runs else None
-        grid = objective.Tournament(runs, able, 'grid_win', 'grid_order', 'grid_ab') if runs else None
+        slots = objective.Tournament(runs, able, 'slot_win', 'slot_order', 'slot_ab', facts, res['TRACE']) if runs else None
+        grid = objective.Tournament(runs, able, 'grid_win', 'grid_order', 'grid_ab', facts, res['GRID']) if runs else None
         mine = [u for u in newest if u in runs]
         picks, _ = slots.choose() if slots else ({}, {})
         sized, fixed = grid.choose() if grid else ({}, {})
@@ -227,9 +228,11 @@ def why(root=ROOT):
     lines = []
     say = lines.append
     say('the configurations: %s' % '; '.join('%s = %s' % (c['name'], ', '.join('{%s}' % ' '.join(k['facts']) for k in c['kinds'])) for c in configs))
-    say('each slot below 513 bytes takes the winner of its tournament on the mixed trace without its calls above 512 bytes, each slot from 513 '
-        'bytes the winner of its tournament on the grid: the first candidate the leader, each other against it in paired runs until a sign-flip test '
-        'decides at Holm\'s level over the challengers, faster takes the lead; of several machines the winner of most')
+    say('each slot below 513 bytes takes the pick of its tournaments on the mixed trace without its calls above 512 bytes, each slot from 513 '
+        'bytes the pick of its tournaments on the grid, all the runs of a kind at once: each paired comparison of each run an equation, the cost '
+        'of the challenger less the cost of the leader its log ratio, of weight 1/SE^2, the costs by least squares; of the candidates within the '
+        'resolution or Holm\'s z standard errors of the fastest the first by the CPU\'s facts (a _jcc twin only with STR_JCC, evex512 before evex '
+        'only with STR_ZMM, wider before narrower, smaller thresholds), then the first in the order; of runs without standard errors the pick of most')
     for kind in kinds:
         config = next(c for c in configs if kind in c['kinds'])
         say('=' * 110)
@@ -241,7 +244,10 @@ def why(root=ROOT):
                 continue
             for slot in sorted(t.cands, key=lambda s: (s.split('.')[0], int(s.split('.')[1]) if '.' in s else 0)):
                 say('   %-13s %-34s the winners %s' % (slot, picks[slot], ', '.join(t.wins[slot])))
-                for name, leader, challenger, runs, pct, fast, slow, level, verdict in t.paths[slot]:
+                if slot in t.pooled:
+                    best, close, nrows, nruns = t.pooled[slot]
+                    say('      %d runs, %d comparisons; within reach of %s: %s' % (nruns, nrows, best, ', '.join('%s %+.2f%% SE %.2f' % (n, d, s) for n, (d, s) in close.items())))
+                for name, leader, challenger, runs, pct, fast, slow, level, verdict, *_ in t.paths[slot]:
                     if verdict != 'slower':
                         say('      %s: %s against %s, %d runs a side, %+.2f%%, p %.3g/%.3g at %.3g: %s' % (name, challenger, leader, runs, pct, fast, slow, level, verdict))
         for setting, (value, record, readers, unmeasured) in kind['settings'].items():
