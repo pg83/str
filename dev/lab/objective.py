@@ -38,6 +38,23 @@ def rank(v, facts, order):
     return jcc != ('JCC' in facts), pref, num, order.index(v)
 
 
+def twin(v):
+    base, plus, rest = v.partition('+')
+    return base.removesuffix('_jcc') + plus + rest
+
+
+def tau2(rows):
+    got, num, den = {}, 0.0, 0
+    for ref, ch, d, se in rows:
+        if twin(ref) == twin(ch):
+            num, den = num + d * d - se * se, den + 1
+        elif (ref, twin(ch)) in got:
+            e, s = got[(ref, twin(ch))]
+            num, den = num + (d - e) ** 2 - se * se - s * s, den + 2
+        got[(ref, twin(ch))] = (d, se)
+    return max(num / den, 0.0) if den else 0.0
+
+
 def solve(names, rows):
     at = {n: i for i, n in enumerate(names[1:])}
     k = len(at)
@@ -72,7 +89,7 @@ class Tournament:
     def __init__(self, units, able, wins, order, paths, facts, res):
         self.wins = collections.defaultdict(list)
         self.order, self.paths = {}, collections.defaultdict(list)
-        self.facts, self.res, self.pooled = facts, res, {}
+        self.facts, self.res, self.pooled, self.tau = facts, res, {}, {}
         for u in units:
             for slot, winner in getattr(u, wins).items():
                 if slot in fleet.SETTINGS or winner.split('+')[0] in able.get(slot, ()):
@@ -84,7 +101,12 @@ class Tournament:
 
     def pool(self, slot):
         order = self.order[slot]
-        rows = [(r[1], r[2], 100 * math.log1p(r[4] / 100), r[9]) for r in self.paths[slot] if len(r) > 9 and r[1] in order and r[2] in order]
+        runs = collections.defaultdict(list)
+        for r in self.paths[slot]:
+            if len(r) > 9 and r[1] in order and r[2] in order:
+                runs[r[0]].append((r[1], r[2], 100 * math.log1p(r[4] / 100), r[9]))
+        self.tau[slot] = {u: math.sqrt(tau2(rs)) for u, rs in runs.items()}
+        rows = [(ref, ch, d, math.hypot(se, self.tau[slot][u])) for u, rs in runs.items() for ref, ch, d, se in rs]
         names, edges = [order[0]], collections.defaultdict(set)
         for ref, ch, _, _ in rows:
             edges[ref].add(ch)
@@ -102,7 +124,7 @@ class Tournament:
         close = {n: (cost[n] - cost[best], math.sqrt(max(var(n, best), 0))) for n in names}
         close = {n: v for n, v in close.items() if v[0] <= max(floor, z * v[1])}
         pick = min(close, key=lambda n: rank(n, self.facts, order))
-        self.pooled[slot] = (best, close, len(rows), len({r[0] for r in self.paths[slot] if len(r) > 9}))
+        self.pooled[slot] = (best, close, len(rows), len(runs))
         return pick
 
     def choose(self):
