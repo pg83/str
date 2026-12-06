@@ -39,23 +39,6 @@ def rank(v, facts, order):
     return jcc != ('JCC' in facts), pref, num, order.index(v)
 
 
-def twin(v):
-    base, plus, rest = v.partition('+')
-    return base.removesuffix('_jcc') + plus + rest
-
-
-def tau2(rows):
-    got, num, den = {}, 0.0, 0
-    for ref, ch, d, se in rows:
-        if twin(ref) == twin(ch):
-            num, den = num + d * d - se * se, den + 1
-        elif (ref, twin(ch)) in got:
-            e, s = got[(ref, twin(ch))]
-            num, den = num + (d - e) ** 2 - se * se - s * s, den + 2
-        got[(ref, twin(ch))] = (d, se)
-    return max(num / den, 0.0) if den else 0.0
-
-
 def solve(names, rows):
     at = {n: i for i, n in enumerate(names[1:])}
     k = len(at)
@@ -105,7 +88,7 @@ class Tournament:
     def __init__(self, units, able, wins, order, paths, facts, res):
         self.wins = collections.defaultdict(list)
         self.order, self.paths = {}, collections.defaultdict(list)
-        self.facts, self.res, self.pooled, self.tau = facts, res, {}, {}
+        self.facts, self.res, self.pooled = facts, res, {}
         for u in sorted(units, key=lambda u: (u.start, u.name)):
             for slot, winner in getattr(u, wins).items():
                 if slot in fleet.SETTINGS or winner.split('+')[0] in able.get(slot, ()):
@@ -121,12 +104,11 @@ class Tournament:
         for r in self.paths[slot]:
             if len(r) > 9 and r[1] in order and r[2] in order:
                 runs[r[0]].append((r[1], r[2], 100 * math.log1p(r[4] / 100), r[9]))
-        self.tau[slot] = {u: math.sqrt(tau2(rs)) for u, rs in runs.items()}
         z = statistics.NormalDist().inv_cdf(1 - 0.05 / (len(order) - 1) / LOOKS)
         floor = 100 * math.log1p(self.res)
         rows, close, best = [], None, None
         for u, rs in runs.items():
-            rows += [(ref, ch, d, math.hypot(se, self.tau[slot][u])) for ref, ch, d, se in rs]
+            rows += rs
             got = reach(order, rows)
             if not got:
                 continue

@@ -2164,7 +2164,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 34
+#define PLAN_VERSION 36
 
 static time_t plan_t0;
 
@@ -2631,6 +2631,20 @@ static void host_facts(int cpu, unsigned type, int allowed) {
     fact("glibc.facts", "{%s}", v);
 }
 
+static void twin_of(const char *v, char *out, size_t cap) {
+    const char *plus = strchr(v, '+');
+    size_t l = plus ? (size_t)(plus - v) : strlen(v);
+    int jcc = l > 4 && !strncmp(v + l - 4, "_jcc", 4);
+    snprintf(out, cap, "%.*s%s%s", (int)(jcc ? l - 4 : l), v, jcc ? "" : "_jcc", plus ? plus : "");
+}
+
+static int twin_unwanted(const char *v) {
+    const char *plus = strchr(v, '+');
+    size_t l = plus ? (size_t)(plus - v) : strlen(v);
+    int jcc = l > 4 && !strncmp(v + l - 4, "_jcc", 4);
+    return jcc != ((ours_host() & STR_JCC) != 0);
+}
+
 static const size_t PROBES[] = {2048, 4096, 8192, 16384};
 #define NPROBES ((int)(sizeof PROBES / sizeof *PROBES))
 
@@ -2663,7 +2677,26 @@ static int grid_candidates(int f, unsigned c, Kernel *ks) {
         }
     }
 
-    return nk;
+    int *drop = calloc((size_t)nk + 1, sizeof *drop), kept = 0;
+    CHECK(drop);
+
+    for (int k = 0; k < nk; k++) {
+        char tw[96];
+        twin_of(ks[k].name, tw, sizeof tw);
+
+        for (int j = 0; j < nk && !drop[k]; j++) {
+            drop[k] = !strcmp(ks[j].name, tw) && twin_unwanted(ks[k].name);
+        }
+    }
+
+    for (int k = 0; k < nk; k++) {
+        if (!drop[k]) {
+            ks[kept++] = ks[k];
+        }
+    }
+
+    free(drop);
+    return kept;
 }
 
 #define GRID_TO 23
@@ -2894,7 +2927,8 @@ static int tournament(const Arms *a, int m, char (*names)[96], const char *ab, c
     return pick;
 }
 
-static int plan_cpus[8], plan_ncpus = 1;
+#define T_MAXCPUS 256
+static int plan_cpus[T_MAXCPUS], plan_ncpus = 1;
 static const char *workers_spec;
 
 static int cpu_topo(int cpu, const char *what) {
@@ -2903,40 +2937,53 @@ static int cpu_topo(int cpu, const char *what) {
     return read_line(path, 0, v, sizeof v) ? atoi(v) : -1;
 }
 
+static long cache_of(int cpu, int index, const char *what) {
+    char path[128], v[32];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cache/index%d/%s", cpu, index, what);
+
+    if (!read_line(path, 0, v, sizeof v)) {
+        return -1;
+    }
+
+    char *end;
+    long x = strtol(v, &end, 10);
+    return *end == 'K' ? x << 10 : *end == 'M' ? x << 20 : x;
+}
+
 static void plan_workers(int main_cpu, const int *all, int n) {
-    int pkg = cpu_topo(main_cpu, "physical_package_id"), core = cpu_topo(main_cpu, "core_id"), used[8];
+    int pkg = cpu_topo(main_cpu, "physical_package_id");
+    long l3 = cache_of(main_cpu, 3, "id");
+    unsigned type = core_type(main_cpu);
     plan_cpus[0] = main_cpu;
     plan_ncpus = 1;
-    used[0] = pkg;
 
     if (workers_spec) {
-        char buf[256], *sv;
+        char buf[4096], *sv;
         snprintf(buf, sizeof buf, "%s", workers_spec);
 
-        for (char *w = strtok_r(buf, ",", &sv); w && plan_ncpus < 8; w = strtok_r(0, ",", &sv)) {
+        for (char *w = strtok_r(buf, ",", &sv); w && plan_ncpus < T_MAXCPUS; w = strtok_r(0, ",", &sv)) {
             plan_cpus[plan_ncpus++] = atoi(w);
         }
-
-        return;
     }
 
-    for (int i = 0; i < n && plan_ncpus < 8 && pkg >= 0; i++) {
-        int p = cpu_topo(all[i], "physical_package_id"), seen = 0;
+    for (int i = 0; i < n && plan_ncpus < T_MAXCPUS && !workers_spec; i++) {
+        int c = all[i], p = cpu_topo(c, "physical_package_id"), same = c == main_cpu;
 
-        for (int j = 0; j < plan_ncpus; j++) {
-            seen |= used[j] == p;
+        for (int j = 0; j < plan_ncpus && !same; j++) {
+            same = cpu_topo(plan_cpus[j], "physical_package_id") == p && cpu_topo(plan_cpus[j], "core_id") == cpu_topo(c, "core_id");
         }
 
-        if (!seen && cpu_topo(all[i], "core_id") == core) {
-            used[plan_ncpus] = p;
-            plan_cpus[plan_ncpus++] = all[i];
+        if (!same && (p != pkg || cache_of(c, 3, "id") == l3) && core_type(c) == type) {
+            plan_cpus[plan_ncpus++] = c;
         }
     }
+
+    CHECK(!pin(main_cpu));
 }
 
 static void shared_decisions(int n, void (*one)(void *ctx, int i), void (*localize)(void *ctx), void *ctx) {
-    FILE *tf[8];
-    pid_t pids[8];
+    FILE *tf[T_MAXCPUS];
+    pid_t pids[T_MAXCPUS];
     fflush(stdout);
 
     for (int w = 1; w < plan_ncpus; w++) {
@@ -3091,31 +3138,11 @@ static int slot_wanted(const char *slot) {
     return 0;
 }
 
-static long cache_of(int cpu, int index, const char *what) {
-    char path[128], v[32];
-    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cache/index%d/%s", cpu, index, what);
-
-    if (!read_line(path, 0, v, sizeof v)) {
-        return -1;
-    }
-
-    char *end;
-    long x = strtol(v, &end, 10);
-    return *end == 'K' ? x << 10 : *end == 'M' ? x << 20 : x;
-}
-
-static int grid_base;
-
-static void grid_one_large(void *unused, int i) {
-    grid_one(unused, grid_base + i);
-}
 
 static void grid(void) {
     Kernel *ks = calloc(T_MAXARMS, sizeof *ks);
     CHECK(ks);
     grid_nslots = 0;
-    long l2 = cache_of(plan_cpus[0], 2, "size");
-    int large[STR_CLASSES * NFAM][2], nlarge = 0;
 
     for (int f = 0; f < NFAM; f++) {
         for (unsigned c = GRID_FROM; c <= GRID_TO; c++) {
@@ -3123,52 +3150,16 @@ static void grid(void) {
             snprintf(name, sizeof name, "%s.%u", FAMN[f], c);
 
             if (slot_wanted(name) && grid_candidates(f, c, ks) >= 2) {
-                long bytes = (!strcmp(FAMN[f], "fill") || !strcmp(FAMN[f], "chr") ? 1l : 2l) << (c + 1);
-
-                if (l2 > 0 && 2 * bytes > l2) {
-                    large[nlarge][0] = f;
-                    large[nlarge++][1] = (int)c;
-                } else {
-                    grid_slots[grid_nslots][0] = f;
-                    grid_slots[grid_nslots++][1] = (int)c;
-                }
+                grid_slots[grid_nslots][0] = f;
+                grid_slots[grid_nslots++][1] = (int)c;
             }
         }
     }
 
     free(ks);
     fact("grid.bytes", "%zu", GRID_BYTES);
-    fact("grid.test", "each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
-    int nsmall = grid_nslots, keep[8], nkeep = 0, cpus[8], ncpus = plan_ncpus;
-    memcpy(cpus, plan_cpus, sizeof cpus);
-
-    for (int w = 0; w < plan_ncpus; w++) {
-        long id = cache_of(plan_cpus[w], 3, "id"), shared = 0;
-
-        for (int k = 0; k < nkeep; k++) {
-            shared |= id >= 0 && cache_of(keep[k], 3, "id") == id && cpu_topo(keep[k], "physical_package_id") == cpu_topo(plan_cpus[w], "physical_package_id");
-        }
-
-        if (!shared) {
-            keep[nkeep++] = plan_cpus[w];
-        }
-    }
-
-    fact("grid.alone", "%d slots of more than half the L2 (%ld bytes) on %d of %d workers, one an L3", nlarge, l2, nkeep, plan_ncpus);
-    shared_decisions(nsmall, grid_one, 0, 0);
-
-    for (int i = 0; i < nlarge; i++) {
-        grid_slots[nsmall + i][0] = large[i][0];
-        grid_slots[nsmall + i][1] = large[i][1];
-    }
-
-    grid_nslots = nsmall + nlarge;
-    grid_base = nsmall;
-    memcpy(plan_cpus, keep, sizeof keep);
-    plan_ncpus = nkeep;
-    shared_decisions(nlarge, grid_one_large, 0, 0);
-    memcpy(plan_cpus, cpus, sizeof cpus);
-    plan_ncpus = ncpus;
+    fact("grid.test", "of twins X and X_jcc only the one the CPU wants (X_jcc with STR_JCC); each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
+    shared_decisions(grid_nslots, grid_one, 0, 0);
 }
 
 typedef struct {
@@ -3453,6 +3444,26 @@ static void slot_tournament(const Workload *w) {
         }
     }
 
+    int *gone = calloc((size_t)nc + 1, sizeof *gone), kept = 0;
+    CHECK(gone);
+
+    for (int i = 0; i < nc; i++) {
+        char tw[96];
+        twin_of(cs[i].value, tw, sizeof tw);
+
+        for (int j = 0; j < nc && !gone[i]; j++) {
+            gone[i] = !strcmp(cs[j].slot, cs[i].slot) && !strcmp(cs[j].value, tw) && twin_unwanted(cs[i].value);
+        }
+    }
+
+    for (int i = 0; i < nc; i++) {
+        if (!gone[i]) {
+            cs[kept++] = cs[i];
+        }
+    }
+
+    free(gone);
+    nc = kept;
     static SlotCand dc[T_MAXARMS];
     static int dstart[512], dcount[512];
     int nd = 0;
@@ -3499,7 +3510,7 @@ static void slot_tournament(const Workload *w) {
         out("%s\n", line);
     }
 
-    fact("slots.test", "each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_TRACE * 100, RES_TRACE * 100);
+    fact("slots.test", "of twins X and X_jcc only the one the CPU wants (X_jcc with STR_JCC); each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_TRACE * 100, RES_TRACE * 100);
     SlotCtx ctx = {cut, ncut, iters, ssz, dsz, src, image, 0, 0, sorted, 0};
     slot_decisions.start = dstart;
     slot_decisions.count = dcount;
