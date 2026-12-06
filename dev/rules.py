@@ -232,7 +232,7 @@ def why(root=ROOT):
         'bytes the pick of its tournaments on the grid, all the runs of a kind at once: each paired comparison of each run an equation, the cost '
         'of the challenger less the cost of the leader its log ratio, of weight 1/SE^2, the costs by least squares; of the candidates within the '
         'resolution or Holm\'s z standard errors of the fastest the first by the CPU\'s facts (a _jcc twin only with STR_JCC, evex512 before evex '
-        'only with STR_ZMM, wider before narrower, smaller thresholds), then the first in the order; of runs without standard errors the pick of most')
+        'only with STR_ZMM, wider before narrower, smaller thresholds), then the first in the order; the runs added one by one in the order they started, a candidate becomes close within half the resolution and stays close up to one and a half; of runs without standard errors the pick of most')
     for kind in kinds:
         config = next(c for c in configs if kind in c['kinds'])
         say('=' * 110)

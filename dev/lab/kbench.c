@@ -2509,7 +2509,12 @@ static int choose_cpus(int *chosen, unsigned *types) {
 
 static void host_facts(int cpu, unsigned type, int allowed) {
     struct utsname u;
+    struct tm tm;
+    time_t now = time(0);
     char v[8192];
+
+    strftime(v, sizeof v, "%Y-%m-%dT%H:%M:%SZ", gmtime_r(&now, &tm));
+    fact("start", "%s", v);
 
     if (!uname(&u)) {
         fact("uname", "%s %s %s %s", u.sysname, u.release, u.version, u.machine);

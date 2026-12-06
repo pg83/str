@@ -19,6 +19,7 @@ def large(slot):
 
 UNITS = ('sse2', 'rep', 'sse42', 'avx2', 'evex', 'evex512')
 LOOKS = 5
+HYSTERESIS = 0.5
 
 
 def cand_facts(v):
@@ -84,13 +85,28 @@ def solve(names, rows):
     return cost, lambda i, j: inv(i, i) + inv(j, j) - 2 * inv(i, j)
 
 
+def reach(order, rows):
+    names, edges = [order[0]], collections.defaultdict(set)
+    for ref, ch, _, _ in rows:
+        edges[ref].add(ch)
+        edges[ch].add(ref)
+    for n in names:
+        names += [m for m in order if m in edges[n] and m not in names]
+    got = solve(names, [r for r in rows if r[0] in names]) if len(names) > 1 else None
+    if not got:
+        return None
+    cost, var = got
+    best = min(names, key=cost.get)
+    return best, {n: (cost[n] - cost[best], math.sqrt(max(var(n, best), 0))) for n in names}
+
+
 class Tournament:
 
     def __init__(self, units, able, wins, order, paths, facts, res):
         self.wins = collections.defaultdict(list)
         self.order, self.paths = {}, collections.defaultdict(list)
         self.facts, self.res, self.pooled, self.tau = facts, res, {}, {}
-        for u in units:
+        for u in sorted(units, key=lambda u: (u.start, u.name)):
             for slot, winner in getattr(u, wins).items():
                 if slot in fleet.SETTINGS or winner.split('+')[0] in able.get(slot, ()):
                     self.wins[slot].append(winner)
@@ -106,26 +122,21 @@ class Tournament:
             if len(r) > 9 and r[1] in order and r[2] in order:
                 runs[r[0]].append((r[1], r[2], 100 * math.log1p(r[4] / 100), r[9]))
         self.tau[slot] = {u: math.sqrt(tau2(rs)) for u, rs in runs.items()}
-        rows = [(ref, ch, d, math.hypot(se, self.tau[slot][u])) for u, rs in runs.items() for ref, ch, d, se in rs]
-        names, edges = [order[0]], collections.defaultdict(set)
-        for ref, ch, _, _ in rows:
-            edges[ref].add(ch)
-            edges[ch].add(ref)
-        for n in names:
-            names += [m for m in order if m in edges[n] and m not in names]
-        got = solve(names, [r for r in rows if r[0] in names]) if len(names) > 1 else None
-        if not got:
-            return None
-        cost, var = got
-        best = min(names, key=cost.get)
-        alpha = 0.05 / (len(order) - 1) / LOOKS
-        z = statistics.NormalDist().inv_cdf(1 - alpha)
+        z = statistics.NormalDist().inv_cdf(1 - 0.05 / (len(order) - 1) / LOOKS)
         floor = 100 * math.log1p(self.res)
-        close = {n: (cost[n] - cost[best], math.sqrt(max(var(n, best), 0))) for n in names}
-        close = {n: v for n, v in close.items() if v[0] <= max(floor, z * v[1])}
-        pick = min(close, key=lambda n: rank(n, self.facts, order))
+        rows, close, best = [], None, None
+        for u, rs in runs.items():
+            rows += [(ref, ch, d, math.hypot(se, self.tau[slot][u])) for ref, ch, d, se in rs]
+            got = reach(order, rows)
+            if not got:
+                continue
+            best, est = got
+            lo, hi = (floor, floor) if close is None else (floor * (1 - HYSTERESIS), floor * (1 + HYSTERESIS))
+            close = {n: (d, s) for n, (d, s) in est.items() if d <= max(lo, z * s) or n in (close or ()) and d <= max(hi, z * s)}
+        if not close:
+            return None
         self.pooled[slot] = (best, close, len(rows), len(runs))
-        return pick
+        return min(close, key=lambda n: rank(n, self.facts, order))
 
     def choose(self):
         picks, settings = {}, {}

@@ -59,6 +59,7 @@ class Unit:
                 for k in range(int(span.split('-')[0]), int(span.split('-')[-1]) + 1):
                     self.table['%s.%d' % (family, k)] = fn
         self.params = dict(kv.split('=') for kv in f.get('ours.params', '').split(';') if '=' in kv)
+        self.start = f.get('start', '')
         self.build = run.build or ''
         self.commit = BUILDS.get(self.build, {}).get('commit', '?')
         slot = lambda key: '%s.%d' % key
