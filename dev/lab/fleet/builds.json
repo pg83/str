@@ -1,7 +1,0 @@
-{
- "libstr:15e237dc6a5a kbench.c:28d3ba296b7e kl.h:54dd30233876 workload.c:05944ca0e821 counts.h:0263eadf867d lab.py:8122dbc99ba4 parts.py:c2616d760a4f": {
-  "commit": "9dd894d+",
-  "note": "plan 38: the probes time the loop and rep alone, no non-temporal way; the grid reads each call's destination a byte a line right after the call; eight runs a machine under the load of a worker on every core",
-  "changed": []
- }
-}

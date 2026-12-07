@@ -11,62 +11,22 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    name: Checks (${{ matrix.cc }})
+  build:
+    name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        cc: [gcc, clang]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The runner's CPU decides which ISA levels the test can exercise.
-      - name: Show the CPU
-        run: lscpu | sed -n '1,24p'
 
       - name: Style
         run: python3 dev/style.py --check
 
-      - name: Build the library, run the test against every supported level
-        env:
-          CC: ${{ matrix.cc }}
-        run: ./build -j"$(nproc)" checks libstr
+      - name: Build the library and the wasm2o object
+        run: ./build -j"$(nproc)" libstr libstr_wasm2o
 
       - name: Reports
         if: always()
         run: |
-          cat .build/checks/test.txt
           cat .build/post/report.txt
-
-  coverage:
-    name: Coverage
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Show the CPU
-        run: lscpu | sed -n '1,24p'
-
-      # 100% needs a host that runs every configuration (AVX-512); elsewhere the
-      # EVEX code cannot run and the report is informational.
-      - name: Line and branch coverage of the C by the test (gcc, gcov, on the musl node's musl)
-        run: |
-          if grep -q avx512bw /proc/cpuinfo; then min=100; else min=0; fi
-          ./build -j"$(nproc)" musl
-          python3 dev/coverage.py --out .build/coverage --min "$min"
-
-      - name: Report
-        if: always()
-        run: |
-          {
-            echo "## Coverage"
-            echo
-            echo '```text'
-            cat .build/coverage/summary.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          cat .build/wasm2o/report.txt

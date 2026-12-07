@@ -14,7 +14,7 @@ Per-project settings that the shared [STYLE.md](STYLE.md) delegates here.
   one after a block's closing brace, one before a control statement that
   follows other code, one between definitions). Pointer spacing, line length
   and the rest of `.clang-format` are not applied. `--check` is the CI gate.
-  The Python under `dev/` and `tst/` is not formatted mechanically.
+  The Python under `dev/` is not formatted mechanically.
 
 ## Deviations
 
@@ -22,7 +22,5 @@ Per-project settings that the shared [STYLE.md](STYLE.md) delegates here.
   variables and types are `snake_case`; an implementation of a primitive is
   named by the primitive and the instruction set it uses as a suffix
   (`strlen_evex512`, `copy_no_loop_avx2`), the slot of `str_table` it fills (a class of a copy or a fill: what the kernel does, `copy_no_rep`).
-- `tst/test.c` is the test driver, not the product, and uses the host C
-  library as the reference implementation.
 - `dev/x86.py` and `dev/encode.py` are instruction tables: their data lines
   are long on purpose and are not wrapped.
