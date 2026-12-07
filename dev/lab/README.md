@@ -12,7 +12,7 @@ ix run lib/c bld/compiler -- ./build lab            # .build/lab/kbench, .build/
 .build/lab/kbench --validate-only --jobs 12
 sudo .build/lab/kbench --cpu 2 --auto > plan.txt    # 1. slots: every slot by a tournament (the plan)
 sudo .build/lab/kbench --cpu 2 --slots memcmp,fill.8 > s.txt   #    the same, these slots only
-sudo .build/lab/kbench --cpu 2 --traces memcmp      # 2. traces: memcmp's kernels on memcmp's trace, a tournament, each one's counters
+sudo .build/lab/kbench --cpu 2 --traces memcmp      # 2. traces: memcmp's kernels on memcmp's trace, a tournament under load, each one's counters
 dev/lab/run.py --tag t1 -- --traces memcmp,strlen   #    on local, lab2, lab3 at once: .lab/t1/<host>/, the lab hosts' clock held
 dev/lab/accept.py run --tag a1                      # 3. acceptance: ours against glibc on the mixed trace under load, every host
 dev/lab/accept.py report --tag a1
@@ -117,8 +117,18 @@ caches all of it by content.
      KW lines); after the tournament each kernel once more on a fresh
      mapping with the counters on (KC: ns, cycles, instructions,
      branch-misses and L1D load misses a call; a counter the host refuses
-     is left out). Only the kernels of the functions asked for are
-     validated. It is where a new kernel is judged first;
+     is left out). It runs under the load of that same trace through the
+     table as it ships (`ours/CONFIG.t`, the leader if `--kernels` left the
+     table out) on every other core the plan's workers would take, the KK
+     line's fourth field how many; the counters are the measured core's own
+     (perf_event_attr.inherit is off, and the load's processes open none).
+     Only the kernels of the functions asked for are validated. It is where
+     a new kernel is judged first, and the acceptance has measured what an
+     idle machine hides: on lab2 our memcpy is 2.26% faster than glibc's
+     alone and 6.59% slower under load, both decided. The load does not
+     move every verdict: on the Zen 5 glibc's __strnlen_evex512 wins
+     strnlen's tournament either way, 7.17 ns a call against our table's
+     7.76 under load and 7.12 against 8.06 alone;
   3. **acceptance** (`--ab`, which `accept.py` runs): ours as the host's
      configuration against glibc as dispatched on the full mixed trace, a
      process a run (`--once`), net of the stand, under the load of the same

@@ -1860,7 +1860,7 @@ static double ab_flips(const double *v, int n, double sign, uint64_t seed) {
 }
 
 static const char *once_table, *ab_trace_path;
-static int ab_cpu = -1, ab_all[1024], ab_nall;
+static int ab_cpu = -1, load_all[1024], load_nall, load_cpu;
 
 static void once_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
     Table *x = 0, *stand = 0;
@@ -1949,8 +1949,24 @@ static double ab_child(const char *name, const char *table, double *stand) {
     return x;
 }
 
-static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus);
-static void ab_unload(const pid_t *pids, const int *cpus, int n);
+static int load_cores(const char *what, void (*work)(void *), void *ctx, int main_cpu, pid_t *pids, int *cpus);
+static void load_release(const pid_t *pids, const int *cpus, int n);
+
+typedef struct {
+    const char *name;
+    Table *const *side;
+} AbLoad;
+
+static void ab_load(void *p) {
+    AbLoad *a = p;
+    double stand;
+    ab_cpu = load_cpu;
+    reseed("ab,load,%s,%d", a->name, load_cpu);
+
+    for (;;) {
+        ab_child(a->name, a->side[rnd() & 1]->name, &stand);
+    }
+}
 
 static void ab_trace(const char *name, const Rec *recs, uint64_t count) {
     enum { MIN_RUNS = 30, MAX_RUNS = 120 };
@@ -1991,7 +2007,8 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count) {
     double alpha = 0.05 / nlooks;
     reseed("ab,%s", name);
     pid_t pids[1024];
-    int cpus[1024], nload = ab_load(name, side, pids, cpus);
+    AbLoad load = {name, side};
+    int cpus[1024], nload = load_cores("the same A/B", ab_load, &load, ab_cpu, pids, cpus);
     out("ABK,%s,%s,%s,%d,%g,noop,%d\n", name, side[0]->name, side[1]->name, nlooks, alpha, nload);
 
     double sum[2] = {0, 0}, stands = 0;
@@ -2033,7 +2050,7 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count) {
         }
     }
 
-    ab_unload(pids, cpus, nload);
+    load_release(pids, cpus, nload);
 }
 
 static const char *tfilter;
@@ -2978,10 +2995,10 @@ static void plan_workers(int main_cpu, const int *all, int n) {
     CHECK(!pin(main_cpu));
 }
 
-static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus) {
+static int load_cores(const char *what, void (*work)(void *), void *ctx, int main_cpu, pid_t *pids, int *cpus) {
     pid_t parent = getpid();
     int n = 0;
-    plan_workers(ab_cpu, ab_all, ab_nall);
+    plan_workers(main_cpu, load_all, load_nall);
     fflush(stdout);
     fflush(stderr);
 
@@ -2998,14 +3015,10 @@ static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus)
             }
 
             CHECK(freopen("/dev/null", "w", stdout));
-            ab_cpu = plan_cpus[w];
-            CHECK(!pin(ab_cpu));
-            reseed("ab,load,%s,%d", name, ab_cpu);
-            double stand;
-
-            for (;;) {
-                ab_child(name, side[rnd() & 1]->name, &stand);
-            }
+            load_cpu = plan_cpus[w];
+            CHECK(!pin(load_cpu));
+            work(ctx);
+            _exit(0);
         }
 
         setpgid(pid, pid);
@@ -3013,7 +3026,7 @@ static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus)
         cpus[n++] = plan_cpus[w];
     }
 
-    fprintf(stderr, "load: the same A/B on %d cores beside cpu %d:", n, ab_cpu);
+    fprintf(stderr, "load: %s on %d cores beside cpu %d:", what, n, main_cpu);
 
     for (int i = 0; i < n; i++) {
         fprintf(stderr, " %d", cpus[i]);
@@ -3023,7 +3036,7 @@ static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus)
     return n;
 }
 
-static void ab_unload(const pid_t *pids, const int *cpus, int n) {
+static void load_release(const pid_t *pids, const int *cpus, int n) {
     for (int i = 0; i < n; i++) {
         kill(-pids[i], SIGKILL);
     }
@@ -3033,7 +3046,7 @@ static void ab_unload(const pid_t *pids, const int *cpus, int n) {
         CHECK(waitpid(pids[i], &status, 0) == pids[i]);
 
         if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
-            fprintf(stderr, "kbench: the load on cpu %d stopped before the A/B did\n", cpus[i]);
+            fprintf(stderr, "kbench: the load on cpu %d stopped before the measurement did\n", cpus[i]);
         }
     }
 }
@@ -3687,6 +3700,26 @@ static double kernel_arm(void *p, int arm) {
     return kernel_replays(x, arm, x->iters);
 }
 
+typedef struct {
+    const KernelCtx *x;
+    const Kernel *k;
+} TraceLoad;
+
+static void kernel_load(void *p) {
+    const TraceLoad *t = p;
+    KernelCtx own = *t->x;
+    kernel_map(&own);
+    install(t->k);
+
+    for (;;) {
+        memcpy(own.dst, own.image, own.reset);
+
+        for (size_t it = 0; it < own.iters; it++) {
+            vsink += trace_run(t->k, own.recs, own.count, own.src, own.dst);
+        }
+    }
+}
+
 static void kernel_counters(KernelCtx *x, int arm, const char *name) {
     const Kernel *k = x->ks[arm];
     char pm[256];
@@ -3777,8 +3810,18 @@ static void kernel_trace(const char *name, int p, const Rec *recs, uint64_t coun
         nk = T_MAXARMS;
     }
 
+    const Kernel *whole = ks[0];
+
+    for (int i = 0; i < NK; i++) {
+        whole = K[i].prim == p && !strcmp(K[i].name, table) ? &K[i] : whole;
+    }
+
+    pid_t pids[1024];
+    TraceLoad load = {&x, whole};
+    int cpus[1024], nload = load_cores(whole == ks[0] ? "the same trace through the leader" : "the same trace through ours",
+                                       kernel_load, &load, ab_cpu, pids, cpus);
     char line[16384];
-    size_t wl = (size_t)snprintf(line, sizeof line, "KK,%s,%" PRIu64 ",%d", name, count, nk);
+    size_t wl = (size_t)snprintf(line, sizeof line, "KK,%s,%" PRIu64 ",%d,%d", name, count, nk, nload);
 
     for (int i = 0; i < nk; i++) {
         snprintf(names[i], sizeof names[i], "%s", ks[i]->name);
@@ -3796,6 +3839,7 @@ static void kernel_trace(const char *name, int p, const Rec *recs, uint64_t coun
         kernel_counters(&x, i, name);
     }
 
+    load_release(pids, cpus, nload);
     kernel_unmap(&x);
     fflush(stdout);
     fprintf(stderr, "trace %s: %d kernels, %ld s\n", name, nk, (long)(time(0) - t0));
@@ -3945,8 +3989,9 @@ static int plan_args(int argc, char **argv) {
 
 static void usage(void) {
     fprintf(stderr, "kbench --auto [--slots SLOTS] [--workers CPUS] [--tty]: every slot by a tournament (the plan), or the slots named (memcmp,fill.8)\n"
-                    "kbench --traces NAMES [--trace FILE|builtin] [--kernels SUBSTRINGS] [--exclude SUBSTRINGS]: each function's kernels on its\n"
-                    "       own trace by a tournament, with the counters of each\n"
+                    "kbench --cpu N --traces NAMES [--trace FILE|builtin] [--kernels SUBSTRINGS] [--exclude SUBSTRINGS] [--workers CPUS]: each\n"
+                    "       function's kernels on its own trace by a tournament, with the counters of each, under the load of the same trace\n"
+                    "       through ours on every other core\n"
                     "kbench --ab --cpu N --trace FILE --traces mixed --tables OURS,OTHER [--workers CPUS]: the acceptance, a process a run, net of\n"
                     "       the stand, under the load of the same A/B on every other core (the workers the plan would take, or CPUS)\n"
                     "kbench --list | --validate-only | --facts [--as HEX] | --write-workload FILE | --licenses\n"
@@ -4106,8 +4151,8 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (ab_mode && cpu < 0) {
-        fprintf(stderr, "kbench: --ab needs --cpu: the A/B runs on that core under the load of the same A/B on every other\n");
+    if (cpu < 0 && !validate_only) {
+        fprintf(stderr, "kbench: --ab and --traces need --cpu: the measurement runs on that core under the load of the same work on every other\n");
         return 2;
     }
 
@@ -4136,7 +4181,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    ab_nall = allowed_cpus(ab_all, 1024);
+    load_nall = allowed_cpus(load_all, 1024);
 
     if (cpu >= 0) {
         CHECK(!pin(cpu));
