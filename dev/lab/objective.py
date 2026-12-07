@@ -98,7 +98,26 @@ class Tournament:
                 self.paths[row[0]].append((u.name,) + tuple(row[1:]))
         self.cands = {slot: self.order[slot] for slot in self.wins}
 
-    def pool(self, slot):
+    def estimate(self, order, machines, allowed):
+        per = []
+        for rows in machines.values():
+            names, edges = [order[0]], collections.defaultdict(set)
+            for ref, ch, _, _ in rows:
+                edges[ref].add(ch)
+                edges[ch].add(ref)
+            for n in names:
+                names += [m for m in order if m in edges[n] and m not in names]
+            got = solve(names, [r for r in rows if r[0] in names]) if len(names) > 1 else None
+            if got:
+                per.append((set(names),) + got)
+        names = [n for n in order if n in allowed and per and all(n in s for s, _, _ in per)]
+        if not names:
+            return None
+        cost = {n: sum(c[n] for _, c, _ in per) / len(per) for n in names}
+        best = min(names, key=cost.get)
+        return best, {n: (cost[n] - cost[best], math.sqrt(max(sum(v(n, best) for _, _, v in per), 0)) / len(per)) for n in names}
+
+    def replay(self, slot, allowed):
         order = self.order[slot]
         runs = collections.defaultdict(list)
         for r in self.paths[slot]:
@@ -106,30 +125,61 @@ class Tournament:
                 runs[r[0]].append((r[1], r[2], 100 * math.log1p(r[4] / 100), r[9]))
         z = statistics.NormalDist().inv_cdf(1 - 0.05 / (len(order) - 1) / LOOKS)
         floor = 100 * math.log1p(self.res)
-        rows, close, best = [], None, None
-        for u, rs in runs.items():
-            rows += rs
-            got = reach(order, rows)
+        machines, close, steps, nrows = collections.defaultdict(list), None, [], 0
+        for i, (u, rows) in enumerate(runs.items()):
+            machines[u.split('~')[0]] += rows
+            nrows += len(rows)
+            got = self.estimate(order, machines, set(allowed))
             if not got:
+                steps.append(None)
                 continue
             best, est = got
-            lo, hi = (floor, floor) if close is None else (floor * (1 - HYSTERESIS), floor * (1 + HYSTERESIS))
-            close = {n: (d, s) for n, (d, s) in est.items() if d <= max(lo, z * s) or n in (close or ()) and d <= max(hi, z * s)}
-        if not close:
-            return None
-        self.pooled[slot] = (best, close, len(rows), len(runs))
-        return min(close, key=lambda n: rank(n, self.facts, order))
+            h = 0 if close is None else HYSTERESIS
+            band = lambda s: max(floor, z * s)
+            close = {n: (d, s) for n, (d, s) in est.items() if d <= (1 - h) * band(s) or n in (close or ()) and d <= (1 + h) * band(s)}
+            steps.append((min(close, key=lambda n: rank(n, self.facts, order)), best, close, est, nrows, i + 1))
+        return steps
+
+    def setting(self, setting, slots, values):
+        allow = lambda s, v: [c for c in self.order[s] if '+%s=' % setting not in c or c.endswith('+%s=%d' % (setting, v))]
+        full = {s: self.replay(s, self.order[s]) for s in slots}
+        by = {v: {s: self.replay(s, allow(s, v)) for s in slots} for v in values}
+        z = statistics.NormalDist().inv_cdf(1 - 0.05 / max(len(values) - 1, 1) / LOOKS)
+        floor = 100 * math.log1p(self.res)
+        close = None
+        for k in range(max(len(st) for st in full.values())):
+            tot, var = dict.fromkeys(values, 0.0), dict.fromkeys(values, 0.0)
+            for v in values:
+                for s in slots:
+                    a, b = by[v][s], full[s]
+                    if k < len(a) and a[k] and k < len(b) and b[k]:
+                        d, se = b[k][3].get(a[k][0], (0.0, 0.0))
+                        tot[v] += d
+                        var[v] += se * se
+            vb = min(values, key=lambda v: (tot[v], v))
+            h = 0 if close is None else HYSTERESIS
+            band = lambda v: max(floor, z * math.sqrt(var[v] + var[vb]))
+            close = {v for v in values if tot[v] - tot[vb] <= (1 - h) * band(v) or v in (close or ()) and tot[v] - tot[vb] <= (1 + h) * band(v)}
+        return min(close), by
 
     def choose(self):
-        picks, settings = {}, {}
-        for slot, winners in self.wins.items():
-            count = collections.Counter(winners)
-            top = max(count.values())
-            order = self.order[slot]
-            picks[slot] = self.pool(slot) or min((w for w in count if count[w] == top), key=lambda w: order.index(w) if w in order else len(order))
+        picks, settings, steps = {}, {}, {}
         for setting, family in fleet.PLACED.items():
-            values = collections.Counter(int(c.split('=')[-1]) for s, c in picks.items() if s.split('.')[0] == family and '+%s=' % setting in c)
-            if values:
-                top = max(values.values())
-                settings[setting] = min(v for v in values if values[v] == top)
+            slots = [s for s in self.wins if s.split('.')[0] == family]
+            values = sorted({int(c.split('=')[-1]) for s in slots for c in self.order[s] if '+%s=' % setting in c})
+            if not values:
+                continue
+            settings[setting], by = self.setting(setting, slots, values)
+            steps.update(by[settings[setting]])
+        for slot, winners in self.wins.items():
+            st = [x for x in (steps[slot] if slot in steps else self.replay(slot, self.order[slot])) if x]
+            if st:
+                pick, best, close, _, nrows, nruns = st[-1]
+                picks[slot] = pick
+                self.pooled[slot] = (best, close, nrows, nruns)
+            else:
+                count = collections.Counter(winners)
+                top = max(count.values())
+                order = self.order[slot]
+                picks[slot] = min((w for w in count if count[w] == top), key=lambda w: order.index(w) if w in order else len(order))
         return picks, settings

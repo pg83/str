@@ -229,10 +229,14 @@ def why(root=ROOT):
     say = lines.append
     say('the configurations: %s' % '; '.join('%s = %s' % (c['name'], ', '.join('{%s}' % ' '.join(k['facts']) for k in c['kinds'])) for c in configs))
     say('each slot below 513 bytes takes the pick of its tournaments on the mixed trace without its calls above 512 bytes, each slot from 513 '
-        'bytes the pick of its tournaments on the grid, all the runs of a kind at once: each paired comparison of each run an equation, the cost '
-        'of the challenger less the cost of the leader its log ratio, of weight 1/SE^2, the costs by least squares; of the candidates within the '
-        'resolution or Holm\'s z standard errors of the fastest the first by the CPU\'s facts (a _jcc twin only with STR_JCC, evex512 before evex '
-        'only with STR_ZMM, wider before narrower, smaller thresholds), then the first in the order; the runs added one by one in the order they started, a candidate becomes close within half the resolution and stays close up to one and a half; of runs without standard errors the pick of most')
+        'bytes the pick of its tournaments on the grid: each paired comparison of each run an equation, the cost of the challenger less the cost '
+        'of the leader its log ratio, of weight 1/SE^2, the costs of each machine by least squares over its runs, the costs of a kind the mean of '
+        'its machines\' with equal weight; of the candidates within the resolution or Holm\'s z standard errors of the fastest the first by the '
+        'CPU\'s facts (a _jcc twin only with STR_JCC, evex512 before evex only with STR_ZMM, wider before narrower, smaller thresholds), then '
+        'the first in the order; the runs added one by one in the order they started, a candidate becomes close within half that bound and stays '
+        'close up to one and a half of it; a probe\'s piece one for its family: for each piece each slot\'s pick with the probe at that piece '
+        'alone, the sum of those picks\' distances to each slot\'s fastest and its standard error, the smallest piece within the resolution or '
+        'z standard errors of the least sum, by the same half and one and a half; of runs without standard errors the pick of most')
     for kind in kinds:
         config = next(c for c in configs if kind in c['kinds'])
         say('=' * 110)
