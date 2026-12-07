@@ -142,7 +142,7 @@ caches all of it by content.
 - Every count of a measurement is fixed before the run (plan 22), in
   counts.h: a trace's replays a run (one count for every kernel and table
   of the trace, chosen once from the Zen 5's run of plan 21 at 2.0 GHz to
-  give the median one there 10 ms) and the grid's bytes a slot (512 MiB).
+  give the median one there 10 ms) and the grid's bytes a slot (32 MiB).
   Each measurement seeds its random order and its inputs from its own
   name, so it is the same wherever and after whatever it runs.
 - **The stand**, the loop over a trace, is in every number: built with
@@ -501,12 +501,16 @@ Runs in the plan's own process (a fresh mapping a run) against a process a
 run: 112 A/As each, 11 and 8 decided, the same spread. The short plan
 (`--quick` then, memcmp's slot and the grid's slots of 513 to 1024 bytes;
 `--slots` names the slots since 2026-12-04) went from 311 to 75 seconds on
-the Zen 5. From plan 31 a grid slot whose buffers take more than half the
-core's L2 (two of 2^(c+1) bytes, one for fill and chr) runs on one worker an
-L3 (sysfs' L3 id and package): on the Zen 5 the slots from 256 KiB run four
-at once on its one L3 and run alone had other winners in 10 slots of 36,
-and on fill[23] fill_nt_avx2 was 28.9% faster than the leader with three
-neighbours and 25.7% slower alone.
+the Zen 5. Every slot of the grid runs on all the workers, the large ones
+too: a slot whose buffers outgrow half the core's L2 (two of 2^(c+1) bytes,
+one for fill and chr) is timed while the other workers time their own slots,
+because that is the load a program's copies and fills meet, and a kernel
+chosen on an idle machine is chosen for a machine no one uses. On the Zen 5
+the slots from 256 KiB run four at once on its one L3, and run alone they
+had other winners in 10 slots of 36: on fill[23] fill_nt_avx2 was 28.9%
+faster than the leader with three neighbours and 25.7% slower alone. The
+loaded figure is the one the table takes; plan 31's rule, a slot past half
+the L2 on one worker an L3, is gone.
 
 The grid: for each family and slot from 513 bytes (copy_no[9]) to 16 MiB
 (copy_no[23]) one sequence of calls from the slot's seed, each call's length
@@ -514,7 +518,7 @@ drawn evenly in the slot and its source's and destination's offsets in their
 pages evenly in 0..4095 (an overlapping copy: the source's offset and the
 distance between the two, evenly in 1..n-1; a compare: two equal runs of
 bytes, so that the kernel reads them whole; a search: bytes without the one
-sought), as many calls as make 512 MiB (counts.h GRID_BYTES, the same for
+sought), as many calls as make 32 MiB (counts.h GRID_BYTES, the same for
 every slot); the probing kernels at 2, 4, 8 and 16 KiB, one setting for all
 their slots, the value most slots' winners have. Until plan 29 every kernel went
 through the sequence once and the least time took the class. The workload
