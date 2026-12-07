@@ -2164,7 +2164,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 37
+#define PLAN_VERSION 38
 
 static time_t plan_t0;
 
@@ -3057,32 +3057,16 @@ static uint64_t grid_use(const u8x *d, size_t n) {
 }
 
 static void grid_pass(const Kernel *x, int f, const GridCall *calls, size_t ncalls) {
-    enum { RING = 8192 };
-    static u8x *ring_p[RING];
-    static size_t ring_n[RING];
-    static long l2 = -1;
     uint64_t acc = 0;
-    size_t head = 0, tail = 0, held = 0, cap = 1;
-
-    if (l2 < 0) {
-        l2 = cache_of(plan_cpus[0], 2, "size");
-    }
-
-    if (ncalls && l2 > 0) {
-        size_t avg = calls[0].n ? calls[0].n : 1;
-        cap = (2 * (size_t)l2 + avg - 1) / avg;
-        cap = cap < 1 ? 1 : cap > RING - 1 ? RING - 1 : cap;
-    }
 
     for (size_t i = 0; i < ncalls; i++) {
         const GridCall *g = &calls[i];
         size_t n = g->n;
-        u8x *used = 0;
 
         if (f == FILLS) {
             u8x *d = grid_at(1, n, g->d & 63);
             vsink += (uintptr_t)((f_set)x->fn)(d, 0x5a, n);
-            used = d;
+            acc += grid_use(d, n);
         } else if (f == CMPS) {
             u8x *s = grid_at(0, n, g->s & 63), *d = grid_at(0, n, g->d & 63);
             vsink += (uintptr_t)((f_kcmp)x->fn)(s, d, n);
@@ -3091,31 +3075,14 @@ static void grid_pass(const Kernel *x, int f, const GridCall *calls, size_t ncal
         } else if (f == 1 || f == 2) {
             size_t lo = g->s < g->d ? g->s : g->d, hi = g->s < g->d ? g->d : g->s;
             u8x *base = grid_at(0, hi - lo + n, lo & 63) - (lo & 63);
-            used = base + (g->d - lo) + (lo & 63);
-            vsink += (uintptr_t)((f_cpy)x->fn)(used, base + (g->s - lo) + (lo & 63), n);
+            u8x *d = base + (g->d - lo) + (lo & 63);
+            vsink += (uintptr_t)((f_cpy)x->fn)(d, base + (g->s - lo) + (lo & 63), n);
+            acc += grid_use(d, n);
         } else {
             u8x *s = grid_at(0, n, g->s & 63), *d = grid_at(1, n, g->d & 63);
             vsink += (uintptr_t)((f_cpy)x->fn)(d, s, n);
-            used = d;
+            acc += grid_use(d, n);
         }
-
-        if (used) {
-            ring_p[head] = used;
-            ring_n[head] = n;
-            head = (head + 1) % RING;
-            held++;
-
-            if (held > cap) {
-                acc += grid_use(ring_p[tail], ring_n[tail]);
-                tail = (tail + 1) % RING;
-                held--;
-            }
-        }
-    }
-
-    for (; held; held--) {
-        acc += grid_use(ring_p[tail], ring_n[tail]);
-        tail = (tail + 1) % RING;
     }
 
     vsink += acc;
@@ -3235,7 +3202,7 @@ static void grid(void) {
 
     free(ks);
     fact("grid.bytes", "%zu", GRID_BYTES);
-    fact("grid.test", "each call at the next place of an area of twice the L3 and at least 64 MiB a worker, its destination read a byte a line in the run once the calls after it have written twice the L2; of twins X and X_jcc only the one the CPU wants (X_jcc with STR_JCC); each candidate against the first in blocks LRRL or RLLR, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
+    fact("grid.test", "each call at the next place of an area of twice the L3 and at least 64 MiB a worker, its destination read a byte a line right after it in the run; of twins X and X_jcc only the one the CPU wants (X_jcc with STR_JCC); each candidate against the first in blocks LRRL or RLLR, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
     shared_decisions(grid_nslots, grid_one, 0, 0);
 }
 

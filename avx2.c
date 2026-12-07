@@ -797,7 +797,7 @@ void *memmove_avx2(void *dst, const void *src, size_t n) {
     return dst;
 }
 
-enum { BY_AROUND, BY_LOOP, BY_REP, BY_WAYS };
+enum { BY_LOOP, BY_REP, BY_WAYS };
 
 static inline unsigned long long fenced_ticks(void) {
     unsigned lo, hi;
@@ -902,15 +902,6 @@ void *fill_nt_avx2(u8 *d, int c, size_t n) {
 static inline void copy_by(int way, u8 *p, u8 *stop, const u8 *s) {
     if (way == BY_REP) {
         rep_movsb(p, s, (size_t)(stop - p));
-    } else if (way == BY_AROUND) {
-        NO_UNROLL
-        for (; p < stop; p += 128, s += 128) {
-            __m256i x0 = load256(s), x1 = load256(s + 32), x2 = load256(s + 64), x3 = load256(s + 96);
-            _mm256_stream_si256((__m256i *)p, x0);
-            _mm256_stream_si256((__m256i *)(p + 32), x1);
-            _mm256_stream_si256((__m256i *)(p + 64), x2);
-            _mm256_stream_si256((__m256i *)(p + 96), x3);
-        }
     } else {
         NO_UNROLL
         for (; p < stop; p += 128, s += 128) {
@@ -956,7 +947,6 @@ void *copy_no_probe_avx2(u8 *d, const u8 *s, size_t n) {
     }
 
     copy_by(way, dp, end, sp);
-    __asm__ volatile("sfence" : : : "memory");
     store256(end, t0);
     store256(end + 32, t1);
     store256(end + 64, t2);
@@ -969,14 +959,6 @@ void *copy_no_probe_avx2(u8 *d, const u8 *s, size_t n) {
 static inline void fill_by(int way, u8 *p, u8 *stop, __m256i v, int c) {
     if (way == BY_REP) {
         rep_stosb(p, c, (size_t)(stop - p));
-    } else if (way == BY_AROUND) {
-        NO_UNROLL
-        for (; p < stop; p += 128) {
-            _mm256_stream_si256((__m256i *)p, v);
-            _mm256_stream_si256((__m256i *)(p + 32), v);
-            _mm256_stream_si256((__m256i *)(p + 64), v);
-            _mm256_stream_si256((__m256i *)(p + 96), v);
-        }
     } else {
         NO_UNROLL
         for (; p < stop; p += 128) {
@@ -1019,7 +1001,6 @@ void *fill_probe_avx2(u8 *d, int c, size_t n) {
     }
 
     fill_by(way, p, end, v, c);
-    __asm__ volatile("sfence" : : : "memory");
     store256(end, v);
     store256(end + 32, v);
     store256(end + 64, v);
