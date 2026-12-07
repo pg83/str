@@ -14,7 +14,7 @@ sudo .build/lab/kbench --cpu 2 --auto > plan.txt    # 1. slots: every slot by a 
 sudo .build/lab/kbench --cpu 2 --slots memcmp,fill.8 > s.txt   #    the same, these slots only
 sudo .build/lab/kbench --cpu 2 --traces memcmp      # 2. traces: memcmp's kernels on memcmp's trace, a tournament, each one's counters
 dev/lab/run.py --tag t1 -- --traces memcmp,strlen   #    on local, lab2, lab3 at once: .lab/t1/<host>/, the lab hosts' clock held
-dev/lab/accept.py run --tag a1                      # 3. acceptance: ours against glibc on the mixed trace, every host
+dev/lab/accept.py run --tag a1                      # 3. acceptance: ours against glibc on the mixed trace under load, every host
 dev/lab/accept.py report --tag a1
 ix run lib/c bld/compiler -- ./build lab_canary     # kernels broken on purpose: every one must be rejected
 dev/lab/fleet.py add ~/res.txt                      # an output of strbench that came back: kept in dev/lab/fleet/ as it is
@@ -121,7 +121,8 @@ caches all of it by content.
      validated. It is where a new kernel is judged first;
   3. **acceptance** (`--ab`, which `accept.py` runs): ours as the host's
      configuration against glibc as dispatched on the full mixed trace, a
-     process a run (`--once`), net of the stand (below).
+     process a run (`--once`), net of the stand, under the load of the same
+     A/B on every other core (below).
 - **Traces** (`workload.py`): every function's trace of the workload and the
   long strspn/strcspn ones, checksums against glibc. strcspn's trace draws
   each call's set of four (`,`, `;`, `=\t`, ` ,;`), so a branch on the set's
@@ -232,7 +233,15 @@ permutation test (every flip up to 20 blocks, 200000 drawn flips past them)
 at 0.05/5 a look says ours faster or slower and stops, or at 120 says the
 same (AB lines, with the difference net of the stand: (ours - glibc) /
 (glibc - S), S the mean of every run's stand; ABB lines every run and stand
-raw). With ours alone in `--tables` it is ours against itself, an A/A. A run
+raw). The A/B runs under load: every other core the grid's workers would
+take (one a physical core of the measured one's type, on its L3 and on every
+other package; `--workers` names them instead) runs the same A/B the while,
+either table at random a run, a process a run, its times thrown away; the
+ABK line ends with how many, and `--ab` wants `--cpu` (`--workers ''` runs it
+alone, to see what the load is worth). Alone is not the machine a library
+runs on: plan 37's memset against glibc was +0.6%, -7.8% and +3.4% alone on
+lab1, lab3 and lab2 and +45.6%, +34.6% and +23.2% with the same A/B on every
+core. With ours alone in `--tables` it is ours against itself, an A/A. A run
 a process: the runs of one process share its memory's placement, and four
 A/Bs of the same binary, one after another, on strcspn's calls of 17 to 32
 bytes with a set of 3 gave +11.7% (decided slower), -2.8%, -4.7% (decided

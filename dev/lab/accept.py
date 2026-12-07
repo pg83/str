@@ -45,8 +45,10 @@ def cmd_report(args):
             print('%s: no A/B' % path.parent.name)
             continue
         last = looks[-1]
-        print('%s, the %s trace net of %s, %s (left) against %s (right): %s after %s runs a side; ours against glibc %+.2f%%'
-              % (path.parent.name, head[1], head[6], head[2], head[3], last[6] if last[6] != '-' else 'undecided', last[2], float(last[3])))
+        load = 'the same A/B on %s other cores' % head[7] if len(head) > 7 and head[7] != '0' else 'no load'
+        print('%s, the %s trace net of %s under %s, %s (left) against %s (right): %s after %s runs a side; ours against glibc %+.2f%%'
+              % (path.parent.name, head[1], head[6], load, head[2], head[3], last[6] if last[6] != '-' else 'undecided', last[2],
+                 float(last[3])))
         for x in looks:
             print('   %4s runs: %+.3f%%, p(ours faster) %s, p(ours slower) %s' % (x[2], float(x[3]), x[4], x[5]))
     return 0

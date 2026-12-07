@@ -104,6 +104,12 @@ static int pin(int cpu) {
     return (int)r;
 }
 
+static void die_with_parent(void) {
+    long r;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(157), "D"(1), "S"(SIGKILL) : "rcx", "r11", "memory");
+    (void)r;
+}
+
 static void cpuid(unsigned leaf, unsigned sub, unsigned r[4]) {
     __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
 }
@@ -1854,7 +1860,7 @@ static double ab_flips(const double *v, int n, double sign, uint64_t seed) {
 }
 
 static const char *once_table, *ab_trace_path;
-static int ab_cpu = -1;
+static int ab_cpu = -1, ab_all[1024], ab_nall;
 
 static void once_trace(const char *name, const Rec *recs, uint64_t count, u8x *src, u8x *dst, const u8x *image, size_t dsz) {
     Table *x = 0, *stand = 0;
@@ -1943,6 +1949,9 @@ static double ab_child(const char *name, const char *table, double *stand) {
     return x;
 }
 
+static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus);
+static void ab_unload(const pid_t *pids, const int *cpus, int n);
+
 static void ab_trace(const char *name, const Rec *recs, uint64_t count) {
     enum { MIN_RUNS = 30, MAX_RUNS = 120 };
     Table *side[2] = {0, 0};
@@ -1981,7 +1990,9 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count) {
     looks[nlooks++] = MAX_RUNS;
     double alpha = 0.05 / nlooks;
     reseed("ab,%s", name);
-    out("ABK,%s,%s,%s,%d,%g,noop\n", name, side[0]->name, side[1]->name, nlooks, alpha);
+    pid_t pids[1024];
+    int cpus[1024], nload = ab_load(name, side, pids, cpus);
+    out("ABK,%s,%s,%s,%d,%g,noop,%d\n", name, side[0]->name, side[1]->name, nlooks, alpha, nload);
 
     double sum[2] = {0, 0}, stands = 0;
 
@@ -2021,6 +2032,8 @@ static void ab_trace(const char *name, const Rec *recs, uint64_t count) {
             break;
         }
     }
+
+    ab_unload(pids, cpus, nload);
 }
 
 static const char *tfilter;
@@ -2732,7 +2745,6 @@ static size_t grid_calls(int f, unsigned c, GridCall *calls, size_t cap, size_t 
     return ncalls;
 }
 
-
 typedef struct {
     void *ctx;
     void (*block)(void *ctx, int leader);
@@ -2966,6 +2978,66 @@ static void plan_workers(int main_cpu, const int *all, int n) {
     CHECK(!pin(main_cpu));
 }
 
+static int ab_load(const char *name, Table *const *side, pid_t *pids, int *cpus) {
+    pid_t parent = getpid();
+    int n = 0;
+    plan_workers(ab_cpu, ab_all, ab_nall);
+    fflush(stdout);
+    fflush(stderr);
+
+    for (int w = 1; w < plan_ncpus; w++) {
+        pid_t pid = fork();
+        CHECK(pid >= 0);
+
+        if (!pid) {
+            setpgid(0, 0);
+            die_with_parent();
+
+            if (getppid() != parent) {
+                _exit(0);
+            }
+
+            CHECK(freopen("/dev/null", "w", stdout));
+            ab_cpu = plan_cpus[w];
+            CHECK(!pin(ab_cpu));
+            reseed("ab,load,%s,%d", name, ab_cpu);
+            double stand;
+
+            for (;;) {
+                ab_child(name, side[rnd() & 1]->name, &stand);
+            }
+        }
+
+        setpgid(pid, pid);
+        pids[n] = pid;
+        cpus[n++] = plan_cpus[w];
+    }
+
+    fprintf(stderr, "load: the same A/B on %d cores beside cpu %d:", n, ab_cpu);
+
+    for (int i = 0; i < n; i++) {
+        fprintf(stderr, " %d", cpus[i]);
+    }
+
+    fprintf(stderr, "\n");
+    return n;
+}
+
+static void ab_unload(const pid_t *pids, const int *cpus, int n) {
+    for (int i = 0; i < n; i++) {
+        kill(-pids[i], SIGKILL);
+    }
+
+    for (int i = 0; i < n; i++) {
+        int status;
+        CHECK(waitpid(pids[i], &status, 0) == pids[i]);
+
+        if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
+            fprintf(stderr, "kbench: the load on cpu %d stopped before the A/B did\n", cpus[i]);
+        }
+    }
+}
+
 static void shared_decisions(int n, void (*one)(void *ctx, int i), void (*localize)(void *ctx), void *ctx) {
     FILE *tf[T_MAXCPUS];
     pid_t pids[T_MAXCPUS];
@@ -3181,7 +3253,6 @@ static int slot_wanted(const char *slot) {
 
     return 0;
 }
-
 
 static void grid(void) {
     Kernel *ks = calloc(T_MAXARMS, sizeof *ks);
@@ -3876,7 +3947,8 @@ static void usage(void) {
     fprintf(stderr, "kbench --auto [--slots SLOTS] [--workers CPUS] [--tty]: every slot by a tournament (the plan), or the slots named (memcmp,fill.8)\n"
                     "kbench --traces NAMES [--trace FILE|builtin] [--kernels SUBSTRINGS] [--exclude SUBSTRINGS]: each function's kernels on its\n"
                     "       own trace by a tournament, with the counters of each\n"
-                    "kbench --ab --trace FILE --traces mixed --tables OURS,OTHER: the acceptance, a process a run, net of the stand\n"
+                    "kbench --ab --cpu N --trace FILE --traces mixed --tables OURS,OTHER [--workers CPUS]: the acceptance, a process a run, net of\n"
+                    "       the stand, under the load of the same A/B on every other core (the workers the plan would take, or CPUS)\n"
                     "kbench --list | --validate-only | --facts [--as HEX] | --write-workload FILE | --licenses\n"
                     "       and with each: [--cpu N] [--jobs J] [--meta FILE]\n");
     exit(2);
@@ -4034,6 +4106,11 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (ab_mode && cpu < 0) {
+        fprintf(stderr, "kbench: --ab needs --cpu: the A/B runs on that core under the load of the same A/B on every other\n");
+        return 2;
+    }
+
     if (!validate_only && !ab_mode) {
         char buf[1024], *sv;
         snprintf(buf, sizeof buf, "%s", tfilter);
@@ -4058,6 +4135,8 @@ int main(int argc, char **argv) {
     if (validate_only) {
         return 0;
     }
+
+    ab_nall = allowed_cpus(ab_all, 1024);
 
     if (cpu >= 0) {
         CHECK(!pin(cpu));
