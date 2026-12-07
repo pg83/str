@@ -2164,7 +2164,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 36
+#define PLAN_VERSION 37
 
 static time_t plan_t0;
 
@@ -2732,21 +2732,6 @@ static size_t grid_calls(int f, unsigned c, GridCall *calls, size_t cap, size_t 
     return ncalls;
 }
 
-static void grid_pass(const Kernel *x, int f, u8x *a, u8x *b, const GridCall *calls, size_t ncalls) {
-    u8x *src = a, *dst = f == 1 || f == 2 ? a : b;
-
-    for (size_t i = 0; i < ncalls; i++) {
-        if (f == FILLS) {
-            vsink += (uintptr_t)((f_set)x->fn)(dst + calls[i].d, 0x5a, calls[i].n);
-        } else if (f == CMPS) {
-            vsink += (uintptr_t)((f_kcmp)x->fn)(src + calls[i].s, dst + calls[i].d, calls[i].n);
-        } else if (f == CHRS) {
-            vsink += (uintptr_t)((f_kchr)x->fn)(src + calls[i].s, 0x5a, calls[i].n);
-        } else {
-            vsink += (uintptr_t)((f_cpy)x->fn)(dst + calls[i].d, src + calls[i].s, calls[i].n);
-        }
-    }
-}
 
 typedef struct {
     void *ctx;
@@ -3029,40 +3014,133 @@ static void shared_decisions(int n, void (*one)(void *ctx, int i), void (*locali
     fflush(stdout);
 }
 
+static u8x *grid_arena[2];
+static size_t grid_arena_size, grid_cursor[2];
+
+static void grid_arenas(void) {
+    if (grid_arena[0]) {
+        return;
+    }
+
+    long l3 = cache_of(plan_cpus[0], 3, "size");
+    size_t floor = (size_t)64 << 20, twice = l3 > 0 ? 2 * (size_t)l3 : 0;
+    grid_arena_size = twice > floor ? twice : floor;
+
+    for (int k = 0; k < 2; k++) {
+        grid_arena[k] = mmap(0, grid_arena_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(grid_arena[k] != MAP_FAILED);
+        memset(grid_arena[k], k ? 2 : 1, grid_arena_size);
+    }
+}
+
+static u8x *grid_at(int k, size_t n, size_t off) {
+    size_t need = (n + off + 127) & ~(size_t)63;
+
+    if (grid_cursor[k] + need > grid_arena_size) {
+        grid_cursor[k] = 0;
+    }
+
+    u8x *p = grid_arena[k] + grid_cursor[k] + off;
+    grid_cursor[k] += need;
+    return p;
+}
+
+static uint64_t grid_use(const u8x *d, size_t n) {
+    const volatile u8x *v = d;
+    uint64_t acc = v[n - 1];
+
+    for (size_t o = 0; o < n; o += 64) {
+        acc += v[o];
+    }
+
+    return acc;
+}
+
+static void grid_pass(const Kernel *x, int f, const GridCall *calls, size_t ncalls) {
+    enum { RING = 8192 };
+    static u8x *ring_p[RING];
+    static size_t ring_n[RING];
+    static long l2 = -1;
+    uint64_t acc = 0;
+    size_t head = 0, tail = 0, held = 0, cap = 1;
+
+    if (l2 < 0) {
+        l2 = cache_of(plan_cpus[0], 2, "size");
+    }
+
+    if (ncalls && l2 > 0) {
+        size_t avg = calls[0].n ? calls[0].n : 1;
+        cap = (2 * (size_t)l2 + avg - 1) / avg;
+        cap = cap < 1 ? 1 : cap > RING - 1 ? RING - 1 : cap;
+    }
+
+    for (size_t i = 0; i < ncalls; i++) {
+        const GridCall *g = &calls[i];
+        size_t n = g->n;
+        u8x *used = 0;
+
+        if (f == FILLS) {
+            u8x *d = grid_at(1, n, g->d & 63);
+            vsink += (uintptr_t)((f_set)x->fn)(d, 0x5a, n);
+            used = d;
+        } else if (f == CMPS) {
+            u8x *s = grid_at(0, n, g->s & 63), *d = grid_at(0, n, g->d & 63);
+            vsink += (uintptr_t)((f_kcmp)x->fn)(s, d, n);
+        } else if (f == CHRS) {
+            vsink += (uintptr_t)((f_kchr)x->fn)(grid_at(0, n, g->s & 63), 0x5a, n);
+        } else if (f == 1 || f == 2) {
+            size_t lo = g->s < g->d ? g->s : g->d, hi = g->s < g->d ? g->d : g->s;
+            u8x *base = grid_at(0, hi - lo + n, lo & 63) - (lo & 63);
+            used = base + (g->d - lo) + (lo & 63);
+            vsink += (uintptr_t)((f_cpy)x->fn)(used, base + (g->s - lo) + (lo & 63), n);
+        } else {
+            u8x *s = grid_at(0, n, g->s & 63), *d = grid_at(1, n, g->d & 63);
+            vsink += (uintptr_t)((f_cpy)x->fn)(d, s, n);
+            used = d;
+        }
+
+        if (used) {
+            ring_p[head] = used;
+            ring_n[head] = n;
+            head = (head + 1) % RING;
+            held++;
+
+            if (held > cap) {
+                acc += grid_use(ring_p[tail], ring_n[tail]);
+                tail = (tail + 1) % RING;
+                held--;
+            }
+        }
+    }
+
+    for (; held; held--) {
+        acc += grid_use(ring_p[tail], ring_n[tail]);
+        tail = (tail + 1) % RING;
+    }
+
+    vsink += acc;
+}
+
 typedef struct {
     int f;
     unsigned c;
     GridCall *calls;
-    size_t ncalls, span;
+    size_t ncalls;
     Kernel *ks;
-    u8x *a, *b;
 } GridCtx;
-
-static void grid_unmap(GridCtx *x) {
-    if (x->a) {
-        munmap(x->a, x->span);
-        munmap(x->b, x->span);
-        x->a = x->b = 0;
-    }
-}
 
 static void grid_block(void *p, int leader) {
     GridCtx *x = p;
-    grid_unmap(x);
-    x->a = mmap(0, x->span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    x->b = mmap(0, x->span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK(x->a != MAP_FAILED && x->b != MAP_FAILED);
-    memset(x->a, 1, x->span);
-    memset(x->b, x->f == CMPS ? 1 : 2, x->span);
+    grid_arenas();
     install(&x->ks[leader]);
-    grid_pass(&x->ks[leader], x->f, x->a, x->b, x->calls, x->ncalls);
+    grid_pass(&x->ks[leader], x->f, x->calls, x->ncalls);
 }
 
 static double grid_arm(void *p, int arm) {
     GridCtx *x = p;
     install(&x->ks[arm]);
     uint64_t t0 = now();
-    grid_pass(&x->ks[arm], x->f, x->a, x->b, x->calls, x->ncalls);
+    grid_pass(&x->ks[arm], x->f, x->calls, x->ncalls);
     return (double)(now() - t0);
 }
 
@@ -3108,12 +3186,11 @@ static void grid_one(void *unused, int i) {
 
     out("%s\n", line);
     size_t hi = (size_t)2 << c, cap = GRID_BYTES / ((size_t)1 << c) + 1, bytes;
-    GridCtx x = {f, c, malloc(cap * sizeof(GridCall)), 0, 2 * hi + 3 * 4096, sorted, 0, 0};
+    GridCtx x = {f, c, malloc(cap * sizeof(GridCall)), 0, sorted};
     CHECK(x.calls);
     x.ncalls = grid_calls(f, c, x.calls, cap, hi, &bytes);
     Arms arms = {&x, grid_block, grid_arm};
     tournament(&arms, nk, names, "GA", "GW", head, RES_GRID);
-    grid_unmap(&x);
     free(x.calls);
     free(ks);
     free(sorted);
@@ -3158,7 +3235,7 @@ static void grid(void) {
 
     free(ks);
     fact("grid.bytes", "%zu", GRID_BYTES);
-    fact("grid.test", "of twins X and X_jcc only the one the CPU wants (X_jcc with STR_JCC); each candidate against the first in blocks LRRL or RLLR on a fresh mapping each, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
+    fact("grid.test", "each call at the next place of an area of twice the L3 and at least 64 MiB a worker, its destination read a byte a line in the run once the calls after it have written twice the L2; of twins X and X_jcc only the one the CPU wants (X_jcc with STR_JCC); each candidate against the first in blocks LRRL or RLLR, a sign-flip test at 5 looks, Holm's 0.05 over the candidates; then those within %.2f%%%% and Holm's z standard errors of the best against the best, 120 runs each; the pick of those within %.2f%%%% of the best or that the best does not beat at that z: a _jcc twin only with STR_JCC; evex512 before evex only with STR_ZMM; wider before narrower; smaller thresholds; then the fastest", RES_GRID * 100, RES_GRID * 100);
     shared_decisions(grid_nslots, grid_one, 0, 0);
 }
 

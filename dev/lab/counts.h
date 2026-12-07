@@ -38,5 +38,5 @@ static const struct {
     {"strtok_r", 9},
 };
 
-static const size_t GRID_BYTES = (size_t)512 << 20;
+static const size_t GRID_BYTES = (size_t)32 << 20;
 #endif
