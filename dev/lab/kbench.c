@@ -1482,6 +1482,21 @@ static void reach_trace_line(const char *name, uint64_t count) {
     out("RT,%s,%" PRIu64 ",%s\n", name, count, w ? line : "");
 }
 
+static uint64_t use_written(const u8x *d, size_t n) {
+    if (!n) {
+        return 0;
+    }
+
+    const volatile u8x *v = d;
+    uint64_t acc = v[n - 1];
+
+    for (size_t o = 0; o < n; o += 64) {
+        acc += v[o];
+    }
+
+    return acc;
+}
+
 typedef WRec Rec;
 enum { W_MEMCPY, W_MEMMOVE, W_MEMMOVE_OVL, W_MEMSET, W_MEMCMP, W_STRLEN, W_STRCPY, W_STRCAT, W_STRCMP, W_STRSPN, W_STRCSPN, W_MEMCHR, W_MEMCPY_DST,
        W_BCMP, W_BCOPY, W_BZERO, W_MEMPCPY, W_STRNLEN, W_STRNCAT, W_STRLCPY, W_STRLCAT, W_STRPBRK, W_STRSEP, W_STRTOK, W_STRTOK_R, W_MEMMEM, W_STRSTR };
@@ -1496,21 +1511,21 @@ static inline __attribute__((always_inline)) uint64_t trace_body(const Kernel *k
         const Rec *q = &recs[i];
 
         switch (q->op) {
-        case W_MEMCPY: case W_MEMMOVE: sum += (uintptr_t)((f_cpy)k->fn)(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b); break;
-        case W_MEMMOVE_OVL: case W_MEMCPY_DST: sum += (uintptr_t)((f_cpy)k->fn)(dst + q->b, dst + q->a, q->n) - (uintptr_t)(dst + q->b); break;
-        case W_MEMSET: sum += (uintptr_t)((f_set)k->fn)(dst + q->b, (int)q->a, q->n) - (uintptr_t)(dst + q->b); break;
+        case W_MEMCPY: case W_MEMMOVE: sum += (uintptr_t)((f_cpy)k->fn)(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
+        case W_MEMMOVE_OVL: case W_MEMCPY_DST: sum += (uintptr_t)((f_cpy)k->fn)(dst + q->b, dst + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
+        case W_MEMSET: sum += (uintptr_t)((f_set)k->fn)(dst + q->b, (int)q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
         case W_MEMCMP: sum += (uint64_t)(sgn(((f_cmp)k->fn)(src + q->a, src + q->b, q->n)) + 1); break;
         case W_STRLEN: sum += ((f_len)k->fn)((const char *)src + q->a); break;
-        case W_STRCPY: sum += (uintptr_t)((f_scpy)k->fn)((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b); break;
-        case W_STRCAT: dst[q->b + q->n] = 0; sum += (uintptr_t)((f_scpy)k->fn)((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b); break;
+        case W_STRCPY: sum += (uintptr_t)((f_scpy)k->fn)((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n + 1); break;
+        case W_STRCAT: dst[q->b + q->n] = 0; sum += (uintptr_t)((f_scpy)k->fn)((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n + 1); break;
         case W_STRCMP: sum += (uint64_t)(sgn(((f_scmp)k->fn)((const char *)src + q->a, (const char *)src + q->b)) + 1); break;
         case W_STRSPN: case W_STRCSPN: sum += ((f_spn)k->fn)((const char *)src + q->a, (const char *)src + q->b); break;
         case W_MEMCHR: { const u8x *r = ((f_chr)k->fn)(src + q->a, (int)q->b, q->n); sum += r ? (uint64_t)(r - (src + q->a)) : q->n; break; }
         case W_STRNLEN: sum += ((f_nlen)k->fn)((const char *)src + q->a, q->n); break;
         case W_STRPBRK: { const char *r = ((f_pbrk)d[D_STRPBRK])((const char *)src + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((const char *)src + q->a)) : q->n; break; }
-        case W_STRSEP: { char *p = (char *)dst + q->a; dst[q->a + q->n] = src[q->b]; char *r = ((f_sep)d[D_STRSEP])(&p, (const char *)src + q->b); sum += p ? (uint64_t)(p - r) : 0; break; }
-        case W_STRTOK: { dst[q->a + q->n] = src[q->b]; char *r = ((f_tok)d[D_STRTOK])((char *)dst + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; break; }
-        case W_STRTOK_R: { char *last; dst[q->a + q->n] = src[q->b]; char *r = ((f_tok_r)d[D_STRTOK_R])((char *)dst + q->a, (const char *)src + q->b, &last); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; break; }
+        case W_STRSEP: { char *p = (char *)dst + q->a; dst[q->a + q->n] = src[q->b]; char *r = ((f_sep)d[D_STRSEP])(&p, (const char *)src + q->b); sum += p ? (uint64_t)(p - r) : 0; sum += use_written(dst + q->a, q->n + 1); break; }
+        case W_STRTOK: { dst[q->a + q->n] = src[q->b]; char *r = ((f_tok)d[D_STRTOK])((char *)dst + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; sum += use_written(dst + q->a, q->n + 1); break; }
+        case W_STRTOK_R: { char *last; dst[q->a + q->n] = src[q->b]; char *r = ((f_tok_r)d[D_STRTOK_R])((char *)dst + q->a, (const char *)src + q->b, &last); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; sum += use_written(dst + q->a, q->n + 1); break; }
         }
     }
 
@@ -1727,31 +1742,31 @@ static inline __attribute__((always_inline)) uint64_t mixed_body(const struct st
         const Rec *q = &recs[i];
 
         switch (q->op) {
-        case W_MEMCPY: sum += (uintptr_t)t->memcpy(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b); break;
-        case W_MEMMOVE: sum += (uintptr_t)t->memmove(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b); break;
-        case W_MEMMOVE_OVL: sum += (uintptr_t)t->memmove(dst + q->b, dst + q->a, q->n) - (uintptr_t)(dst + q->b); break;
-        case W_MEMCPY_DST: sum += (uintptr_t)t->memcpy(dst + q->b, dst + q->a, q->n) - (uintptr_t)(dst + q->b); break;
-        case W_MEMSET: sum += (uintptr_t)t->memset(dst + q->b, (int)q->a, q->n) - (uintptr_t)(dst + q->b); break;
+        case W_MEMCPY: sum += (uintptr_t)t->memcpy(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
+        case W_MEMMOVE: sum += (uintptr_t)t->memmove(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
+        case W_MEMMOVE_OVL: sum += (uintptr_t)t->memmove(dst + q->b, dst + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
+        case W_MEMCPY_DST: sum += (uintptr_t)t->memcpy(dst + q->b, dst + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
+        case W_MEMSET: sum += (uintptr_t)t->memset(dst + q->b, (int)q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
         case W_MEMCMP: sum += (uint64_t)(sgn(t->memcmp(src + q->a, src + q->b, q->n)) + 1); break;
         case W_STRLEN: sum += t->strlen((const char *)src + q->a); break;
-        case W_STRCPY: sum += (uintptr_t)t->strcpy((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b); break;
-        case W_STRCAT: dst[q->b + q->n] = 0; sum += (uintptr_t)t->strcat((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b); break;
+        case W_STRCPY: sum += (uintptr_t)t->strcpy((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n + 1); break;
+        case W_STRCAT: dst[q->b + q->n] = 0; sum += (uintptr_t)t->strcat((char *)dst + q->b, (const char *)src + q->a) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n + 1); break;
         case W_STRCMP: sum += (uint64_t)(sgn(t->strcmp((const char *)src + q->a, (const char *)src + q->b)) + 1); break;
         case W_STRSPN: sum += t->strspn((const char *)src + q->a, (const char *)src + q->b); break;
         case W_STRCSPN: sum += t->strcspn((const char *)src + q->a, (const char *)src + q->b); break;
         case W_MEMCHR: { const u8x *r = (t->memchr)(src + q->a, (int)q->b, q->n);  sum += r ? (uint64_t)(r - (src + q->a)) : q->n; break; }
         case W_BCMP: sum += (uint64_t)(((f_cmp)d[D_BCMP])(src + q->a, src + q->b, q->n) != 0); break;
-        case W_BCOPY: ((f_bcopy)d[D_BCOPY])(src + q->a, dst + q->b, q->n); sum += q->n; break;
-        case W_BZERO: ((f_bzero)d[D_BZERO])(dst + q->b, q->n); sum += q->n; break;
-        case W_MEMPCPY: sum += (uintptr_t)((f_cpy)d[D_MEMPCPY])(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b); break;
+        case W_BCOPY: ((f_bcopy)d[D_BCOPY])(src + q->a, dst + q->b, q->n); sum += q->n + use_written(dst + q->b, q->n); break;
+        case W_BZERO: ((f_bzero)d[D_BZERO])(dst + q->b, q->n); sum += q->n + use_written(dst + q->b, q->n); break;
+        case W_MEMPCPY: sum += (uintptr_t)((f_cpy)d[D_MEMPCPY])(dst + q->b, src + q->a, q->n) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, q->n); break;
         case W_STRNLEN: sum += t->strnlen((const char *)src + q->a, q->n); break;
-        case W_STRNCAT: dst[q->b + (q->n & 0xffff)] = 0; sum += (uintptr_t)((f_ncat)d[D_STRNCAT])((char *)dst + q->b, (const char *)src + q->a, q->n >> 16) - (uintptr_t)(dst + q->b); break;
-        case W_STRLCPY: sum += ((f_lcpy)d[D_STRLCPY])((char *)dst + q->b, (const char *)src + q->a, q->n); break;
-        case W_STRLCAT: dst[q->b + (q->n & 0xffff)] = 0; sum += ((f_lcpy)d[D_STRLCAT])((char *)dst + q->b, (const char *)src + q->a, q->n >> 16); break;
+        case W_STRNCAT: dst[q->b + (q->n & 0xffff)] = 0; sum += (uintptr_t)((f_ncat)d[D_STRNCAT])((char *)dst + q->b, (const char *)src + q->a, q->n >> 16) - (uintptr_t)(dst + q->b) + use_written(dst + q->b, (q->n & 0xffff) + (q->n >> 16) + 1); break;
+        case W_STRLCPY: sum += ((f_lcpy)d[D_STRLCPY])((char *)dst + q->b, (const char *)src + q->a, q->n) + use_written(dst + q->b, q->n); break;
+        case W_STRLCAT: dst[q->b + (q->n & 0xffff)] = 0; sum += ((f_lcpy)d[D_STRLCAT])((char *)dst + q->b, (const char *)src + q->a, q->n >> 16) + use_written(dst + q->b, q->n >> 16); break;
         case W_STRPBRK: { const char *r = ((f_pbrk)d[D_STRPBRK])((const char *)src + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((const char *)src + q->a)) : q->n; break; }
-        case W_STRSEP: { char *p = (char *)dst + q->a; dst[q->a + q->n] = src[q->b]; char *r = ((f_sep)d[D_STRSEP])(&p, (const char *)src + q->b); sum += p ? (uint64_t)(p - r) : 0; break; }
-        case W_STRTOK: { dst[q->a + q->n] = src[q->b]; char *r = ((f_tok)d[D_STRTOK])((char *)dst + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; break; }
-        case W_STRTOK_R: { char *last; dst[q->a + q->n] = src[q->b]; char *r = ((f_tok_r)d[D_STRTOK_R])((char *)dst + q->a, (const char *)src + q->b, &last); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; break; }
+        case W_STRSEP: { char *p = (char *)dst + q->a; dst[q->a + q->n] = src[q->b]; char *r = ((f_sep)d[D_STRSEP])(&p, (const char *)src + q->b); sum += p ? (uint64_t)(p - r) : 0; sum += use_written(dst + q->a, q->n + 1); break; }
+        case W_STRTOK: { dst[q->a + q->n] = src[q->b]; char *r = ((f_tok)d[D_STRTOK])((char *)dst + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; sum += use_written(dst + q->a, q->n + 1); break; }
+        case W_STRTOK_R: { char *last; dst[q->a + q->n] = src[q->b]; char *r = ((f_tok_r)d[D_STRTOK_R])((char *)dst + q->a, (const char *)src + q->b, &last); sum += r ? (uint64_t)(r - ((char *)dst + q->a)) : 0; sum += use_written(dst + q->a, q->n + 1); break; }
         case W_MEMMEM: { const u8x *r = ((f_memmem)d[D_MEMMEM])(src + q->a, q->n & 0xffff, src + q->b, q->n >> 16); sum += r ? (uint64_t)(r - (src + q->a)) : q->n & 0xffff; break; }
         case W_STRSTR: { const char *r = ((f_pbrk)d[D_STRSTR])((const char *)src + q->a, (const char *)src + q->b); sum += r ? (uint64_t)(r - ((const char *)src + q->a)) : q->n; break; }
         }
@@ -2194,7 +2209,7 @@ static void meta(const char *path) {
     fclose(f);
 }
 
-#define PLAN_VERSION 38
+#define PLAN_VERSION 39
 
 static time_t plan_t0;
 
@@ -3130,17 +3145,6 @@ static u8x *grid_at(int k, size_t n, size_t off) {
     return p;
 }
 
-static uint64_t grid_use(const u8x *d, size_t n) {
-    const volatile u8x *v = d;
-    uint64_t acc = v[n - 1];
-
-    for (size_t o = 0; o < n; o += 64) {
-        acc += v[o];
-    }
-
-    return acc;
-}
-
 static void grid_pass(const Kernel *x, int f, const GridCall *calls, size_t ncalls) {
     uint64_t acc = 0;
 
@@ -3151,7 +3155,7 @@ static void grid_pass(const Kernel *x, int f, const GridCall *calls, size_t ncal
         if (f == FILLS) {
             u8x *d = grid_at(1, n, g->d & 63);
             vsink += (uintptr_t)((f_set)x->fn)(d, 0x5a, n);
-            acc += grid_use(d, n);
+            acc += use_written(d, n);
         } else if (f == CMPS) {
             u8x *s = grid_at(0, n, g->s & 63), *d = grid_at(0, n, g->d & 63);
             vsink += (uintptr_t)((f_kcmp)x->fn)(s, d, n);
@@ -3162,11 +3166,11 @@ static void grid_pass(const Kernel *x, int f, const GridCall *calls, size_t ncal
             u8x *base = grid_at(0, hi - lo + n, lo & 63) - (lo & 63);
             u8x *d = base + (g->d - lo) + (lo & 63);
             vsink += (uintptr_t)((f_cpy)x->fn)(d, base + (g->s - lo) + (lo & 63), n);
-            acc += grid_use(d, n);
+            acc += use_written(d, n);
         } else {
             u8x *s = grid_at(0, n, g->s & 63), *d = grid_at(1, n, g->d & 63);
             vsink += (uintptr_t)((f_cpy)x->fn)(d, s, n);
-            acc += grid_use(d, n);
+            acc += use_written(d, n);
         }
     }
 
@@ -3810,15 +3814,15 @@ static void kernel_trace(const char *name, int p, const Rec *recs, uint64_t coun
         nk = T_MAXARMS;
     }
 
-    const Kernel *whole = ks[0];
+    const Kernel *whole = 0;
 
     for (int i = 0; i < NK; i++) {
         whole = K[i].prim == p && !strcmp(K[i].name, table) ? &K[i] : whole;
     }
 
     pid_t pids[1024];
-    TraceLoad load = {&x, whole};
-    int cpus[1024], nload = load_cores(whole == ks[0] ? "the same trace through the leader" : "the same trace through ours",
+    TraceLoad load = {&x, whole ? whole : ks[0]};
+    int cpus[1024], nload = load_cores(whole ? "the same trace through ours" : "the same trace through the leader",
                                        kernel_load, &load, ab_cpu, pids, cpus);
     char line[16384];
     size_t wl = (size_t)snprintf(line, sizeof line, "KK,%s,%" PRIu64 ",%d,%d", name, count, nk, nload);
