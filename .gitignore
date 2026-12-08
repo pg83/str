@@ -1,5 +1,6 @@
 /.build*/
 /.lab/
+/lab
 /libstr
 /libstr_wasm2o
 __pycache__/
