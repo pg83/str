@@ -205,7 +205,7 @@ def spill(mf, vregs):
         out = []
         for i in b.ins:
             pre, post, renames = [], [], {}
-            for r in set(i.regs()):
+            for r in dict.fromkeys(i.regs()):
                 if r not in slots:
                     continue
                 t = mf.vreg(r.cls)
