@@ -28,17 +28,6 @@ The library: `common.h`, `dispatch.c`, `derived.c`, `sse2.c`, `sse42.c`,
 `dev/x86.py`, `dev/encode.py`. `dev/phases.json` holds each function's
 measured entry offset within its 64-byte line.
 
-`configs.inc`, the table `dispatch.c` picks from, is what measurements said.
-The bench that takes them is `dev/lab`, which needs a C compiler and a glibc
-to be taken against, so CI does not build it; see
-[dev/lab/README.md](dev/lab/README.md).
-
-```sh
-./build -j8 lab                # .build/lab/bench and its workload
-dev/lab/lab.py run --tag t1    # validation, trace, grid, acceptance
-dev/lab/lab.py solve .lab/t1/out.txt
-```
-
 ## License
 
 MIT, see [LICENSE](LICENSE).

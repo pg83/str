@@ -27,14 +27,3 @@ libstr_wasm2o = command(
     descr="CC",
     color="cyan",
 )
-
-# The bench is not part of either library and CI does not build it: it needs a C
-# compiler, which the library does not, and a glibc to be taken against.
-lab = command(
-    name="lab",
-    inputs=[*SOURCES, "$(S)/dev/lab/bench.c", "$(S)/dev/lab/stubs.c", "$(S)/dev/lab/lab.py", "$(S)/dev/lab/workload.py"],
-    outputs=["$(B)/lab/bench", "$(B)/lab/workload.bin"],
-    cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--out", "$(B)/lab"],
-    descr="LB",
-    color="magenta",
-)
