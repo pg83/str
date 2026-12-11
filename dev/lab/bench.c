@@ -6,12 +6,12 @@
  * full traces with the large tail, plus per-primitive slices).
  *
  * Every measurement runs under stationary load across every physical core of
- * the same cache/core type and its SMT sibling. Within each paired LRRL/RLLR
- * block, both sides share the same physical pages and warm TLB (fresh pages
- * are allocated per block on traces, and non-zero initialized once per pair on
- * the grid so no shared zero page or COW fault enters timing). Background
- * loaders allocate their working memory once before looping. Every writing
- * call is read back.
+ * the same cache/core type and its SMT sibling. Within each comparison or
+ * acceptance slice, memory is allocated and warmed once so both sides share
+ * the same physical pages, warm TLB, and steady-state cache without per-block
+ * mmap churn; arms are timed with CLOCK_THREAD_CPUTIME_ID and preempted blocks
+ * are retried. Background loaders allocate their working memory once and start
+ * at randomized offsets before looping. Every writing call is read back.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -231,8 +231,20 @@ static uint64_t seed_of(const char *text) {
 
 static uint64_t now_ns(void) {
     struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+static uint64_t mono_ns(void) {
+    struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+static int was_preempted(uint64_t m0, uint64_t c0) {
+    uint64_t md = mono_ns() - m0;
+    uint64_t cd = now_ns() - c0;
+    return md > cd && (md - cd) * 33 > md;
 }
 
 static void pin(int cpu) {
@@ -831,7 +843,7 @@ static uint64_t replay(const struct lib *l, const uint8_t *src, uint8_t *dst, si
     return s;
 }
 
-/* ---- per-block trace memory (same physical pages across LRRL, fresh per block) ---- */
+/* ---- per-comparison trace memory (allocated and warmed once per slice) ---- */
 
 struct trace_mem {
     uint8_t *src;
@@ -1136,8 +1148,8 @@ static uint64_t grid_run_arm(struct grid *g, const struct spec *s, uint64_t seed
         seq_end = (uint64_t)GRID_BYTES * 65 / 100;
     } else if (s->cls <= 22 && low * 2 <= l3_warm) {
         warm_span = l3_warm;
-        warm_end = (uint64_t)GRID_BYTES * 50 / 100;
-        seq_end = (uint64_t)GRID_BYTES * 75 / 100;
+        warm_end = (uint64_t)GRID_BYTES * 75 / 100;
+        seq_end = (uint64_t)GRID_BYTES * 88 / 100;
     } else {
         warm_span = 0;
         warm_end = 0;
@@ -1428,7 +1440,7 @@ static void bg_run(int kind, const struct spec *a, const struct spec *b, _Atomic
     uint64_t acc = 0;
     size_t first = a ? a->first : 0;
     size_t count = a && a->count ? a->count : wl.calls;
-    size_t pos = 0;
+    size_t pos = count ? (size_t)(next_random(&rng) % count) : 0;
 
     /* Replay in 4096-call chunks (~0.2 ms) without periodic 2 MiB memcpy resets,
      * keeping SMT/L3 contention stationary and shutdown prompt. */
@@ -1463,6 +1475,7 @@ struct busy {
     unsigned long long measured, measured_tot;
     unsigned long long sibling, sibling_tot;
     unsigned long long loaders, loaders_tot;
+    uint64_t mono, cputime;
 };
 
 static int read_proc_stat(char *text, size_t cap) {
@@ -1538,6 +1551,8 @@ static void busy_read(struct busy *b) {
 
     b->measured = parse_cpu_busy(text, measured_cpu, &b->measured_tot);
     b->sibling = parse_cpu_busy(text, measured_sib, &b->sibling_tot);
+    b->mono = mono_ns();
+    b->cputime = now_ns();
 
     for (int i = 0; i < phys_count; i++) {
         if (phys_cpus[i] != measured_cpu) {
@@ -1568,7 +1583,10 @@ static void busy_report(const char *phase, const struct busy *before) {
     long m_ppm = ppm((double)(now.measured - before->measured) / (double)dm);
     long s_ppm = ds ? ppm((double)(now.sibling - before->sibling) / (double)ds) : 0;
     long l_ppm = dl ? ppm((double)(now.loaders - before->loaders) / (double)dl) : 0;
-    out("PB phase=%s cpu=%d measured_ppm=%ld sibling_ppm=%ld loaders_ppm=%ld", phase, measured_cpu, m_ppm, s_ppm, l_ppm);
+    uint64_t md = now.mono - before->mono;
+    uint64_t cd = now.cputime - before->cputime;
+    long stolen = (md && md > cd) ? ppm((double)(md - cd) / (double)md) : 0;
+    out("PB phase=%s cpu=%d measured_ppm=%ld sibling_ppm=%ld loaders_ppm=%ld stolen_ppm=%ld", phase, measured_cpu, m_ppm, s_ppm, l_ppm, stolen);
 }
 
 /* ---- statistics: sign-invariant Winsorized sign-flip + SE ---- */
@@ -1720,17 +1738,21 @@ static double compare_pair(const char *slot, const char *where, int stage, const
     if (a->work == WORK_GRID) {
         grid_open(&g, a->family, a->cls);
         grid_run_arm(&g, a, a->seed ^ 0x123456789abcdef0ull);
+        grid_run_arm(&g, b, a->seed ^ 0x0fedcba987654321ull);
+    } else {
+        trace_mem_reset(&tm, a->big);
+        trace_run_arm(&tm, a, 0);
+        trace_run_arm(&tm, b, 0);
     }
+
+    int retries = 0;
 
     while (blocks < BLOCKS_MAX) {
         int first = (int)(next_random(&rng) & 1);
         double r = 0;
         uint64_t bseed = a->seed + (uint64_t)(blocks + 1) * 0x9e3779b97f4a7c15ull;
-
-        if (a->work != WORK_GRID) {
-            trace_mem_reset(&tm, a->big);
-            trace_run_arm(&tm, a, 1);
-        }
+        uint64_t ta[2], tb[2];
+        uint64_t m0 = mono_ns(), c0 = now_ns();
 
         for (int pair = 0; pair < 2; pair++) {
             int left = pair ? !first : first;
@@ -1744,12 +1766,19 @@ static double compare_pair(const char *slot, const char *where, int stage, const
                 two = trace_run_arm(&tm, left ? b : a, 0);
             }
 
-            uint64_t took_a = left ? one : two;
-            uint64_t took_b = left ? two : one;
-            r += log((double)took_b / (double)took_a) * 0.5;
+            ta[pair] = left ? one : two;
+            tb[pair] = left ? two : one;
+            r += log((double)tb[pair] / (double)ta[pair]) * 0.5;
+        }
 
-            if (verbose) {
-                out("B slot=%s leader_ns=%llu cand_ns=%llu", slot, (unsigned long long)took_a, (unsigned long long)took_b);
+        if (was_preempted(m0, c0) && retries < 6) {
+            retries++;
+            continue;
+        }
+
+        if (verbose) {
+            for (int pair = 0; pair < 2; pair++) {
+                out("B slot=%s leader_ns=%llu cand_ns=%llu", slot, (unsigned long long)ta[pair], (unsigned long long)tb[pair]);
             }
         }
 
@@ -2909,14 +2938,21 @@ static void run_accept_one(void *ctx, int idx) {
     int blocks = 0, look = 0, stands = 0;
     memset(&tm, 0, sizeof tm);
     busy_read(&before);
+    trace_mem_reset(&tm, t->a.big);
+    trace_run_arm(&tm, &t->b, 0);
+    trace_run_arm(&tm, &t->a, 0);
+    int retries = 0;
 
     while (blocks < BLOCKS_MAX) {
         int first = (int)(next_random(&rng) & 1);
+        int stand_after = (int)(next_random(&rng) & 1);
         double r = 0;
-        trace_mem_reset(&tm, t->a.big);
-        trace_run_arm(&tm, &t->b, 1);
-        stand_ns += trace_run_arm(&tm, &t->stand, 0);
-        stands++;
+        uint64_t b_ours = 0, b_other = 0, b_stand = 0;
+        uint64_t m0 = mono_ns(), c0 = now_ns();
+
+        if (!stand_after) {
+            b_stand = trace_run_arm(&tm, &t->stand, 0);
+        }
 
         for (int pair = 0; pair < 2; pair++) {
             int left = pair ? !first : first;
@@ -2924,11 +2960,24 @@ static void run_accept_one(void *ctx, int idx) {
             uint64_t two = trace_run_arm(&tm, left ? &t->b : &t->a, 0);
             uint64_t took_ours = left ? one : two;
             uint64_t took_other = left ? two : one;
-            ours_ns += took_ours;
-            other_ns += took_other;
+            b_ours += took_ours;
+            b_other += took_other;
             r += log((double)took_ours / (double)took_other) * 0.5;
         }
 
+        if (stand_after) {
+            b_stand = trace_run_arm(&tm, &t->stand, 0);
+        }
+
+        if (was_preempted(m0, c0) && retries < 6) {
+            retries++;
+            continue;
+        }
+
+        ours_ns += b_ours;
+        other_ns += b_other;
+        stand_ns += b_stand;
+        stands++;
         x[blocks++] = r;
 
         if (blocks != LOOKS[look]) {
@@ -2942,7 +2991,9 @@ static void run_accept_one(void *ctx, int idx) {
         double se = se_of(w, blocks, m);
         double faster = signflip(x, blocks, 1);
         double slower = signflip(x, blocks, -1);
-        const char *verdict = faster < alpha ? "ours_faster" : slower < alpha ? "ours_slower" : "-";
+        int can_stop = (look + 1 == LOOK_COUNT) || (blocks == LOOKS[0] ? se < 0.005 : blocks == LOOKS[1] ? (se < 0.008 || fabs(m) > 6.0 * se) : 1);
+        int decided = can_stop && (faster < alpha || slower < alpha);
+        const char *verdict = decided ? (faster < alpha ? "ours_faster" : "ours_slower") : "-";
         double runs = (double)(blocks * 2);
         double mine = (double)ours_ns / runs, theirs = (double)other_ns / runs, empty = (double)stand_ns / (double)stands;
         double denom = theirs - empty;
@@ -2952,7 +3003,7 @@ static void run_accept_one(void *ctx, int idx) {
             (unsigned long long)theirs, (unsigned long long)empty, verdict);
         look++;
 
-        if (faster < alpha || slower < alpha) {
+        if (decided) {
             break;
         }
     }
@@ -2961,7 +3012,7 @@ static void run_accept_one(void *ctx, int idx) {
     busy_report(t->name, &before);
 }
 
-static void accept_segment(const char *name, const struct segment *seg) {
+static void accept_segment(const char *name, const struct segment *seg, int bg_mix) {
     struct accept_task task;
     memset(&task, 0, sizeof task);
     task.name = name;
@@ -2979,24 +3030,30 @@ static void accept_segment(const char *name, const struct segment *seg) {
     task.b.lib = reference;
     task.stand = task.a;
     task.stand.work = WORK_STAND;
+    struct spec bg_a, bg_b;
+    memset(&bg_a, 0, sizeof bg_a);
+    bg_a.work = WORK_TRACE;
+    bg_a.lib = ours;
+    bg_b = bg_a;
+    bg_b.lib = reference;
     int saved_parallel = use_parallel;
     use_parallel = 0;
-    run_parallel_phase(1, run_accept_one, &task, BG_ACCEPT, &task.a, &task.b);
+    run_parallel_phase(1, run_accept_one, &task, BG_ACCEPT, bg_mix ? &bg_a : &task.a, bg_mix ? &bg_b : &task.b);
     use_parallel = saved_parallel;
 }
 
 static void phase_accept(void) {
-    accept_segment("cut", 0);
+    accept_segment("cut", 0, 0);
     const struct segment *full = segment_of("full");
 
     if (full) {
-        accept_segment("full", full);
+        accept_segment("full", full, 0);
     }
 
     const struct segment *real = segment_of("real");
 
     if (real) {
-        accept_segment("real", real);
+        accept_segment("real", real, 0);
     }
 }
 
@@ -3012,7 +3069,7 @@ static void phase_accept_prims(char **only, int nonly) {
         const struct segment *seg = segment_of(segname);
 
         if (seg) {
-            accept_segment(segname, seg);
+            accept_segment(segname, seg, 1);
         }
     }
 }

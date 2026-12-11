@@ -881,7 +881,7 @@ def generate(seed=1, records=RECORDS):
 
     real_calls = real_trace_block(rng, src, dst)
     if real_calls:
-        trace += add('real', real_calls, passes=2, flags=SEG_BIG)
+        trace += add('real', real_calls, passes=4, flags=SEG_BIG)
 
     for op in CORE_PRIMS:
         uses_big = SEG_BIG if op in TAIL else 0

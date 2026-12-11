@@ -22,6 +22,7 @@ ROOT = HERE.parent.parent
 BUILD = ROOT / '.build/lab'
 FLEET = HERE / 'fleet'
 STATE = '/root/lab/freq.state'
+LOCAL_STATE = ROOT / '.lab/freq.state'
 
 HOSTS = {
     'local': dict(ssh=None, cpu=2, slug='amd-ryzen-ai-9-hx-370-local', note='AMD Ryzen AI 9 HX 370 (Zen 5, 4c/8t L3)'),
@@ -92,9 +93,24 @@ def run_one_host(name, args, binary, workload, info, failed):
             print('%s[%d/%d]: starting %s' % (name, run_idx + 1, args.runs, ' '.join(phases) or 'full-plan'), flush=True)
 
             if not h['ssh']:
-                cmd = [str(binary), '--workload', str(workload), *bargs]
-                with open(out_path, 'w') as o, open(err_path, 'w') as e:
-                    rc = subprocess.run(cmd, stdout=o, stderr=e).returncode
+                hold = args.clock == 'hold'
+                freq_log = rdir / 'freq.log'
+                fixed_local = False
+                if hold:
+                    LOCAL_STATE.parent.mkdir(parents=True, exist_ok=True)
+                    fcmd = ['sudo', sys.executable, str(HERE / 'freq.py'), 'fix', '--state', str(LOCAL_STATE)]
+                    with open(freq_log, 'w') as fl:
+                        fr = subprocess.run(fcmd, stdout=fl, stderr=subprocess.STDOUT)
+                    fixed_local = fr.returncode == 0
+                try:
+                    cmd = [str(binary), '--workload', str(workload), *bargs]
+                    with open(out_path, 'w') as o, open(err_path, 'w') as e:
+                        rc = subprocess.run(cmd, stdout=o, stderr=e).returncode
+                finally:
+                    if fixed_local or LOCAL_STATE.exists():
+                        rcmd = ['sudo', sys.executable, str(HERE / 'freq.py'), 'restore', '--state', str(LOCAL_STATE)]
+                        with open(freq_log, 'a') as fl:
+                            subprocess.run(rcmd, stdout=fl, stderr=subprocess.STDOUT)
                 if rc != 0:
                     raise RuntimeError('bench exited %d (see %s)' % (rc, err_path))
             else:
@@ -173,10 +189,14 @@ def main():
     failed = {}
     threads = [threading.Thread(target=run_one_host, args=(h.strip(), args, binary, workload, info, failed))
                for h in args.hosts.split(',') if h.strip()]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        if LOCAL_STATE.exists():
+            subprocess.run(['sudo', sys.executable, str(HERE / 'freq.py'), 'restore', '--state', str(LOCAL_STATE)])
     print('failed: %s' % (failed or 'none'))
     return 1 if failed else 0
 
