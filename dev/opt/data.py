@@ -1,6 +1,6 @@
 from .objmodel import Reloc, Section, Symbol
 
-from .front import const
+from .ast import const
 from .ctype import align_up
 
 

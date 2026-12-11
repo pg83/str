@@ -200,7 +200,7 @@ def build_library(source, archive, out, defines, phases, abi):
         phases = Places(json.loads(path.read_text()) if path.exists() else {})
     modules = {}
     for unit, isa in units:
-        m = Module(source / (unit + '.c'), isa, defines)
+        m = Module(source / (unit + '.sk'), isa, defines)
         optimize(m)
         modules[unit] = m
     owner = {}

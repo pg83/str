@@ -1,0 +1,676 @@
+import dispatch_types
+
+extern fn chr_loop_avx2_jcc(s: *const u8, c: u8, n: usize) -> *void
+extern fn chr_loop_evex512_jcc(s: *const u8, c: u8, n: usize) -> *void
+extern fn chr_loop_evex_jcc(s: *const u8, c: u8, n: usize) -> *void
+extern fn chr_loop_sse2_jcc(s: *const u8, c: u8, n: usize) -> *void
+extern fn cmp_loop_avx2_jcc(a: *const u8, b: *const u8, n: usize) -> i32
+extern fn cmp_loop_evex512_jcc(a: *const u8, b: *const u8, n: usize) -> i32
+extern fn cmp_loop_evex_jcc(a: *const u8, b: *const u8, n: usize) -> i32
+extern fn cmp_loop_sse2_jcc(a: *const u8, b: *const u8, n: usize) -> i32
+extern fn copy_no_128_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_128_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_128_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_256_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_256_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_512_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_loop_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_loop_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_loop_evex_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_loop_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_nt_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_nt_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_probe_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_no_rep_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_128_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_128_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_128_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_256_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_256_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_512_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_loop_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_loop_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_loop_evex_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_ob_loop_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_128_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_128_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_128_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_256_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_256_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_512_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_loop_avx2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_loop_evex512_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_loop_evex_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_loop_sse2_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn copy_of_rep_jcc(d: *u8, s: *const u8, n: usize) -> *void
+extern fn fill_256_avx2_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_256_evex512_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_loop_avx2_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_loop_evex512_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_loop_evex_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_loop_sse2_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_nt_avx2_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_nt_sse2_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_probe_avx2_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn fill_rep_jcc(d: *u8, c: i32, n: usize) -> *void
+extern fn memchr_avx2_jcc(*const void, i32, usize) -> *void
+extern fn memchr_evex512_jcc(*const void, i32, usize) -> *void
+extern fn memchr_evex_jcc(*const void, i32, usize) -> *void
+extern fn memchr_sse2_jcc(*const void, i32, usize) -> *void
+extern fn memcmp_avx2_jcc(*const void, *const void, usize) -> i32
+extern fn memcmp_evex512_jcc(*const void, *const void, usize) -> i32
+extern fn memcmp_evex_jcc(*const void, *const void, usize) -> i32
+extern fn memcmp_sse2_jcc(*const void, *const void, usize) -> i32
+extern fn memcpy_avx2_jcc(*void, *const void, usize) -> *void
+extern fn memcpy_evex512_jcc(*void, *const void, usize) -> *void
+extern fn memcpy_evex_jcc(*void, *const void, usize) -> *void
+extern fn memcpy_sse2_jcc(*void, *const void, usize) -> *void
+extern fn memmove_avx2_jcc(*void, *const void, usize) -> *void
+extern fn memmove_evex512_jcc(*void, *const void, usize) -> *void
+extern fn memmove_evex_jcc(*void, *const void, usize) -> *void
+extern fn memmove_sse2_jcc(*void, *const void, usize) -> *void
+extern fn memset_avx2_jcc(*void, i32, usize) -> *void
+extern fn memset_evex512_jcc(*void, i32, usize) -> *void
+extern fn memset_evex_jcc(*void, i32, usize) -> *void
+extern fn memset_sse2_jcc(*void, i32, usize) -> *void
+extern fn strcat_avx2_jcc(*u8, *const u8) -> *u8
+extern fn strcat_evex_jcc(*u8, *const u8) -> *u8
+extern fn strcat_sse2_jcc(*u8, *const u8) -> *u8
+extern fn strcmp_avx2_jcc(*const u8, *const u8) -> i32
+extern fn strcmp_evex_jcc(*const u8, *const u8) -> i32
+extern fn strcmp_sse2_jcc(*const u8, *const u8) -> i32
+extern fn strcmp_tail_avx2_jcc(a: *const u8, b: *const u8) -> i32
+extern fn strcmp_tail_evex512_jcc(a: *const u8, b: *const u8) -> i32
+extern fn strcmp_tail_evex_jcc(a: *const u8, b: *const u8) -> i32
+extern fn strcmp_tail_sse2_jcc(a: *const u8, b: *const u8) -> i32
+extern fn strcpy_avx2_jcc(*u8, *const u8) -> *u8
+extern fn strcpy_evex_jcc(*u8, *const u8) -> *u8
+extern fn strcpy_long_avx2_jcc(d: *u8, s: *const u8, a: *const u8) -> *void
+extern fn strcpy_long_evex512_jcc(d: *u8, s: *const u8, a: *const u8) -> *void
+extern fn strcpy_long_sse2_jcc(d: *u8, s: *const u8, a: *const u8) -> *void
+extern fn strcpy_sse2_jcc(*u8, *const u8) -> *u8
+extern fn strcspn_1_avx2_jcc(from: *const u8, s: *const u8, c: u8) -> usize
+extern fn strcspn_1_sse2_jcc(from: *const u8, s: *const u8, c: u8) -> usize
+extern fn strcspn_2_avx2_jcc(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize
+extern fn strcspn_2_sse2_jcc(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize
+extern fn strcspn_avx2_flags_jcc(*const u8, *const u8) -> usize
+extern fn strcspn_avx2_jcc(*const u8, *const u8) -> usize
+extern fn strcspn_sse2_jcc(*const u8, *const u8) -> usize
+extern fn strcspn_sse42_flags_jcc(*const u8, *const u8) -> usize
+extern fn strcspn_sse42_jcc(*const u8, *const u8) -> usize
+extern fn strlen_avx2_jcc(*const u8) -> usize
+extern fn strlen_evex512_jcc(*const u8) -> usize
+extern fn strlen_evex_jcc(*const u8) -> usize
+extern fn strlen_sse2_jcc(*const u8) -> usize
+extern fn strlen_tail_avx2_jcc(a: *const u8, s: *const u8) -> usize
+extern fn strlen_tail_evex512_jcc(a: *const u8, s: *const u8) -> usize
+extern fn strlen_tail_evex_jcc(a: *const u8, s: *const u8) -> usize
+extern fn strlen_tail_sse2_jcc(a: *const u8, s: *const u8) -> usize
+extern fn strnlen_avx2_jcc(*const u8, usize) -> usize
+extern fn strnlen_evex512_jcc(*const u8, usize) -> usize
+extern fn strnlen_evex_jcc(*const u8, usize) -> usize
+extern fn strnlen_large_avx2_jcc(s: *const u8, from: *const u8, n: usize) -> usize
+extern fn strnlen_large_evex_jcc(s: *const u8, from: *const u8, n: usize) -> usize
+extern fn strnlen_large_sse2_jcc(s: *const u8, from: *const u8, n: usize) -> usize
+extern fn strnlen_sse2_jcc(*const u8, usize) -> usize
+extern fn strspn_1_avx2_jcc(from: *const u8, s: *const u8, c: u8) -> usize
+extern fn strspn_1_sse2_jcc(from: *const u8, s: *const u8, c: u8) -> usize
+extern fn strspn_2_avx2_jcc(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize
+extern fn strspn_2_sse2_jcc(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize
+extern fn strspn_avx2_jcc(*const u8, *const u8) -> usize
+extern fn strspn_sse2_jcc(*const u8, *const u8) -> usize
+extern fn strspn_sse42_jcc(*const u8, *const u8) -> usize
+
+pub var str_table: str_table = {
+    .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
+    .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+    .strspn = strspn_sse2, .strcspn = strcspn_sse2, .memchr = memchr_sse2, .strnlen = strnlen_sse2,
+    .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+    .strspn_1 = strspn_1_sse2, .strspn_2 = strspn_2_sse2, .strcspn_1 = strcspn_1_sse2, .strcspn_2 = strcspn_2_sse2,
+    .copy_no = {
+        null, null, null, null, null, null, copy_no_128_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+    },
+    .copy_of = {
+        null, null, null, null, null, null, copy_of_128_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+    },
+    .copy_ob = {
+        null, null, null, null, null, null, copy_ob_128_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+    },
+    .fill = {
+        null, null, null, null, null, null, null, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+    },
+    .cmp = {
+        null, null, null, null, null, null, null, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+    },
+    .chr = {
+        null, null, null, null, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+    },
+    .scan_tables = SIZE_MAX,
+    .fill_probe = 4096,
+    .copy_probe = 4096,
+}
+
+@internal
+const str_configs: []str_config = {
+    {"base", 0, {
+        .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
+        .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+        .strspn = strspn_sse2, .strcspn = strcspn_sse2, .memchr = memchr_sse2, .strnlen = strnlen_sse2,
+        .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+        .strspn_1 = strspn_1_sse2, .strspn_2 = strspn_2_sse2, .strcspn_1 = strcspn_1_sse2, .strcspn_2 = strcspn_2_sse2,
+        .copy_no = {
+            null, null, null, null, null, null, copy_no_128_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+            copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2, copy_no_loop_sse2,
+        },
+        .copy_of = {
+            null, null, null, null, null, null, copy_of_128_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+            copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2, copy_of_loop_sse2,
+        },
+        .copy_ob = {
+            null, null, null, null, null, null, copy_ob_128_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+            copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2, copy_ob_loop_sse2,
+        },
+        .fill = {
+            null, null, null, null, null, null, null, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+            fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2, fill_loop_sse2,
+        },
+        .cmp = {
+            null, null, null, null, null, null, null, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+            cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2,
+        },
+        .chr = {
+            null, null, null, null, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+            chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2, chr_loop_sse2,
+        },
+        .scan_tables = SIZE_MAX,
+        .fill_probe = 4096,
+        .copy_probe = 4096,
+    }},
+    {"sse42_avx2_erms", STR_SSE42 | STR_AVX2, {
+        .memcpy = memcpy_avx2, .memmove = memmove_avx2, .memset = memset_avx2, .memcmp = memcmp_avx2,
+        .strlen = strlen_avx2, .strcpy = strcpy_avx2, .strcat = strcat_avx2, .strcmp = strcmp_avx2,
+        .strspn = strspn_avx2, .strcspn = strcspn_avx2, .memchr = memchr_avx2, .strnlen = strnlen_avx2,
+        .strlen_tail = strlen_tail_avx2, .strcmp_tail = strcmp_tail_avx2, .strcpy_long = strcpy_long_avx2, .strnlen_large = strnlen_large_avx2,
+        .strspn_1 = strspn_1_avx2, .strspn_2 = strspn_2_avx2, .strcspn_1 = strcspn_1_avx2, .strcspn_2 = strcspn_2_avx2,
+        .copy_no = {
+            null, null, null, null, null, null, copy_no_128_avx2, copy_no_256_avx2,
+            copy_no_loop_avx2, copy_no_loop_sse2, copy_no_loop_avx2, copy_no_rep, copy_no_rep, copy_no_rep, copy_no_rep, copy_no_rep,
+            copy_no_rep, copy_no_rep, copy_no_rep, copy_no_rep, copy_no_rep, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+        },
+        .copy_of = {
+            null, null, null, null, null, null, copy_of_128_avx2, copy_of_256_avx2,
+            copy_of_loop_avx2, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+        },
+        .copy_ob = {
+            null, null, null, null, null, null, copy_ob_128_avx2, copy_ob_256_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+            copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2, copy_ob_loop_avx2,
+        },
+        .fill = {
+            null, null, null, null, null, null, null, fill_256_avx2,
+            fill_loop_avx2, fill_loop_sse2, fill_loop_sse2, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_nt_avx2, fill_nt_avx2,
+            fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2,
+            fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2,
+            fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2,
+            fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2,
+            fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2, fill_nt_avx2,
+        },
+        .cmp = {
+            null, null, null, null, null, null, null, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2, cmp_loop_avx2,
+        },
+        .chr = {
+            null, null, null, null, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+        },
+        .scan_tables = 2048,
+        .fill_probe = 16384,
+        .copy_probe = 16384,
+    }},
+    {"sse42_avx2_avx512_erms_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+        .memcpy = memcpy_evex_jcc, .memmove = memmove_evex_jcc, .memset = memset_evex_jcc, .memcmp = memcmp_evex_jcc,
+        .strlen = strlen_evex_jcc, .strcpy = strcpy_evex_jcc, .strcat = strcat_evex_jcc, .strcmp = strcmp_evex_jcc,
+        .strspn = strspn_avx2_jcc, .strcspn = strcspn_avx2_jcc, .memchr = memchr_evex_jcc, .strnlen = strnlen_evex512_jcc,
+        .strlen_tail = strlen_tail_evex512_jcc, .strcmp_tail = strcmp_tail_evex512_jcc, .strcpy_long = strcpy_long_evex512_jcc, .strnlen_large = strnlen_large_avx2_jcc,
+        .strspn_1 = strspn_1_avx2_jcc, .strspn_2 = strspn_2_avx2_jcc, .strcspn_1 = strcspn_1_avx2_jcc, .strcspn_2 = strcspn_2_avx2_jcc,
+        .copy_no = {
+            null, null, null, null, null, null, copy_no_128_evex512_jcc, copy_no_256_evex512_jcc,
+            copy_no_512_evex512_jcc, copy_no_loop_evex_jcc, copy_no_loop_evex_jcc, copy_no_rep_jcc, copy_no_rep_jcc, copy_no_rep_jcc, copy_no_loop_evex_jcc, copy_no_loop_evex_jcc,
+            copy_no_loop_evex_jcc, copy_no_loop_evex_jcc, copy_no_loop_evex_jcc, copy_no_rep_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc,
+            copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc,
+            copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc,
+            copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc,
+            copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc,
+            copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc, copy_no_nt_avx2_jcc,
+        },
+        .copy_of = {
+            null, null, null, null, null, null, copy_of_128_evex512_jcc, copy_of_256_evex512_jcc,
+            copy_of_512_evex512_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_loop_evex512_jcc, copy_of_loop_evex512_jcc,
+            copy_of_loop_evex_jcc, copy_of_loop_evex_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc,
+            copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc,
+            copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc,
+            copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc,
+            copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc,
+            copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc, copy_of_rep_jcc,
+        },
+        .copy_ob = {
+            null, null, null, null, null, null, copy_ob_128_evex512_jcc, copy_ob_256_evex512_jcc,
+            copy_ob_512_evex512_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex512_jcc, copy_ob_loop_evex512_jcc, copy_ob_loop_evex512_jcc, copy_ob_loop_evex512_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex512_jcc,
+            copy_ob_loop_evex_jcc, copy_ob_loop_avx2_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc,
+            copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc,
+            copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc,
+            copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc,
+            copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc,
+            copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc, copy_ob_loop_evex_jcc,
+        },
+        .fill = {
+            null, null, null, null, null, null, null, fill_loop_evex_jcc,
+            fill_loop_evex_jcc, fill_loop_sse2_jcc, fill_loop_evex_jcc, fill_loop_evex_jcc, fill_rep_jcc, fill_rep_jcc, fill_rep_jcc, fill_loop_evex_jcc,
+            fill_loop_evex_jcc, fill_loop_evex_jcc, fill_rep_jcc, fill_rep_jcc, fill_rep_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc,
+            fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc,
+            fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc,
+            fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc,
+            fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc,
+            fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc, fill_nt_avx2_jcc,
+        },
+        .cmp = {
+            null, null, null, null, null, null, null, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+            cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc, cmp_loop_evex512_jcc,
+        },
+        .chr = {
+            null, null, null, null, chr_loop_evex_jcc, chr_loop_evex_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+            chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc, chr_loop_evex512_jcc,
+        },
+        .scan_tables = 2048,
+        .fill_probe = 2048,
+        .copy_probe = 2048,
+    }},
+    {"sse42_avx2_avx512_zmm_erms_amd", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+        .memcpy = memcpy_evex512, .memmove = memmove_evex512, .memset = memset_evex512, .memcmp = memcmp_evex512,
+        .strlen = strlen_evex512, .strcpy = strcpy_evex, .strcat = strcat_evex, .strcmp = strcmp_evex,
+        .strspn = strspn_avx2, .strcspn = strcspn_avx2, .memchr = memchr_evex512, .strnlen = strnlen_evex512,
+        .strlen_tail = strlen_tail_evex512, .strcmp_tail = strcmp_tail_avx2, .strcpy_long = strcpy_long_evex512, .strnlen_large = strnlen_large_avx2,
+        .strspn_1 = strspn_1_avx2, .strspn_2 = strspn_2_avx2, .strcspn_1 = strcspn_1_avx2, .strcspn_2 = strcspn_2_avx2,
+        .copy_no = {
+            null, null, null, null, null, null, copy_no_128_evex512, copy_no_256_evex512,
+            copy_no_512_evex512, copy_no_loop_evex, copy_no_loop_evex, copy_no_loop_evex, copy_no_rep, copy_no_rep, copy_no_loop_avx2, copy_no_loop_evex,
+            copy_no_loop_evex, copy_no_loop_avx2, copy_no_loop_avx2, copy_no_loop_avx2, copy_no_loop_evex, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+            copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2, copy_no_nt_avx2,
+        },
+        .copy_of = {
+            null, null, null, null, null, null, copy_of_128_evex512, copy_of_256_evex512,
+            copy_of_512_evex512, copy_of_loop_avx2, copy_of_loop_evex, copy_of_loop_evex512, copy_of_loop_evex, copy_of_loop_avx2, copy_of_loop_avx2, copy_of_loop_avx2,
+            copy_of_loop_evex, copy_of_loop_evex, copy_of_loop_evex, copy_of_loop_avx2, copy_of_loop_evex, copy_of_loop_evex, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+            copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep, copy_of_rep,
+        },
+        .copy_ob = {
+            null, null, null, null, null, null, copy_ob_128_evex512, copy_ob_256_evex512,
+            copy_ob_512_evex512, copy_ob_loop_sse2, copy_ob_loop_evex512, copy_ob_loop_evex512, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+            copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+            copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+            copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+            copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+            copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+            copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex, copy_ob_loop_evex,
+        },
+        .fill = {
+            null, null, null, null, null, null, null, fill_256_evex512,
+            fill_loop_avx2, fill_loop_evex, fill_loop_evex, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+            fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep, fill_rep,
+        },
+        .cmp = {
+            null, null, null, null, null, null, null, cmp_loop_avx2,
+            cmp_loop_avx2, cmp_loop_avx2, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+            cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+            cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+            cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+            cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+            cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+            cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512, cmp_loop_evex512,
+        },
+        .chr = {
+            null, null, null, null, chr_loop_evex512, chr_loop_evex512, chr_loop_evex512, chr_loop_evex512,
+            chr_loop_evex512, chr_loop_avx2, chr_loop_avx2, chr_loop_evex512, chr_loop_evex512, chr_loop_evex512, chr_loop_evex512, chr_loop_evex,
+            chr_loop_evex, chr_loop_evex, chr_loop_evex, chr_loop_evex, chr_loop_evex, chr_loop_evex, chr_loop_evex512, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+            chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2, chr_loop_avx2,
+        },
+        .scan_tables = 0,
+        .fill_probe = 2048,
+        .copy_probe = 2048,
+    }},
+}
+
+@internal
+const str_kinds: []str_kind = {
+    {0, 0},
+    {STR_SSE42 | STR_AVX2 | STR_ERMS, 1},
+    {STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ERMS | STR_JCC, 2},
+    {STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD, 3},
+}
+
+@internal
+const str_nkinds: u32 = len(str_kinds) as u32
+
+when STR_TEST {
+    pub const str_nconfigs: u32 = len(str_configs) as u32
+
+    pub const str_candidates: []str_config = {
+        {"sse2", 0, {
+            .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
+            .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+            .strspn = strspn_sse2, .strcspn = strcspn_sse2, .memchr = memchr_sse2, .strnlen = strnlen_sse2,
+            .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+            .strspn_1 = strspn_1_sse2, .strspn_2 = strspn_2_sse2, .strcspn_1 = strcspn_1_sse2, .strcspn_2 = strcspn_2_sse2,
+        }},
+        {"sse2", 0, {
+            .memcpy = memcpy_sse2_jcc, .memmove = memmove_sse2_jcc, .memset = memset_sse2_jcc, .memcmp = memcmp_sse2_jcc,
+            .strlen = strlen_sse2_jcc, .strcpy = strcpy_sse2_jcc, .strcat = strcat_sse2_jcc, .strcmp = strcmp_sse2_jcc,
+            .strspn = strspn_sse2_jcc, .strcspn = strcspn_sse2_jcc, .memchr = memchr_sse2_jcc, .strnlen = strnlen_sse2_jcc,
+            .strlen_tail = strlen_tail_sse2_jcc, .strcmp_tail = strcmp_tail_sse2_jcc, .strcpy_long = strcpy_long_sse2_jcc, .strnlen_large = strnlen_large_sse2_jcc,
+            .strspn_1 = strspn_1_sse2_jcc, .strspn_2 = strspn_2_sse2_jcc, .strcspn_1 = strcspn_1_sse2_jcc, .strcspn_2 = strcspn_2_sse2_jcc,
+        }},
+        {"sse42", STR_SSE42, {
+            .strspn = strspn_sse42, .strcspn = strcspn_sse42,
+        }},
+        {"sse42", STR_SSE42, {
+            .strspn = strspn_sse42_jcc, .strcspn = strcspn_sse42_flags,
+        }},
+        {"sse42", STR_SSE42, {
+            .strcspn = strcspn_sse42_jcc,
+        }},
+        {"sse42", STR_SSE42, {
+            .strcspn = strcspn_sse42_flags_jcc,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .memcpy = memcpy_avx2, .memmove = memmove_avx2, .memset = memset_avx2, .memcmp = memcmp_avx2,
+            .strlen = strlen_avx2, .strcpy = strcpy_avx2, .strcat = strcat_avx2, .strcmp = strcmp_avx2,
+            .strspn = strspn_avx2, .strcspn = strcspn_avx2, .memchr = memchr_avx2, .strnlen = strnlen_avx2,
+            .strlen_tail = strlen_tail_avx2, .strcmp_tail = strcmp_tail_avx2, .strcpy_long = strcpy_long_avx2, .strnlen_large = strnlen_large_avx2,
+            .strspn_1 = strspn_1_avx2, .strspn_2 = strspn_2_avx2, .strcspn_1 = strcspn_1_avx2, .strcspn_2 = strcspn_2_avx2,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .memcpy = memcpy_avx2_jcc, .memmove = memmove_avx2_jcc, .memset = memset_avx2_jcc, .memcmp = memcmp_avx2_jcc,
+            .strlen = strlen_avx2_jcc, .strcpy = strcpy_avx2_jcc, .strcat = strcat_avx2_jcc, .strcmp = strcmp_avx2_jcc,
+            .strspn = strspn_avx2_jcc, .strcspn = strcspn_avx2_flags, .memchr = memchr_avx2_jcc, .strnlen = strnlen_avx2_jcc,
+            .strlen_tail = strlen_tail_avx2_jcc, .strcmp_tail = strcmp_tail_avx2_jcc, .strcpy_long = strcpy_long_avx2_jcc, .strnlen_large = strnlen_large_avx2_jcc,
+            .strspn_1 = strspn_1_avx2_jcc, .strspn_2 = strspn_2_avx2_jcc, .strcspn_1 = strcspn_1_avx2_jcc, .strcspn_2 = strcspn_2_avx2_jcc,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .strcspn = strcspn_avx2_jcc,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .strcspn = strcspn_avx2_flags_jcc,
+        }},
+        {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex, .memmove = memmove_evex, .memset = memset_evex, .memcmp = memcmp_evex,
+            .strlen = strlen_evex, .strcpy = strcpy_evex, .strcat = strcat_evex, .strcmp = strcmp_evex,
+            .memchr = memchr_evex, .strnlen = strnlen_evex, .strlen_tail = strlen_tail_evex, .strcmp_tail = strcmp_tail_evex,
+            .strnlen_large = strnlen_large_evex,
+        }},
+        {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex_jcc, .memmove = memmove_evex_jcc, .memset = memset_evex_jcc, .memcmp = memcmp_evex_jcc,
+            .strlen = strlen_evex_jcc, .strcpy = strcpy_evex_jcc, .strcat = strcat_evex_jcc, .strcmp = strcmp_evex_jcc,
+            .memchr = memchr_evex_jcc, .strnlen = strnlen_evex_jcc, .strlen_tail = strlen_tail_evex_jcc, .strcmp_tail = strcmp_tail_evex_jcc,
+            .strnlen_large = strnlen_large_evex_jcc,
+        }},
+        {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex512, .memmove = memmove_evex512, .memset = memset_evex512, .memcmp = memcmp_evex512,
+            .strlen = strlen_evex512, .memchr = memchr_evex512, .strnlen = strnlen_evex512, .strlen_tail = strlen_tail_evex512,
+            .strcmp_tail = strcmp_tail_evex512, .strcpy_long = strcpy_long_evex512,
+        }},
+        {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex512_jcc, .memmove = memmove_evex512_jcc, .memset = memset_evex512_jcc, .memcmp = memcmp_evex512_jcc,
+            .strlen = strlen_evex512_jcc, .memchr = memchr_evex512_jcc, .strnlen = strnlen_evex512_jcc, .strlen_tail = strlen_tail_evex512_jcc,
+            .strcmp_tail = strcmp_tail_evex512_jcc, .strcpy_long = strcpy_long_evex512_jcc,
+        }},
+    }
+
+    pub const str_ncandidates: u32 = len(str_candidates) as u32
+
+    pub const str_kernels: []str_kernel = {
+        {"copy_no_128_sse2", 0, 6, 6, 0, copy_no_128_sse2, null, null, null},
+        {"copy_no_loop_sse2", 0, 7, 63, 0, copy_no_loop_sse2, null, null, null},
+        {"copy_no_rep", 0, 7, 63, 0, copy_no_rep, null, null, null},
+        {"copy_no_nt_sse2", 0, 8, 63, 0, copy_no_nt_sse2, null, null, null},
+        {"copy_no_128_avx2", STR_SSE42 | STR_AVX2, 6, 6, 0, copy_no_128_avx2, null, null, null},
+        {"copy_no_256_avx2", STR_SSE42 | STR_AVX2, 7, 7, 0, copy_no_256_avx2, null, null, null},
+        {"copy_no_loop_avx2", STR_SSE42 | STR_AVX2, 8, 63, 0, copy_no_loop_avx2, null, null, null},
+        {"copy_no_nt_avx2", STR_SSE42 | STR_AVX2, 8, 63, 0, copy_no_nt_avx2, null, null, null},
+        {"copy_no_probe_avx2", STR_SSE42 | STR_AVX2, 8, 63, 0, copy_no_probe_avx2, null, null, null},
+        {"copy_no_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 0, copy_no_loop_evex, null, null, null},
+        {"copy_no_128_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 6, 6, 0, copy_no_128_evex512, null, null, null},
+        {"copy_no_256_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 0, copy_no_256_evex512, null, null, null},
+        {"copy_no_512_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 8, 0, copy_no_512_evex512, null, null, null},
+        {"copy_no_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_loop_evex512, null, null, null},
+        {"copy_no_128_sse2_jcc", 0, 6, 6, 0, copy_no_128_sse2_jcc, null, null, null},
+        {"copy_no_loop_sse2_jcc", 0, 7, 63, 0, copy_no_loop_sse2_jcc, null, null, null},
+        {"copy_no_rep_jcc", 0, 7, 63, 0, copy_no_rep_jcc, null, null, null},
+        {"copy_no_nt_sse2_jcc", 0, 8, 63, 0, copy_no_nt_sse2_jcc, null, null, null},
+        {"copy_no_128_avx2_jcc", STR_SSE42 | STR_AVX2, 6, 6, 0, copy_no_128_avx2_jcc, null, null, null},
+        {"copy_no_256_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 7, 0, copy_no_256_avx2_jcc, null, null, null},
+        {"copy_no_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 0, copy_no_loop_avx2_jcc, null, null, null},
+        {"copy_no_nt_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 0, copy_no_nt_avx2_jcc, null, null, null},
+        {"copy_no_probe_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 0, copy_no_probe_avx2_jcc, null, null, null},
+        {"copy_no_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 0, copy_no_loop_evex_jcc, null, null, null},
+        {"copy_no_128_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 6, 6, 0, copy_no_128_evex512_jcc, null, null, null},
+        {"copy_no_256_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 0, copy_no_256_evex512_jcc, null, null, null},
+        {"copy_no_512_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 8, 0, copy_no_512_evex512_jcc, null, null, null},
+        {"copy_no_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_loop_evex512_jcc, null, null, null},
+        {"copy_of_128_sse2", 0, 6, 6, 1, copy_of_128_sse2, null, null, null},
+        {"copy_of_loop_sse2", 0, 7, 63, 1, copy_of_loop_sse2, null, null, null},
+        {"copy_of_rep", 0, 7, 63, 1, copy_of_rep, null, null, null},
+        {"copy_of_128_avx2", STR_SSE42 | STR_AVX2, 6, 6, 1, copy_of_128_avx2, null, null, null},
+        {"copy_of_256_avx2", STR_SSE42 | STR_AVX2, 7, 7, 1, copy_of_256_avx2, null, null, null},
+        {"copy_of_loop_avx2", STR_SSE42 | STR_AVX2, 8, 63, 1, copy_of_loop_avx2, null, null, null},
+        {"copy_of_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 1, copy_of_loop_evex, null, null, null},
+        {"copy_of_128_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 6, 6, 1, copy_of_128_evex512, null, null, null},
+        {"copy_of_256_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 1, copy_of_256_evex512, null, null, null},
+        {"copy_of_512_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 8, 1, copy_of_512_evex512, null, null, null},
+        {"copy_of_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_loop_evex512, null, null, null},
+        {"copy_of_128_sse2_jcc", 0, 6, 6, 1, copy_of_128_sse2_jcc, null, null, null},
+        {"copy_of_loop_sse2_jcc", 0, 7, 63, 1, copy_of_loop_sse2_jcc, null, null, null},
+        {"copy_of_rep_jcc", 0, 7, 63, 1, copy_of_rep_jcc, null, null, null},
+        {"copy_of_128_avx2_jcc", STR_SSE42 | STR_AVX2, 6, 6, 1, copy_of_128_avx2_jcc, null, null, null},
+        {"copy_of_256_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 7, 1, copy_of_256_avx2_jcc, null, null, null},
+        {"copy_of_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 1, copy_of_loop_avx2_jcc, null, null, null},
+        {"copy_of_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 1, copy_of_loop_evex_jcc, null, null, null},
+        {"copy_of_128_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 6, 6, 1, copy_of_128_evex512_jcc, null, null, null},
+        {"copy_of_256_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 1, copy_of_256_evex512_jcc, null, null, null},
+        {"copy_of_512_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 8, 1, copy_of_512_evex512_jcc, null, null, null},
+        {"copy_of_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_loop_evex512_jcc, null, null, null},
+        {"copy_ob_128_sse2", 0, 6, 6, 2, copy_ob_128_sse2, null, null, null},
+        {"copy_ob_loop_sse2", 0, 7, 63, 2, copy_ob_loop_sse2, null, null, null},
+        {"copy_ob_128_avx2", STR_SSE42 | STR_AVX2, 6, 6, 2, copy_ob_128_avx2, null, null, null},
+        {"copy_ob_256_avx2", STR_SSE42 | STR_AVX2, 7, 7, 2, copy_ob_256_avx2, null, null, null},
+        {"copy_ob_loop_avx2", STR_SSE42 | STR_AVX2, 8, 63, 2, copy_ob_loop_avx2, null, null, null},
+        {"copy_ob_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 2, copy_ob_loop_evex, null, null, null},
+        {"copy_ob_128_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 6, 6, 2, copy_ob_128_evex512, null, null, null},
+        {"copy_ob_256_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 2, copy_ob_256_evex512, null, null, null},
+        {"copy_ob_512_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 8, 2, copy_ob_512_evex512, null, null, null},
+        {"copy_ob_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_loop_evex512, null, null, null},
+        {"copy_ob_128_sse2_jcc", 0, 6, 6, 2, copy_ob_128_sse2_jcc, null, null, null},
+        {"copy_ob_loop_sse2_jcc", 0, 7, 63, 2, copy_ob_loop_sse2_jcc, null, null, null},
+        {"copy_ob_128_avx2_jcc", STR_SSE42 | STR_AVX2, 6, 6, 2, copy_ob_128_avx2_jcc, null, null, null},
+        {"copy_ob_256_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 7, 2, copy_ob_256_avx2_jcc, null, null, null},
+        {"copy_ob_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 2, copy_ob_loop_avx2_jcc, null, null, null},
+        {"copy_ob_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 2, copy_ob_loop_evex_jcc, null, null, null},
+        {"copy_ob_128_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 6, 6, 2, copy_ob_128_evex512_jcc, null, null, null},
+        {"copy_ob_256_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 2, copy_ob_256_evex512_jcc, null, null, null},
+        {"copy_ob_512_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 8, 2, copy_ob_512_evex512_jcc, null, null, null},
+        {"copy_ob_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_loop_evex512_jcc, null, null, null},
+        {"fill_loop_sse2", 0, 7, 63, 3, null, fill_loop_sse2, null, null},
+        {"fill_rep", 0, 7, 63, 3, null, fill_rep, null, null},
+        {"fill_nt_sse2", 0, 8, 63, 3, null, fill_nt_sse2, null, null},
+        {"fill_256_avx2", STR_SSE42 | STR_AVX2, 7, 7, 3, null, fill_256_avx2, null, null},
+        {"fill_loop_avx2", STR_SSE42 | STR_AVX2, 7, 63, 3, null, fill_loop_avx2, null, null},
+        {"fill_nt_avx2", STR_SSE42 | STR_AVX2, 8, 63, 3, null, fill_nt_avx2, null, null},
+        {"fill_probe_avx2", STR_SSE42 | STR_AVX2, 8, 63, 3, null, fill_probe_avx2, null, null},
+        {"fill_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 3, null, fill_loop_evex, null, null},
+        {"fill_256_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 3, null, fill_256_evex512, null, null},
+        {"fill_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 3, null, fill_loop_evex512, null, null},
+        {"fill_loop_sse2_jcc", 0, 7, 63, 3, null, fill_loop_sse2_jcc, null, null},
+        {"fill_rep_jcc", 0, 7, 63, 3, null, fill_rep_jcc, null, null},
+        {"fill_nt_sse2_jcc", 0, 8, 63, 3, null, fill_nt_sse2_jcc, null, null},
+        {"fill_256_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 7, 3, null, fill_256_avx2_jcc, null, null},
+        {"fill_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 63, 3, null, fill_loop_avx2_jcc, null, null},
+        {"fill_nt_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 3, null, fill_nt_avx2_jcc, null, null},
+        {"fill_probe_avx2_jcc", STR_SSE42 | STR_AVX2, 8, 63, 3, null, fill_probe_avx2_jcc, null, null},
+        {"fill_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 3, null, fill_loop_evex_jcc, null, null},
+        {"fill_256_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 7, 3, null, fill_256_evex512_jcc, null, null},
+        {"fill_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 8, 63, 3, null, fill_loop_evex512_jcc, null, null},
+        {"cmp_loop_sse2", 0, 7, 63, 4, null, null, cmp_loop_sse2, null},
+        {"cmp_loop_avx2", STR_SSE42 | STR_AVX2, 7, 63, 4, null, null, cmp_loop_avx2, null},
+        {"cmp_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex, null},
+        {"cmp_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex512, null},
+        {"cmp_loop_sse2_jcc", 0, 7, 63, 4, null, null, cmp_loop_sse2_jcc, null},
+        {"cmp_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 63, 4, null, null, cmp_loop_avx2_jcc, null},
+        {"cmp_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex_jcc, null},
+        {"cmp_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex512_jcc, null},
+        {"chr_loop_sse2", 0, 4, 63, 5, null, null, null, chr_loop_sse2},
+        {"chr_loop_avx2", STR_SSE42 | STR_AVX2, 4, 63, 5, null, null, null, chr_loop_avx2},
+        {"chr_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex},
+        {"chr_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex512},
+        {"chr_loop_sse2_jcc", 0, 4, 63, 5, null, null, null, chr_loop_sse2_jcc},
+        {"chr_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 4, 63, 5, null, null, null, chr_loop_avx2_jcc},
+        {"chr_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex_jcc},
+        {"chr_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex512_jcc},
+    }
+
+    pub const str_nkernels: u32 = len(str_kernels) as u32
+}

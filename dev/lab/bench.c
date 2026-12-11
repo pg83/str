@@ -2,16 +2,16 @@
  *
  * A slot below 513 bytes is decided on the cut mixed trace
  * (dev/lab/workload.py), a class from 513 bytes on the grid, and the table as
- * a whole is taken against glibc as dispatched (the acceptance). Every one of
- * them is a tournament of pairs: what ran against the same thing with that one
- * slot another kernel, over the same calls, so everywhere a call does not
- * reach the slot the two are one code measured twice. All of it runs under the
- * load of the same work on the other cores of the cache, every run is a
- * process of its own, and every call that writes is read back, or the stores
- * that do not read the line they write would be given that read for free.
+ * a whole is taken against glibc as dispatched (the acceptance: both cut and
+ * full traces with the large tail, plus per-primitive slices).
  *
- * dev/lab/README.md states the method; dev/lab/lab.py builds this, runs it and
- * solves the table out of what it prints.
+ * Every measurement runs under stationary load across every physical core of
+ * the same cache/core type and its SMT sibling. Within each paired LRRL/RLLR
+ * block, both sides share the same physical pages and warm TLB (fresh pages
+ * are allocated per block on traces, and non-zero initialized once per pair on
+ * the grid so no shared zero page or COW fault enters timing). Background
+ * loaders allocate their working memory once before looping. Every writing
+ * call is read back.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -20,55 +20,43 @@
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "common.h"
-#include "dispatch.h"
+#include "str_abi.h"
 
-/* glibc 2.43's string.h makes these five function-like macros, to give a const
- * argument a const return type with _Generic. Here the names are wanted as the
- * functions they are: the bench takes their addresses and has members of its
- * own by those names. */
+/* glibc 2.43's string.h makes these five function-like macros with _Generic.
+ * Here the names are wanted as plain functions. */
 #undef memchr
 #undef strchr
 #undef strrchr
 #undef strpbrk
 #undef strstr
 
-/* Every count of a measurement is fixed before the run. TRACE_ITERS makes a
- * run of the cut trace some 10 ms on the machine this was written for;
- * GRID_BYTES is the calls one run of a class makes; BLOCKS_MAX is 120 runs a
- * side and LOOKS the block counts the test is taken at. */
 enum { TRACE_ITERS = 2 };
 enum { GRID_BYTES = 32 << 20, GRID_HALF = 32 << 20 };
 enum { GRID_FROM = 9, GRID_TO = 23 };
 enum { BLOCKS_MAX = 60, LOOK_COUNT = 5 };
-
-/* The fewest calls of the trace that must enter a class slot before the bench
- * will decide it. A call of 512 bytes or less is a hundred nanoseconds or so,
- * and the bench resolves the run it is part of to a tenth of a percent at
- * best, which is some seventy microseconds: under a thousand calls the whole
- * slot is below what the measurement can see, and whatever the test then says
- * about it is about something else. */
-enum { REACH_MIN = 1000 };
-enum { LOADERS_MAX = 32, CANDS_MAX = 32 };
-enum { GUARD = 64, CHECK_CLASS = 13, CHECK_LARGE = 20 };
-/* What a caller has already done when it passes a call on to a class kernel:
- * a compare has its first CMP_KEPT bytes equal, and a search has no match in
- * its first CHR_KEPT (32 bytes, and up to 31 more to the alignment the kernel
- * starts at). The check plants its difference and its match past them. */
+enum { REACH_MIN = 1000, TRACE_SHARE_MIN = 20000 };
+enum { DELAY_Q = 256, DELAY_BYTES = 2 << 20 };
+enum { MAX_CPUS = 256, CANDS_MAX = 32, SLOTS_MAX = 256 };
+enum { CHECK_CLASS = 13, CHECK_LARGE = 20 };
 enum { CMP_KEPT = 64, CHR_KEPT = 64 };
+enum { SEG_BIG = 1 };
 
 static const int LOOKS[LOOK_COUNT] = {15, 23, 35, 53, 60};
 static const double ALPHA = 0.05;
+static const double RES_BAND = 0.004;
 static const int FLIPS = 200000;
 static const int FLIPS_EXACT = 20;
 
@@ -101,35 +89,26 @@ enum {
     OP_BCOPY
 };
 
-/* A call of the trace: the primitive, the length, a second and a third number
- * (a limit, the byte sought, a destination's prefix) and the two objects as
- * offsets into the pools. */
 struct record {
     uint32_t op, n, k, m;
     uint64_t a, b;
 };
 
-/* A block of calls drawn for one slot the mixed trace hardly enters -- a size
- * class of one family, or a kernel behind an entry: the slot it is for, where
- * it begins among the records, how many calls it is, and how many passes over
- * it make one run. */
 struct segment {
     char slot[20];
-    uint32_t first, count, passes;
+    uint32_t first, count, passes, flags;
 };
 
 struct workload {
     const uint8_t *src;
     const uint8_t *dst_image;
-    size_t src_len, dst_len;
+    size_t src_len, dst_len, big_src, big_dst;
     const struct record *trace;
     size_t calls, records;
     const struct segment *segs;
     size_t nsegs;
 };
 
-/* The library under measurement: ours through str_table, or glibc as its own
- * startup dispatched it. */
 struct lib {
     const char *name;
     void *(*memcpy)(void *, const void *, size_t);
@@ -159,9 +138,6 @@ struct lib {
     void (*bcopy)(const void *, void *, size_t);
 };
 
-/* A function of the library by its place in the one .text it is: the kernels
- * are local symbols, so names.inc holds their offsets and the offset of
- * str_memcpy, whose address the linker did give us. */
 struct named {
     const char *name;
     unsigned long at;
@@ -171,12 +147,12 @@ struct named {
 
 enum { WORK_TRACE, WORK_GRID, WORK_STAND };
 enum { SLOT_NONE, SLOT_SCALAR, SLOT_CLASS, SLOT_VALUE };
+enum { BG_TRACE, BG_GRID, BG_ACCEPT };
 
-/* What one run does: the work, the records it replays (the whole mixed trace
- * when count is zero), the one slot it overrides, and with what. */
 struct spec {
     int work;
     unsigned first, count, passes;
+    int big;
     int slot_kind;
     unsigned slot_off;
     unsigned slot_index;
@@ -193,19 +169,27 @@ struct cand {
     size_t value;
 };
 
-/* Volatile, and so is the sum every call's result goes into: a run happens in a
- * child that reports its time and exits, and nothing of it is read after. The
- * compiler is free to drop a dead store, and dropping these would drop the
- * read-back with them. */
+struct pool_ctrl {
+    _Atomic int next_slot;
+    _Atomic int done_workers;
+    _Atomic int ready_loaders;
+    _Atomic int stop_load;
+};
+
 static volatile uint64_t sink;
 static struct workload wl;
 static const struct lib *ours;
 static const struct lib *reference;
+
 static int measured_cpu = -1;
-static int loaders[LOADERS_MAX];
-static int loader_count;
-static int loader_cpus[LOADERS_MAX];
-static int loader_cpu_count;
+static int measured_sib = -1;
+static int phys_cpus[MAX_CPUS];
+static int smt_cpus[MAX_CPUS];
+static int phys_count;
+static int workers_explicit;
+static const char *workers_arg;
+static int use_smt = 1;
+static int use_parallel = 1;
 static int verbose;
 static int self_test;
 
@@ -223,8 +207,6 @@ static void out(const char *fmt, ...) {
     fflush(stdout);
 }
 
-/* Nothing of a figure is printed as a float: a ratio and a p-value go out in
- * parts per million, a time in nanoseconds, and lab.py reads them. */
 static long ppm(double x) {
     return (long)(x * 1e6 + (x < 0 ? -0.5 : 0.5));
 }
@@ -236,8 +218,6 @@ static uint64_t next_random(uint64_t *s) {
     return x ^ x >> 31;
 }
 
-/* Each measurement seeds its inputs and its order from its own name, so it is
- * the same wherever and after whatever it runs. */
 static uint64_t seed_of(const char *text) {
     uint64_t h = 0xcbf29ce484222325ull;
 
@@ -273,6 +253,251 @@ static size_t min_size(size_t a, size_t b) {
     return a < b ? a : b;
 }
 
+/* ---- sysfs topology ---- */
+
+static int read_file_str(const char *path, char *buf, size_t sz) {
+    int fd = open(path, O_RDONLY);
+
+    if (fd < 0) {
+        return 0;
+    }
+
+    ssize_t got = read(fd, buf, sz - 1);
+    close(fd);
+
+    if (got <= 0) {
+        return 0;
+    }
+
+    buf[got] = 0;
+
+    while (got > 0 && (buf[got - 1] == '\n' || buf[got - 1] == '\r' || buf[got - 1] == ' ')) {
+        buf[--got] = 0;
+    }
+
+    return 1;
+}
+
+static int sibling_of(int cpu) {
+    char path[128], text[64];
+
+    if (cpu < 0) {
+        return -1;
+    }
+
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+
+    if (!read_file_str(path, text, sizeof text)) {
+        return -1;
+    }
+
+    char *end = 0;
+    long first = strtol(text, &end, 10);
+
+    if (end == text || (*end != ',' && *end != '-')) {
+        return -1;
+    }
+
+    long second = strtol(end + 1, 0, 10);
+
+    if (second == first) {
+        return -1;
+    }
+
+    return (int)(first == cpu ? second : first);
+}
+
+static long l3_size_kb(int cpu) {
+    char path[128], text[64];
+
+    if (cpu < 0) {
+        return -1;
+    }
+
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cache/index3/size", cpu);
+
+    if (!read_file_str(path, text, sizeof text)) {
+        return -1;
+    }
+
+    char *end = 0;
+    long v = strtol(text, &end, 10);
+
+    if (end == text) {
+        return -1;
+    }
+
+    if (*end == 'M' || *end == 'm') {
+        v *= 1024;
+    }
+
+    return v;
+}
+
+static long core_type_of(int cpu) {
+    char path[128], text[64];
+
+    if (cpu < 0) {
+        return -1;
+    }
+
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/core_type", cpu);
+
+    if (!read_file_str(path, text, sizeof text)) {
+        return -1;
+    }
+
+    return strtol(text, 0, 0);
+}
+
+static void parse_cpu_list(const char *text, int *into, int *count) {
+    *count = 0;
+
+    while (*text && *count < MAX_CPUS) {
+        char *end;
+        long v = strtol(text, &end, 10);
+
+        if (end == text) {
+            break;
+        }
+
+        into[(*count)++] = (int)v;
+        text = *end ? end + 1 : end;
+    }
+}
+
+static void discover_topology(void) {
+    cpu_set_t allowed;
+    unsigned char seen[MAX_CPUS];
+    memset(seen, 0, sizeof seen);
+
+    if (sched_getaffinity(0, sizeof allowed, &allowed)) {
+        die("sched_getaffinity");
+    }
+
+    if (measured_cpu < 0) {
+        long best_l3 = -2;
+
+        for (int c = 0; c < MAX_CPUS; c++) {
+            if (!CPU_ISSET(c, &allowed)) {
+                continue;
+            }
+
+            long l3 = l3_size_kb(c);
+
+            if (measured_cpu < 0 || l3 > best_l3) {
+                measured_cpu = c;
+                best_l3 = l3;
+            }
+        }
+
+        if (measured_cpu < 0) {
+            measured_cpu = 0;
+        }
+    }
+
+    if (measured_cpu >= MAX_CPUS || !CPU_ISSET(measured_cpu, &allowed)) {
+        fprintf(stderr, "cpu %d is not in allowed affinity set\n", measured_cpu);
+        exit(2);
+    }
+
+    int sib0 = sibling_of(measured_cpu);
+
+    if (sib0 < 0 || sib0 >= MAX_CPUS || !CPU_ISSET(sib0, &allowed)) {
+        sib0 = -1;
+    }
+
+    phys_count = 0;
+    phys_cpus[phys_count] = measured_cpu;
+    smt_cpus[phys_count] = sib0;
+    phys_count++;
+    seen[measured_cpu] = 1;
+
+    if (sib0 >= 0) {
+        seen[sib0] = 1;
+    }
+
+    measured_sib = sib0;
+
+    if (workers_explicit && strcmp(workers_arg, "auto")) {
+        int list[MAX_CPUS], n = 0;
+        parse_cpu_list(workers_arg, list, &n);
+
+        for (int i = 0; i < n && phys_count < MAX_CPUS; i++) {
+            int c = list[i];
+
+            if (c < 0 || c >= MAX_CPUS || seen[c] || !CPU_ISSET(c, &allowed)) {
+                continue;
+            }
+
+            int sib = sibling_of(c);
+
+            if (sib < 0 || sib >= MAX_CPUS || seen[sib] || !CPU_ISSET(sib, &allowed)) {
+                sib = -1;
+            }
+
+            phys_cpus[phys_count] = c;
+            smt_cpus[phys_count] = sib;
+            phys_count++;
+            seen[c] = 1;
+
+            if (sib >= 0) {
+                seen[sib] = 1;
+            }
+        }
+
+        return;
+    }
+
+    long want_l3 = l3_size_kb(measured_cpu);
+    long want_type = core_type_of(measured_cpu);
+
+    for (int c = 0; c < MAX_CPUS && phys_count < MAX_CPUS; c++) {
+        if (seen[c] || !CPU_ISSET(c, &allowed)) {
+            continue;
+        }
+
+        if (want_l3 > 0 && l3_size_kb(c) != want_l3) {
+            continue;
+        }
+
+        if (want_type >= 0 && core_type_of(c) != want_type) {
+            continue;
+        }
+
+        int sib = sibling_of(c);
+
+        if (sib < 0 || sib >= MAX_CPUS || seen[sib] || !CPU_ISSET(sib, &allowed)) {
+            sib = -1;
+        }
+
+        phys_cpus[phys_count] = c;
+        smt_cpus[phys_count] = sib;
+        phys_count++;
+        seen[c] = 1;
+
+        if (sib >= 0) {
+            seen[sib] = 1;
+        }
+    }
+}
+
+static int count_smt_cpus(void) {
+    int n = 0;
+
+    if (!use_smt) {
+        return 0;
+    }
+
+    for (int i = 0; i < phys_count; i++) {
+        if (smt_cpus[i] >= 0) {
+            n++;
+        }
+    }
+
+    return n;
+}
+
 /* ---- the workload ---- */
 
 static void load_workload(const char *path) {
@@ -295,8 +520,8 @@ static void load_workload(const char *path) {
 
     close(fd);
 
-    if (memcmp(base, "STRL", 4) || *(const uint32_t *)(base + 4) != 2) {
-        fprintf(stderr, "%s: not a workload of version 2\n", path);
+    if (memcmp(base, "STRL", 4) || *(const uint32_t *)(base + 4) != 3) {
+        fprintf(stderr, "%s: not a workload of version 3\n", path);
         exit(2);
     }
 
@@ -310,6 +535,8 @@ static void load_workload(const char *path) {
     wl.dst_image = base + h[6];
     wl.trace = (const struct record *)(base + h[7]);
     wl.segs = (const struct segment *)(base + h[8]);
+    wl.big_src = h[9];
+    wl.big_dst = h[10];
 }
 
 static const struct segment *segment_of(const char *slot) {
@@ -322,26 +549,114 @@ static const struct segment *segment_of(const char *slot) {
     return 0;
 }
 
-/* A run's destination pool is its own: a private copy of the image, so the
- * calls that write start from the bytes the generator put there and no run
- * reads what another one left. */
-static uint8_t *fresh_dst(void) {
-    uint8_t *p = mmap(0, wl.dst_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+/* ---- real noop stand (exact same switch, indirect call and readback) ---- */
 
-    if (p == MAP_FAILED) {
-        die("mmap destination");
-    }
-
-    memcpy(p, wl.dst_image, wl.dst_len);
-    return p;
+static __attribute__((noinline)) void *noop_memcpy(void *d, const void *s, size_t n) {
+    return d;
 }
+
+static __attribute__((noinline)) void *noop_memmove(void *d, const void *s, size_t n) {
+    return d;
+}
+
+static __attribute__((noinline)) void *noop_memset(void *d, int c, size_t n) {
+    return d;
+}
+
+static __attribute__((noinline)) int noop_memcmp(const void *a, const void *b, size_t n) {
+    return 0;
+}
+
+static __attribute__((noinline)) size_t noop_strlen(const char *s) {
+    return 0;
+}
+
+static __attribute__((noinline)) char *noop_strcpy(char *d, const char *s) {
+    return d;
+}
+
+static __attribute__((noinline)) char *noop_strcat(char *d, const char *s) {
+    return d;
+}
+
+static __attribute__((noinline)) int noop_strcmp(const char *a, const char *b) {
+    return 0;
+}
+
+static __attribute__((noinline)) size_t noop_strspn(const char *s, const char *set) {
+    return 0;
+}
+
+static __attribute__((noinline)) size_t noop_strcspn(const char *s, const char *set) {
+    return 0;
+}
+
+static __attribute__((noinline)) void *noop_memchr(const void *s, int c, size_t n) {
+    return 0;
+}
+
+static __attribute__((noinline)) size_t noop_strnlen(const char *s, size_t n) {
+    return 0;
+}
+
+static __attribute__((noinline)) char *noop_strstr(const char *h, const char *n) {
+    return 0;
+}
+
+static __attribute__((noinline)) void *noop_memmem(const void *h, size_t hl, const void *n, size_t nl) {
+    return 0;
+}
+
+static __attribute__((noinline)) char *noop_strpbrk(const char *s, const char *set) {
+    return 0;
+}
+
+static __attribute__((noinline)) size_t noop_strlcpy(char *d, const char *s, size_t n) {
+    return 0;
+}
+
+static __attribute__((noinline)) void *noop_mempcpy(void *d, const void *s, size_t n) {
+    return d;
+}
+
+static __attribute__((noinline)) size_t noop_strlcat(char *d, const char *s, size_t n) {
+    return 0;
+}
+
+static __attribute__((noinline)) char *noop_strncat(char *d, const char *s, size_t n) {
+    return d;
+}
+
+static __attribute__((noinline)) char *noop_strsep(char **p, const char *set) {
+    return *p;
+}
+
+static __attribute__((noinline)) char *noop_strtok(char *s, const char *set) {
+    return s;
+}
+
+static __attribute__((noinline)) char *noop_strtok_r(char *s, const char *set, char **save) {
+    return s;
+}
+
+static __attribute__((noinline)) int noop_bcmp(const void *a, const void *b, size_t n) {
+    return 0;
+}
+
+static __attribute__((noinline)) void noop_bzero(void *d, size_t n) {
+}
+
+static __attribute__((noinline)) void noop_bcopy(const void *s, void *d, size_t n) {
+}
+
+static const struct lib lib_noop = {
+    "noop",       noop_memcpy,  noop_memmove, noop_memset, noop_memcmp,  noop_strlen,  noop_strcpy,  noop_strcat,  noop_strcmp,
+    noop_strspn,  noop_strcspn, noop_memchr,  noop_strnlen, noop_strstr, noop_memmem,  noop_strpbrk, noop_strlcpy, noop_mempcpy,
+    noop_strlcat, noop_strncat, noop_strsep,  noop_strtok, noop_strtok_r, noop_bcmp,   noop_bzero,   noop_bcopy,
+};
 
 /* ---- the stand ---- */
 
-/* Read back what the call wrote: a byte of every line and the last byte. An
- * ordinary store into a line that is not in the cache reads it first; rep
- * stosb, rep movsb and the non-temporal stores do not, so a bench whose
- * destination nobody reads hands those three that read for free. */
 static inline uint64_t readback(const uint8_t *d, size_t n) {
     uint64_t s = 0;
 
@@ -352,30 +667,24 @@ static inline uint64_t readback(const uint8_t *d, size_t n) {
     return n ? s + d[n - 1] : s;
 }
 
-/* A pointer a call returns goes into the sum as an offset: the pools sit at
- * another address in every process, and the sum is what says two tables did
- * the same work. */
 static inline uint64_t where(const void *p, const void *base) {
     return p ? (uint64_t)((const uint8_t *)p - (const uint8_t *)base) + 1 : 0;
 }
 
-static uint64_t replay(const struct lib *l, uint8_t *dst, int call, size_t first, size_t count) {
+static inline uint64_t cmp_sign(int r) {
+    return (uint64_t)(r > 0) + 2u * (uint64_t)(r < 0);
+}
+
+static uint64_t replay(const struct lib *l, const uint8_t *src, uint8_t *dst, size_t first, size_t count) {
     const struct record *trace = wl.trace + first;
-    const uint8_t *src = wl.src;
-    size_t calls = count;
     uint64_t s = 0;
 
-    for (size_t i = 0; i < calls; i++) {
+    for (size_t i = 0; i < count; i++) {
         const struct record *r = &trace[i];
         const uint8_t *a = src + r->a;
         const uint8_t *set = src + r->b;
         uint8_t *d = dst + r->b;
         size_t n = r->n, k = r->k, m = r->m;
-
-        if (!call) {
-            s += n + k + m + r->a + r->b;
-            continue;
-        }
 
         switch (r->op) {
             case OP_MEMCPY:
@@ -399,7 +708,7 @@ static uint64_t replay(const struct lib *l, uint8_t *dst, int call, size_t first
                 break;
 
             case OP_MEMCMP:
-                s += (unsigned)l->memcmp(a, set, n);
+                s += cmp_sign(l->memcmp(a, set, n));
                 break;
 
             case OP_STRLEN:
@@ -418,7 +727,7 @@ static uint64_t replay(const struct lib *l, uint8_t *dst, int call, size_t first
                 break;
 
             case OP_STRCMP:
-                s += (unsigned)l->strcmp((const char *)a, (const char *)set);
+                s += cmp_sign(l->strcmp((const char *)a, (const char *)set));
                 break;
 
             case OP_STRSPN:
@@ -471,9 +780,6 @@ static uint64_t replay(const struct lib *l, uint8_t *dst, int call, size_t first
                 s += readback(d + m, min_size(n, k) + 1);
                 break;
 
-            /* The one call whose first object it writes to: the token stands
-             * in the destination pool at a, the separators in the source pool
-             * at b, and the two offsets are not the same number. */
             case OP_STRSEP: {
                 uint8_t *w = dst + r->a;
                 char *p = (char *)w;
@@ -501,7 +807,7 @@ static uint64_t replay(const struct lib *l, uint8_t *dst, int call, size_t first
             }
 
             case OP_BCMP:
-                s += (unsigned)l->bcmp(a, set, n);
+                s += l->bcmp(a, set, n) != 0;
                 break;
 
             case OP_BZERO:
@@ -519,37 +825,70 @@ static uint64_t replay(const struct lib *l, uint8_t *dst, int call, size_t first
     return s;
 }
 
-static uint64_t run_trace(const struct lib *l, int call, size_t first, size_t count, unsigned passes) {
-    uint8_t *dst = fresh_dst();
-    uint64_t s = 0;
+/* ---- per-block trace memory (same physical pages across LRRL, fresh per block) ---- */
+
+struct trace_mem {
+    uint8_t *src;
+    uint8_t *dst;
+    size_t src_len;
+    size_t dst_len;
+};
+
+static void trace_mem_close(struct trace_mem *m) {
+    if (m->src) {
+        munmap(m->src, m->src_len);
+        m->src = 0;
+    }
+
+    if (m->dst) {
+        munmap(m->dst, m->dst_len);
+        m->dst = 0;
+    }
+}
+
+static void trace_mem_reset(struct trace_mem *m, int big) {
+    trace_mem_close(m);
+    m->src_len = wl.src_len + (big ? wl.big_src : 0);
+    m->dst_len = wl.dst_len + (big ? wl.big_dst : 0);
+    m->src = mmap(0, m->src_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    m->dst = mmap(0, m->dst_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (m->src == MAP_FAILED || m->dst == MAP_FAILED) {
+        die("mmap trace");
+    }
+
+    memcpy(m->src, wl.src, wl.src_len);
+    memcpy(m->dst, wl.dst_image, wl.dst_len);
+
+    if (big) {
+        memset(m->src + wl.src_len, 0x55, wl.big_src);
+        memset(m->dst + wl.dst_len, 0x55, wl.big_dst);
+    }
+}
+
+static void apply(const struct spec *s);
+
+static uint64_t trace_run_arm(struct trace_mem *m, const struct spec *s, unsigned passes_override) {
+    const struct lib *lib = s->work == WORK_STAND ? &lib_noop : (s->lib ? s->lib : ours);
+    unsigned passes = passes_override ? passes_override : (s->passes ? s->passes : TRACE_ITERS);
+    size_t count = s->count ? s->count : wl.calls;
+    str_dispatch();
+    apply(s);
+    memcpy(m->dst, wl.dst_image, wl.dst_len);
+    uint64_t acc = 0;
     uint64_t started = now_ns();
 
     for (unsigned i = 0; i < passes; i++) {
-        s += replay(l, dst, call, first, count);
+        acc += replay(lib, m->src, m->dst, s->first, count);
     }
 
     uint64_t took = now_ns() - started;
-    sink = sink + s;
-    munmap(dst, wl.dst_len);
+    sink = sink + acc;
     return took;
 }
 
-/* ---- the grid ---- */
+/* ---- the grid (non-zero physical pages, allocated once per pair) ---- */
 
-/* One class, one function, one sequence of calls: each length drawn evenly
- * within the class, as many calls as make GRID_BYTES, the kernel called
- * itself. An overlapping copy takes the distance between the two objects
- * evenly in 1..n-1, so the first object's room is twice the class.
- *
- * Each call stands somewhere else in a pool of GRID_HALF a side, drawn evenly,
- * which also draws its offset in its page evenly. The pool is larger than the
- * L3 on purpose: a run of 32 MiB walks across it, so a call's bytes are the
- * ones the calls before it pushed out, which is what a program copying over an
- * array it does not hold in the cache does. Measured over one call's worth of
- * room instead, every call after the first would find its bytes in L1, `rep
- * movsb` and the non-temporal stores would pay their setup for nothing, and
- * the wide loop would win every class -- which is what this bench said before
- * the pool was made larger than one call. */
 struct grid {
     uint8_t *base;
     uint8_t *one, *two;
@@ -569,78 +908,170 @@ static void grid_open(struct grid *g, int family, int cls) {
     g->one_span = grid_span(family_overlaps(family) ? 2 * most : most);
     g->two_span = grid_span(most);
     g->total = g->one_span + g->two_span;
-    g->base = mmap(0, g->total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+    g->base = mmap(0, g->total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     if (g->base == MAP_FAILED) {
         die("mmap grid");
     }
 
+    /* Break Linux's shared zero page on every page before timing so reads
+     * hit distinct physical pages and planted writes never COW-fault. */
+    memset(g->base, 0x55, g->total);
     g->one = g->base;
     g->two = g->base + g->one_span;
 }
 
-/* Somewhere in the half, with room for want bytes after it. */
+static void grid_close(struct grid *g) {
+    if (g->base) {
+        munmap(g->base, g->total);
+        g->base = 0;
+    }
+}
+
 static size_t grid_where(size_t span, size_t want, uint64_t *rng) {
     return (size_t)(next_random(rng) % (span - want + 1));
 }
 
-/* Where a compare meets its difference or a search its byte: in half the
-   calls nowhere (n), in the other half somewhere in the second half of the
-   length, so that a kernel's way out is in its time as its loop is. */
 static size_t grid_exit(size_t n, uint64_t *rng) {
     uint64_t r = next_random(rng);
     return (r & 1) ? n : n / 2 + (size_t)((r >> 1) % (n - n / 2));
 }
 
-static void grid_close(struct grid *g) {
-    munmap(g->base, g->total);
+struct delay_entry {
+    const uint8_t *p;
+    size_t n;
+};
+
+struct delay_ring {
+    struct delay_entry q[DELAY_Q];
+    unsigned head, tail, count;
+    uint64_t bytes;
+};
+
+static void delay_push(struct delay_ring *dr, const uint8_t *p, size_t n, uint64_t *acc) {
+    while (dr->count >= DELAY_Q - 1 || (dr->count > 0 && dr->bytes + n > (uint64_t)DELAY_BYTES)) {
+        struct delay_entry e = dr->q[dr->head];
+        dr->head = (dr->head + 1) & (DELAY_Q - 1);
+        dr->count--;
+        dr->bytes -= e.n;
+        *acc += readback(e.p, e.n);
+    }
+
+    dr->q[dr->tail].p = p;
+    dr->q[dr->tail].n = n;
+    dr->tail = (dr->tail + 1) & (DELAY_Q - 1);
+    dr->count++;
+    dr->bytes += n;
 }
 
-static void grid_call(int family, void *fn, struct grid *g, size_t n, uint64_t *rng, uint64_t *acc) {
+static void delay_flush(struct delay_ring *dr, uint64_t *acc) {
+    while (dr->count > 0) {
+        struct delay_entry e = dr->q[dr->head];
+        dr->head = (dr->head + 1) & (DELAY_Q - 1);
+        dr->count--;
+        dr->bytes -= e.n;
+        *acc += readback(e.p, e.n);
+    }
+}
+
+static size_t grid_pick_off(size_t span, size_t want, int mode, size_t *cursor, size_t warm_span, uint64_t *rng) {
+    if (mode == 0 && warm_span > want) {
+        size_t lim = warm_span < span ? warm_span : span;
+        return (size_t)(next_random(rng) % (lim - want + 1));
+    }
+
+    if (mode == 1) {
+        size_t align = (size_t)(next_random(rng) & 63);
+        size_t step = (want + align + 127) & ~(size_t)63;
+
+        if (*cursor + want + align > span) {
+            *cursor = 0;
+        }
+
+        size_t off = *cursor + align;
+        *cursor += step;
+
+        if (off + want > span) {
+            off = 0;
+        }
+
+        return off;
+    }
+
+    return grid_where(span, want, rng);
+}
+
+static void grid_call_mode(int family, void *fn, struct grid *g, size_t n, int mode, size_t *cur1, size_t *cur2, size_t warm_span, uint64_t *rng,
+                           uint64_t *acc, struct delay_ring *dr, int delayed) {
     uint8_t *one, *two;
 
     switch (family) {
         case 0:
-            one = g->one + grid_where(g->one_span, n, rng);
-            two = g->two + grid_where(g->two_span, n, rng);
+            one = g->one + grid_pick_off(g->one_span, n, mode, cur1, warm_span, rng);
+            two = g->two + grid_pick_off(g->two_span, n, mode, cur2, warm_span, rng);
             ((void *(*)(u8 *, const u8 *, size_t))fn)(two, one, n);
-            *acc += readback(two, n);
+
+            if (delayed && dr) {
+                delay_push(dr, two, n, acc);
+            } else {
+                *acc += readback(two, n);
+            }
+
             break;
 
         case 1: {
             size_t delta = 1 + (size_t)(next_random(rng) % (n - 1));
-            one = g->one + grid_where(g->one_span, n + delta, rng);
+            one = g->one + grid_pick_off(g->one_span, n + delta, mode, cur1, warm_span, rng);
             ((void *(*)(u8 *, const u8 *, size_t))fn)(one, one + delta, n);
-            *acc += readback(one, n);
+
+            if (delayed && dr) {
+                delay_push(dr, one, n, acc);
+            } else {
+                *acc += readback(one, n);
+            }
+
             break;
         }
 
         case 2: {
             size_t delta = 1 + (size_t)(next_random(rng) % (n - 1));
-            one = g->one + grid_where(g->one_span, n + delta, rng);
+            one = g->one + grid_pick_off(g->one_span, n + delta, mode, cur1, warm_span, rng);
             ((void *(*)(u8 *, const u8 *, size_t))fn)(one + delta, one, n);
-            *acc += readback(one + delta, n);
+
+            if (delayed && dr) {
+                delay_push(dr, one + delta, n, acc);
+            } else {
+                *acc += readback(one + delta, n);
+            }
+
             break;
         }
 
         case 3:
-            two = g->two + grid_where(g->two_span, n, rng);
+            two = g->two + grid_pick_off(g->two_span, n, mode, cur2, warm_span, rng);
             ((void *(*)(u8 *, int, size_t))fn)(two, (int)(n & 0xff), n);
-            *acc += readback(two, n);
+
+            if (delayed && dr) {
+                delay_push(dr, two, n, acc);
+            } else {
+                *acc += readback(two, n);
+            }
+
             break;
 
         case 4: {
             size_t at = grid_exit(n, rng);
-            one = g->one + grid_where(g->one_span, n, rng);
-            two = g->two + grid_where(g->two_span, n, rng);
+            one = g->one + grid_pick_off(g->one_span, n, mode, cur1, warm_span, rng);
+            two = g->two + grid_pick_off(g->two_span, n, mode, cur2, warm_span, rng);
 
             if (at < n) {
-                two[at] = (uint8_t)(1 + (next_random(rng) & 1) * 0xfe);
+                two[at] = (uint8_t)(0x55 ^ (1 + (next_random(rng) & 1) * 0xfe));
             }
 
             *acc += (unsigned)((int (*)(const u8 *, const u8 *, size_t))fn)(one, two, n);
+
             if (at < n) {
-                two[at] = 0;
+                two[at] = 0x55;
             }
 
             break;
@@ -648,15 +1079,16 @@ static void grid_call(int family, void *fn, struct grid *g, size_t n, uint64_t *
 
         default: {
             size_t at = grid_exit(n, rng);
-            one = g->one + grid_where(g->one_span, n, rng);
+            one = g->one + grid_pick_off(g->one_span, n, mode, cur1, warm_span, rng);
 
             if (at < n) {
                 one[at] = 0x01;
             }
 
             *acc += where(((void *(*)(const u8 *, u8, size_t))fn)(one, 0x01, n), one);
+
             if (at < n) {
-                one[at] = 0;
+                one[at] = 0x55;
             }
 
             break;
@@ -664,22 +1096,58 @@ static void grid_call(int family, void *fn, struct grid *g, size_t n, uint64_t *
     }
 }
 
-static uint64_t run_grid(const struct spec *s) {
-    struct grid g;
+static void grid_call(int family, void *fn, struct grid *g, size_t n, uint64_t *rng, uint64_t *acc) {
+    grid_call_mode(family, fn, g, n, 2, 0, 0, 0, rng, acc, 0, 0);
+}
+
+/* Composite memory regime per class (still GRID_BYTES total, zero slowdown):
+ * tapers smoothly from L2/L3-warm reuse at 513 B..8 KiB into cold sequential
+ * streaming (prefetcher active) + cold scattered random (TLB/DRAM latency),
+ * with mixed immediate and delayed readback (all writes still read back). */
+static uint64_t grid_run_arm(struct grid *g, const struct spec *s, uint64_t seed) {
     size_t low = (size_t)1 << s->cls;
-    uint64_t rng = s->seed, bytes = 0, acc = 0;
-    grid_open(&g, s->family, s->cls);
+    uint64_t rng = seed, bytes = 0, acc = 0;
+    size_t warm_span = 0;
+    uint64_t warm_end = 0, seq_end = 0;
+
+    if (s->cls <= 10) {
+        warm_span = 512 << 10;
+        warm_end = (uint64_t)GRID_BYTES * 50 / 100;
+        seq_end = (uint64_t)GRID_BYTES * 75 / 100;
+    } else if (s->cls <= 12) {
+        warm_span = 1 << 20;
+        warm_end = (uint64_t)GRID_BYTES * 35 / 100;
+        seq_end = (uint64_t)GRID_BYTES * 70 / 100;
+    } else if (s->cls <= 15) {
+        warm_span = 2 << 20;
+        warm_end = (uint64_t)GRID_BYTES * 20 / 100;
+        seq_end = (uint64_t)GRID_BYTES * 60 / 100;
+    } else {
+        warm_span = 0;
+        warm_end = 0;
+        seq_end = (uint64_t)GRID_BYTES * 50 / 100;
+    }
+
+    struct delay_ring dr;
+    memset(&dr, 0, sizeof dr);
+    size_t cur1 = 0, cur2 = 0;
+    uint64_t call_idx = 0;
+    str_dispatch();
+    apply(s);
     uint64_t started = now_ns();
 
     while (bytes < (uint64_t)GRID_BYTES) {
         size_t n = low + 1 + (size_t)(next_random(&rng) % low);
+        int mode = bytes < warm_end ? 0 : bytes < seq_end ? 1 : 2;
+        int delayed = (s->cls >= 23) && (mode != 0) && ((call_idx & 1) != 0);
         bytes += n;
-        grid_call(s->family, s->fn, &g, n, &rng, &acc);
+        call_idx++;
+        grid_call_mode(s->family, s->fn, g, n, mode, &cur1, &cur2, warm_span, &rng, &acc, &dr, delayed);
     }
 
+    delay_flush(&dr, &acc);
     uint64_t took = now_ns() - started;
     sink = sink + acc;
-    grid_close(&g);
     return took;
 }
 
@@ -696,12 +1164,6 @@ static const unsigned class_offsets[6] = {
 
 static const char *const family_names[6] = {"copy_no", "copy_of", "copy_ob", "fill", "cmp", "chr"};
 
-/* How far the trace reaches into a slot. A verdict about a slot the calls
- * hardly enter is noise whatever its p-value, and the classes just under the
- * cut are such slots: the entry reads the first 192 bytes itself, so a search
- * of 512 bytes enters the class of 257 to 512 only when the byte is not in
- * them. Counting it costs one untimed replay with a shim in the slot that
- * passes the call on to the kernel the dispatch chose. */
 static uint64_t reach_count;
 static uint64_t trace_reach[6][GRID_FROM];
 static uint64_t focus_reach[6][GRID_FROM];
@@ -732,11 +1194,6 @@ static void *count_chr(const u8 *s, u8 c, size_t n) {
     return reach_chr(s, c, n);
 }
 
-/* The same for a scalar slot, which needs a shim of its own signature: a
- * primitive's entry, or a kernel one of them calls for the tail of a string,
- * for a long copy, for a set of one or two bytes. A slot the cut trace does
- * not enter cannot be decided on it either, and some of these are reached only
- * by lengths the trace does not have. */
 #define SHIM(slot, ret, params, args)   \
     static ret (*reach_##slot) params;  \
     static ret count_##slot params {    \
@@ -779,6 +1236,27 @@ static const struct shim shims[] = {
     SHIM_AT(strnlen_large), SHIM_AT(strspn_1), SHIM_AT(strspn_2), SHIM_AT(strcspn_1), SHIM_AT(strcspn_2),
 };
 
+static void apply(const struct spec *s) {
+    char *t = (char *)&str_table;
+
+    switch (s->slot_kind) {
+        case SLOT_SCALAR:
+            *(void **)(t + s->slot_off) = s->fn;
+            break;
+
+        case SLOT_CLASS:
+            ((void **)(t + s->slot_off))[s->slot_index] = s->fn;
+            break;
+
+        case SLOT_VALUE:
+            *(size_t *)(t + s->slot_off) = s->value;
+            break;
+
+        default:
+            break;
+    }
+}
+
 static uint64_t reach(const struct spec *s) {
     char *t = (char *)&str_table;
     void **slot;
@@ -808,44 +1286,18 @@ static uint64_t reach(const struct spec *s) {
         *slot = (void *)count_copy;
     }
 
-    run_trace(ours, 1, s->first, s->count ? s->count : wl.calls, 1);
+    uint8_t *dst = mmap(0, wl.dst_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (dst == MAP_FAILED) {
+        die("mmap reach");
+    }
+
+    memcpy(dst, wl.dst_image, wl.dst_len);
+    sink = sink + replay(ours, wl.src, dst, s->first, s->count ? s->count : wl.calls);
+    munmap(dst, wl.dst_len);
+    str_dispatch();
     return reach_count;
 }
-
-static void apply(const struct spec *s) {
-    char *t = (char *)&str_table;
-
-    switch (s->slot_kind) {
-        case SLOT_SCALAR:
-            *(void **)(t + s->slot_off) = s->fn;
-            break;
-
-        case SLOT_CLASS:
-            ((void **)(t + s->slot_off))[s->slot_index] = s->fn;
-            break;
-
-        case SLOT_VALUE:
-            *(size_t *)(t + s->slot_off) = s->value;
-            break;
-
-        default:
-            break;
-    }
-}
-
-static uint64_t perform(const struct spec *s) {
-    str_dispatch();
-    apply(s);
-
-    if (s->work == WORK_GRID) {
-        return run_grid(s);
-    }
-
-    return run_trace(s->lib ? s->lib : ours, s->work != WORK_STAND, s->first, s->count ? s->count : wl.calls,
-                     s->passes ? s->passes : TRACE_ITERS);
-}
-
-/* ---- a run is a process of its own ---- */
 
 static int child_value(uint64_t (*body)(const struct spec *), const struct spec *s, uint64_t *into) {
     int fds[2];
@@ -873,86 +1325,168 @@ static int child_value(uint64_t (*body)(const struct spec *), const struct spec 
     close(fds[0]);
     int status = 0;
     waitpid(pid, &status, 0);
-    return got == (ssize_t)sizeof *into && !status;
+    return got == (ssize_t)sizeof *into && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
-static uint64_t measure(const struct spec *s) {
-    uint64_t took = 0;
+/* ---- stationary background load (allocated once, never mmaps in loop) ---- */
 
-    if (!child_value(perform, s, &took)) {
-        fprintf(stderr, "a run of %s died\n", s->work == WORK_GRID ? "the grid" : "the trace");
-        exit(2);
-    }
+static void bg_run(int kind, const struct spec *a, const struct spec *b, _Atomic int *ready, _Atomic int *stop, uint64_t seed) {
+    uint64_t rng = seed;
+    str_dispatch();
 
-    return took;
-}
+    if (kind == BG_GRID) {
+        struct grid g;
+        g.one_span = GRID_HALF;
+        g.two_span = GRID_HALF;
+        g.total = g.one_span + g.two_span;
+        g.base = mmap(0, g.total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
-/* ---- the load ---- */
-
-/* A worker on every other core of the measured one's cache does the same work
- * the while, its times thrown away: alone is not the machine a library runs
- * on, and a kernel chosen on an idle machine is chosen for a machine no one
- * uses. */
-static void load_start(const struct spec *a, const struct spec *b) {
-    for (int i = 0; i < loader_cpu_count; i++) {
-        pid_t pid = fork();
-
-        if (pid < 0) {
-            die("fork");
+        if (g.base == MAP_FAILED) {
+            die("mmap bg grid");
         }
 
-        if (!pid) {
-            uint64_t rng = seed_of("load") + (uint64_t)i;
-            pin(loader_cpus[i]);
+        memset(g.base, 0x55, g.total);
+        g.one = g.base;
+        g.two = g.base + g.one_span;
 
-            for (;;) {
-                perform(b && (next_random(&rng) & 1) ? b : a);
+        if (ready) {
+            atomic_fetch_add(ready, 1);
+        }
+
+        uint64_t acc = 0;
+        int fam = 0;
+
+        /* Cycle across all 6 families call-by-call (513 B .. 16 KiB) over the
+         * 64 MiB arena so SMT/L3/DRAM contention is stationary on a ~5 us
+         * timescale rather than beating in multi-millisecond bursts. */
+        while (!atomic_load_explicit(stop, memory_order_relaxed)) {
+            for (int iter = 0; iter < 64; iter++) {
+                int cls = GRID_FROM + (int)(next_random(&rng) % 5);
+                void *fn = ((void **)((char *)&str_table + class_offsets[fam]))[cls];
+                size_t low = (size_t)1 << cls;
+                size_t n = low + 1 + (size_t)(next_random(&rng) % low);
+                grid_call(fam, fn, &g, n, &rng, &acc);
+                fam = (fam + 1 == 6) ? 0 : fam + 1;
             }
         }
 
-        loaders[loader_count++] = pid;
+        sink = sink + acc;
+        grid_close(&g);
+        return;
+    }
+
+    int big = a && a->big;
+    const uint8_t *src = wl.src;
+    uint8_t *src_owned = 0;
+    size_t src_len = wl.src_len + (big ? wl.big_src : 0);
+    size_t dst_len = wl.dst_len + (big ? wl.big_dst : 0);
+
+    if (big) {
+        src_owned = mmap(0, src_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+        if (src_owned == MAP_FAILED) {
+            die("mmap bg src");
+        }
+
+        memcpy(src_owned, wl.src, wl.src_len);
+        memset(src_owned + wl.src_len, 0x55, wl.big_src);
+        src = src_owned;
+    }
+
+    uint8_t *dst = mmap(0, dst_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+    if (dst == MAP_FAILED) {
+        die("mmap bg dst");
+    }
+
+    memcpy(dst, wl.dst_image, wl.dst_len);
+
+    if (big) {
+        memset(dst + wl.dst_len, 0x55, wl.big_dst);
+    }
+
+    if (ready) {
+        atomic_fetch_add(ready, 1);
+    }
+
+    uint64_t acc = 0;
+    size_t first = a ? a->first : 0;
+    size_t count = a && a->count ? a->count : wl.calls;
+    size_t pos = 0;
+
+    /* Replay in 4096-call chunks (~0.2 ms) without periodic 2 MiB memcpy resets,
+     * keeping SMT/L3 contention stationary and shutdown prompt. */
+    while (!atomic_load_explicit(stop, memory_order_relaxed)) {
+        const struct spec *pick = (b && (next_random(&rng) & 1)) ? b : a;
+        const struct lib *lib = pick && pick->lib ? pick->lib : ours;
+        size_t chunk = count - pos;
+
+        if (chunk > 4096) {
+            chunk = 4096;
+        }
+
+        acc += replay(lib, src, dst, first + pos, chunk);
+        pos += chunk;
+
+        if (pos >= count) {
+            pos = 0;
+        }
+    }
+
+    sink = sink + acc;
+    munmap(dst, dst_len);
+
+    if (src_owned) {
+        munmap(src_owned, src_len);
     }
 }
 
-static void load_stop(void) {
-    for (int i = 0; i < loader_count; i++) {
-        kill(loaders[i], SIGKILL);
-        waitpid(loaders[i], 0, 0);
-    }
+/* ---- /proc/stat busy accounting (handles 88+ CPUs cleanly) ---- */
 
-    loader_count = 0;
-}
-
-/* ---- what else the machine was doing ---- */
-
-/* A figure of a run taken while another process had the core is not the
- * machine's answer, and on a workstation that happens. Each phase reports the
- * share of the time the measured CPU, its SMT sibling and the cores the load
- * was put on were busy, read from /proc/stat: our own runs are in the first of
- * those, the rest is somebody else. */
 struct busy {
-    unsigned long long measured, sibling, loaders, total;
+    unsigned long long measured, measured_tot;
+    unsigned long long sibling, sibling_tot;
+    unsigned long long loaders, loaders_tot;
 };
 
-/* /proc/stat's line for one CPU, parsed by hand: the obvious scanf of it asks
- * glibc for long double arithmetic the bench does not link. */
-static unsigned long long cpu_busy(int cpu, unsigned long long *total) {
-    char text[4096], want[16];
-    unsigned long long values[7] = {0};
+static int read_proc_stat(char *text, size_t cap) {
     int fd = open("/proc/stat", O_RDONLY);
-    int got;
 
     if (fd < 0) {
         return 0;
     }
 
-    got = (int)read(fd, text, sizeof text - 1);
+    size_t pos = 0;
+
+    while (pos + 1 < cap) {
+        ssize_t got = read(fd, text + pos, cap - 1 - pos);
+
+        if (got <= 0) {
+            break;
+        }
+
+        pos += (size_t)got;
+    }
+
     close(fd);
-    text[got > 0 ? got : 0] = 0;
-    snprintf(want, sizeof want, "cpu%d ", cpu);
+    text[pos] = 0;
+    return pos > 0;
+}
+
+static unsigned long long parse_cpu_busy(const char *text, int cpu, unsigned long long *total) {
+    char want[24];
+    unsigned long long values[7] = {0};
+
+    if (cpu < 0) {
+        *total = 0;
+        return 0;
+    }
+
+    snprintf(want, sizeof want, "\ncpu%d ", cpu);
     const char *at = strstr(text, want);
 
     if (!at) {
+        *total = 0;
         return 0;
     }
 
@@ -968,86 +1502,114 @@ static unsigned long long cpu_busy(int cpu, unsigned long long *total) {
         }
     }
 
-    *total = 0;
+    unsigned long long sum = 0;
 
     for (int i = 0; i < 7; i++) {
-        *total += values[i];
+        sum += values[i];
     }
 
-    return *total - values[3] - values[4];
-}
-
-static int sibling_of(int cpu) {
-    char path[128], text[64];
-    int fd, got, first = -1, second = -1;
-
-    if (cpu < 0) {
-        return -1;
-    }
-
-    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
-    fd = open(path, O_RDONLY);
-
-    if (fd < 0) {
-        return -1;
-    }
-
-    got = (int)read(fd, text, sizeof text - 1);
-    close(fd);
-    text[got > 0 ? got : 0] = 0;
-    first = (int)strtol(text, 0, 10);
-    const char *comma = strchr(text, ',');
-    second = comma ? (int)strtol(comma + 1, 0, 10) : -1;
-    return first == cpu ? second : first;
+    *total = sum;
+    return sum - values[3] - values[4];
 }
 
 static void busy_read(struct busy *b) {
-    unsigned long long total = 0;
-    b->measured = measured_cpu >= 0 ? cpu_busy(measured_cpu, &total) : 0;
-    b->sibling = cpu_busy(sibling_of(measured_cpu), &total);
-    b->loaders = 0;
+    char text[32768];
+    memset(b, 0, sizeof *b);
 
-    for (int i = 0; i < loader_cpu_count; i++) {
-        unsigned long long one = 0;
-        b->loaders += cpu_busy(loader_cpus[i], &one);
+    if (!read_proc_stat(text, sizeof text)) {
+        return;
     }
 
-    b->total = total;
+    b->measured = parse_cpu_busy(text, measured_cpu, &b->measured_tot);
+    b->sibling = parse_cpu_busy(text, measured_sib, &b->sibling_tot);
+
+    for (int i = 0; i < phys_count; i++) {
+        if (phys_cpus[i] != measured_cpu) {
+            unsigned long long t = 0;
+            b->loaders += parse_cpu_busy(text, phys_cpus[i], &t);
+            b->loaders_tot += t;
+        }
+
+        if (use_smt && smt_cpus[i] >= 0 && smt_cpus[i] != measured_sib) {
+            unsigned long long t = 0;
+            b->loaders += parse_cpu_busy(text, smt_cpus[i], &t);
+            b->loaders_tot += t;
+        }
+    }
 }
 
 static void busy_report(const char *phase, const struct busy *before) {
     struct busy now;
     busy_read(&now);
-    unsigned long long span = now.total - before->total;
-    int loaders = loader_cpu_count ? loader_cpu_count : 1;
+    unsigned long long dm = now.measured_tot - before->measured_tot;
+    unsigned long long ds = now.sibling_tot - before->sibling_tot;
+    unsigned long long dl = now.loaders_tot - before->loaders_tot;
 
-    if (!span) {
+    if (!dm) {
         return;
     }
 
-    out("PB phase=%s measured_ppm=%ld sibling_ppm=%ld loaders_ppm=%ld", phase, ppm((double)(now.measured - before->measured) / (double)span),
-        ppm((double)(now.sibling - before->sibling) / (double)span), ppm((double)(now.loaders - before->loaders) / (double)span / loaders));
+    long m_ppm = ppm((double)(now.measured - before->measured) / (double)dm);
+    long s_ppm = ds ? ppm((double)(now.sibling - before->sibling) / (double)ds) : 0;
+    long l_ppm = dl ? ppm((double)(now.loaders - before->loaders) / (double)dl) : 0;
+    out("PB phase=%s cpu=%d measured_ppm=%ld sibling_ppm=%ld loaders_ppm=%ld", phase, measured_cpu, m_ppm, s_ppm, l_ppm);
 }
 
-/* ---- the test ---- */
+/* ---- statistics: sign-invariant Winsorized sign-flip + SE ---- */
 
-/* A one-sided sign-flip permutation test on the blocks' log ratios: every flip
- * up to FLIPS_EXACT blocks, FLIPS drawn ones past them. With sign 1 it answers
- * for "the right side is faster", with -1 for "slower". */
-static double signflip(const double *x, int n, int sign) {
-    double total = 0;
-    long hits = 0, tried = 0;
+/* Clipping |x[i]| at 3 * q75(|x|) depends only on the unsigned magnitudes
+ * {|x[0]|, ..., |x[n-1]|}, so it is strictly invariant to sign flips under
+ * H0 (exact finite-sample p-value). Under Gaussian noise 3*q75(|Z|) ~= 3.45s
+ * leaves 99.94% of clean blocks untouched while capping single-block external
+ * preemption spikes without discarding loaded blocks. */
+static void winsorize(const double *x, int n, double *w) {
+    double absx[BLOCKS_MAX];
 
     for (int i = 0; i < n; i++) {
-        total += sign * x[i];
+        double v = x[i] < 0 ? -x[i] : x[i];
+        int k = i;
+
+        while (k > 0 && absx[k - 1] > v) {
+            absx[k] = absx[k - 1];
+            k--;
+        }
+
+        absx[k] = v;
     }
+
+    double q75 = absx[(3 * n) / 4];
+    double cap = q75 > 0 ? 3.0 * q75 : 1e9;
+
+    for (int i = 0; i < n; i++) {
+        double v = x[i];
+
+        if (v > cap) {
+            v = cap;
+        } else if (v < -cap) {
+            v = -cap;
+        }
+
+        w[i] = v;
+    }
+}
+
+static double signflip(const double *x, int n, int sign) {
+    double w[BLOCKS_MAX];
+    double total = 0;
+    winsorize(x, n, w);
+
+    for (int i = 0; i < n; i++) {
+        total += sign * w[i];
+    }
+
+    long hits = 0, tried = 0;
 
     if (n <= FLIPS_EXACT) {
         for (long mask = 0; mask < 1l << n; mask++) {
             double sum = 0;
 
             for (int i = 0; i < n; i++) {
-                sum += (mask >> i & 1 ? -sign : sign) * x[i];
+                sum += (mask >> i & 1 ? -sign : sign) * w[i];
             }
 
             hits += sum <= total;
@@ -1065,7 +1627,7 @@ static double signflip(const double *x, int n, int sign) {
                     bits = next_random(&rng);
                 }
 
-                sum += (bits >> (i & 63) & 1 ? -sign : sign) * x[i];
+                sum += (bits >> (i & 63) & 1 ? -sign : sign) * w[i];
             }
 
             hits += sum <= total;
@@ -1076,7 +1638,7 @@ static double signflip(const double *x, int n, int sign) {
     return (double)(hits + 1) / (double)(tried + 1);
 }
 
-static double mean(const double *x, int n) {
+static double mean_of(const double *x, int n) {
     double s = 0;
 
     for (int i = 0; i < n; i++) {
@@ -1086,40 +1648,138 @@ static double mean(const double *x, int n) {
     return n ? s / n : 0;
 }
 
-/* ---- the tournament ---- */
+static double se_of(const double *x, int n, double m) {
+    if (n < 2) {
+        return 0;
+    }
 
-/* A block: one run of the leader that is not measured, then four runs, LRRL or
- * RLLR, whose two pairs give the block its value. */
-static double block(const struct spec *leader, const struct spec *challenger, uint64_t *rng) {
-    int first = (int)(next_random(rng) & 1);
-    double r = 0;
-    measure(leader);
+    double v = 0;
 
-    for (int pair = 0; pair < 2; pair++) {
-        int left = pair ? !first : first;
-        uint64_t one = measure(left ? leader : challenger);
-        uint64_t two = measure(left ? challenger : leader);
-        uint64_t took_leader = left ? one : two;
-        uint64_t took_challenger = left ? two : one;
-        r += log((double)took_challenger / (double)took_leader) / 2;
+    for (int i = 0; i < n; i++) {
+        double d = x[i] - m;
+        v += d * d;
+    }
 
-        if (verbose) {
-            out("B leader_ns=%llu cand_ns=%llu", (unsigned long long)took_leader, (unsigned long long)took_challenger);
+    return sqrt(v / (double)(n - 1) / (double)n);
+}
+
+static double erfc_approx(double x) {
+    double t = 1.0 / (1.0 + 0.3275911 * x);
+    double poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    return poly * exp(-x * x);
+}
+
+static double normal_z(double alpha) {
+    double lo = 0, hi = 10;
+
+    for (int i = 0; i < 32; i++) {
+        double mid = (lo + hi) * 0.5;
+
+        if (0.5 * erfc_approx(mid / sqrt(2.0)) > alpha) {
+            lo = mid;
+        } else {
+            hi = mid;
         }
     }
 
-    return r;
+    return hi;
 }
 
-/* The leader is the first candidate, every other runs against it in turn, and
- * a challenger decided faster takes the lead. The level of the j-th test is
- * Holm's in the order of the tests, ALPHA over the challengers not yet taken,
- * split over the looks: whatever the order, the chance that the lead passes to
- * a kernel that is not faster stays within ALPHA a slot. */
-/* A slot's own A/A: the list it is given becomes two candidates that are one
- * kernel, so the difference the test is shown is nothing. What comes out of it
- * is this slot's share of the bench's own bias, which a slot the calls hardly
- * reach is otherwise free to mistake for its kernels. */
+static double hypot2(double a, double b) {
+    return sqrt(a * a + b * b);
+}
+
+/* ---- paired comparison and 2-stage tournament ---- */
+
+static double compare_pair(const char *slot, const char *where, int stage, const struct spec *a, const struct spec *b, const char *a_name,
+                           const char *b_name, double alpha, int early, double *out_se, int *out_full, int *out_verdict) {
+    double x[BLOCKS_MAX];
+    uint64_t rng = seed_of(slot) ^ seed_of(a_name) ^ (seed_of(b_name) * 3) ^ (uint64_t)stage;
+    int look = 0, blocks = 0, verdict_code = 0;
+    struct trace_mem tm;
+    struct grid g;
+    memset(&tm, 0, sizeof tm);
+    memset(&g, 0, sizeof g);
+
+    if (a->work == WORK_GRID) {
+        grid_open(&g, a->family, a->cls);
+        grid_run_arm(&g, a, a->seed ^ 0x123456789abcdef0ull);
+    }
+
+    while (blocks < BLOCKS_MAX) {
+        int first = (int)(next_random(&rng) & 1);
+        double r = 0;
+        uint64_t bseed = a->seed + (uint64_t)(blocks + 1) * 0x9e3779b97f4a7c15ull;
+
+        if (a->work != WORK_GRID) {
+            trace_mem_reset(&tm, a->big);
+            trace_run_arm(&tm, a, 1);
+        }
+
+        for (int pair = 0; pair < 2; pair++) {
+            int left = pair ? !first : first;
+            uint64_t one, two;
+
+            if (a->work == WORK_GRID) {
+                one = grid_run_arm(&g, left ? a : b, bseed);
+                two = grid_run_arm(&g, left ? b : a, bseed);
+            } else {
+                one = trace_run_arm(&tm, left ? a : b, 0);
+                two = trace_run_arm(&tm, left ? b : a, 0);
+            }
+
+            uint64_t took_a = left ? one : two;
+            uint64_t took_b = left ? two : one;
+            r += log((double)took_b / (double)took_a) * 0.5;
+
+            if (verbose) {
+                out("B slot=%s leader_ns=%llu cand_ns=%llu", slot, (unsigned long long)took_a, (unsigned long long)took_b);
+            }
+        }
+
+        x[blocks++] = r;
+
+        if (blocks != LOOKS[look]) {
+            continue;
+        }
+
+        double w[BLOCKS_MAX];
+        winsorize(x, blocks, w);
+        double m = mean_of(w, blocks);
+        double se = se_of(w, blocks, m);
+        double faster = signflip(x, blocks, 1);
+        double slower = signflip(x, blocks, -1);
+        int is_last = (look + 1 == LOOK_COUNT);
+        int stop_here = (early || is_last) && (faster < alpha || slower < alpha);
+        const char *vstr = stop_here ? (faster < alpha ? "faster" : "slower") : "-";
+        out("T slot=%s where=%s stage=%d cand=%s leader=%s runs=%d ratio_ppm=%ld se_ppm=%ld p_faster_ppm=%ld p_slower_ppm=%ld alpha_ppm=%ld verdict=%s",
+            slot, where, stage, b_name, a_name, blocks * 2, ppm(m), ppm(se), ppm(faster), ppm(slower), ppm(alpha), vstr);
+        look++;
+
+        if (stop_here) {
+            verdict_code = faster < alpha ? 1 : -1;
+
+            if (early) {
+                break;
+            }
+        }
+    }
+
+    if (a->work == WORK_GRID) {
+        grid_close(&g);
+    } else {
+        trace_mem_close(&tm);
+    }
+
+    double w[BLOCKS_MAX];
+    winsorize(x, blocks, w);
+    double m = mean_of(w, blocks);
+    *out_se = se_of(w, blocks, m);
+    *out_full = (blocks == BLOCKS_MAX);
+    *out_verdict = verdict_code;
+    return m;
+}
+
 static int selfify(struct cand *cands, int n) {
     if (!self_test || n < 1) {
         return n;
@@ -1133,56 +1793,317 @@ static int selfify(struct cand *cands, int n) {
 
 static int tournament(const char *slot, const char *where, const struct spec *base, const struct cand *cands, int n) {
     struct busy before;
-    int leader = 0, decided = 0;
+    double cost[CANDS_MAX], se[CANDS_MAX];
+    int full[CANDS_MAX], verdict[CANDS_MAX];
     busy_read(&before);
+    cost[0] = 0;
+    se[0] = 0;
+    full[0] = 1;
+    verdict[0] = 0;
+    double alpha = ALPHA / (double)(n - 1) / LOOK_COUNT;
+    int best = 0;
 
+    /* Stage 1: every candidate directly against candidate 0 (with early stop). */
     for (int j = 1; j < n; j++) {
         struct spec a = *base, b = *base;
-        double x[BLOCKS_MAX];
-        uint64_t rng = seed_of(slot) + seed_of(cands[j].name);
-        int look = 0, blocks = 0, taken = 0, settled = 0;
-        a.fn = cands[leader].fn;
-        a.value = cands[leader].value;
+        a.fn = cands[0].fn;
+        a.value = cands[0].value;
         b.fn = cands[j].fn;
         b.value = cands[j].value;
+        cost[j] = compare_pair(slot, where, 1, &a, &b, cands[0].name, cands[j].name, alpha, 1, &se[j], &full[j], &verdict[j]);
 
-        while (blocks < BLOCKS_MAX) {
-            x[blocks++] = block(&a, &b, &rng);
-
-            if (blocks != LOOKS[look]) {
-                continue;
-            }
-
-            double alpha = ALPHA / (double)(n - j) / LOOK_COUNT;
-            double faster = signflip(x, blocks, 1);
-            double slower = signflip(x, blocks, -1);
-            const char *verdict = faster < alpha ? "faster" : slower < alpha ? "slower" : "-";
-            out("T slot=%s where=%s cand=%s leader=%s runs=%d ratio_ppm=%ld p_faster_ppm=%ld p_slower_ppm=%ld alpha_ppm=%ld verdict=%s", slot, where, cands[j].name,
-                cands[leader].name, blocks * 2, ppm(mean(x, blocks)), ppm(faster), ppm(slower), ppm(alpha), verdict);
-            look++;
-
-            if (faster < alpha || slower < alpha) {
-                taken = faster < alpha;
-                settled = 1;
-                break;
-            }
-        }
-
-        decided += settled;
-
-        if (taken) {
-            leader = j;
+        if (cost[j] < cost[best]) {
+            best = j;
         }
     }
 
-    busy_report(slot, &before);
+    /* Stage 2: direct full-length comparison of close candidates against the stage-1 best. */
+    double z = normal_z(alpha);
+    int ref = best;
 
-    /* Of the candidates the test could not tell apart, the first by the CPU's
-     * facts keeps the slot, so the line says how many of the comparisons the
-     * test settled: a slot it settled none of is the order's answer, not a
-     * measurement's. */
-    out("W slot=%s where=%s winner=%s decided=%d challengers=%d", slot, where, cands[leader].name, decided, n - 1);
-    return leader;
+    if (n > 2) {
+        double base_cost = cost[ref], base_se = se[ref];
+        double rel[CANDS_MAX], rse[CANDS_MAX];
+
+        for (int j = 0; j < n; j++) {
+            rel[j] = cost[j] - base_cost;
+            rse[j] = (j == ref) ? 0 : hypot2(se[j], base_se);
+        }
+
+        for (int j = 0; j < n; j++) {
+            cost[j] = rel[j];
+            se[j] = rse[j];
+        }
+
+        for (int j = 0; j < n; j++) {
+            if (j == ref) {
+                continue;
+            }
+
+            if (rel[j] > log(1.0 + RES_BAND) + z * rse[j]) {
+                continue;
+            }
+
+            if (ref == 0 && full[j]) {
+                continue;
+            }
+
+            struct spec a = *base, b = *base;
+            a.fn = cands[ref].fn;
+            a.value = cands[ref].value;
+            b.fn = cands[j].fn;
+            b.value = cands[j].value;
+            cost[j] = compare_pair(slot, where, 2, &a, &b, cands[ref].name, cands[j].name, alpha, 0, &se[j], &full[j], &verdict[j]);
+
+            if (cost[j] < cost[best]) {
+                best = j;
+            }
+        }
+    }
+
+    /* Pick earliest candidate (by CPU facts order) within resolution/uncertainty of best. */
+    int winner = -1, in_ties = 0;
+    char ties[1024];
+    size_t wpos = 0;
+    ties[0] = 0;
+
+    for (int j = 0; j < n; j++) {
+        double band = log(1.0 + RES_BAND);
+        double unc = z * hypot2(se[j], se[best]);
+        double tol = band > unc ? band : unc;
+
+        if (j == best || cost[j] - cost[best] <= tol) {
+            if (winner < 0) {
+                winner = j;
+            }
+
+            in_ties++;
+            wpos += wpos < sizeof ties - 64 ? (size_t)snprintf(ties + wpos, sizeof ties - wpos, "%s%s", wpos ? ";" : "", cands[j].name) : 0;
+        }
+    }
+
+    if (winner < 0) {
+        winner = best;
+    }
+
+    int decided = n - in_ties;
+    busy_report(slot, &before);
+    out("W slot=%s where=%s winner=%s best=%s ties=%s decided=%d challengers=%d", slot, where, cands[winner].name, cands[best].name, ties, decided,
+        n - 1);
+    return winner;
+}
+
+/* ---- parallel work-stealing runner with stationary load retention ---- */
+
+static int make_memfd(void) {
+    int fd = (int)syscall(SYS_memfd_create, "bench-w", 0);
+
+    if (fd < 0) {
+        die("memfd_create");
+    }
+
+    return fd;
+}
+
+static void drain_fd(int fd) {
+    char buf[16384];
+    lseek(fd, 0, SEEK_SET);
+
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+
+        if (n <= 0) {
+            break;
+        }
+
+        if (fwrite(buf, 1, (size_t)n, stdout) != (size_t)n) {
+            break;
+        }
+    }
+
+    fflush(stdout);
+}
+
+static void run_parallel_phase(int nslots, void (*run_one)(void *ctx, int idx), void *ctx, int bg_kind, const struct spec *bg_a,
+                               const struct spec *bg_b) {
+    if (nslots <= 0) {
+        return;
+    }
+
+    struct pool_ctrl *ctrl = mmap(0, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
+    if (ctrl == MAP_FAILED) {
+        die("mmap pool_ctrl");
+    }
+
+    memset(ctrl, 0, sizeof *ctrl);
+    pid_t parent = getpid();
+    pid_t bg_pids[MAX_CPUS * 2];
+    int nbg = 0;
+
+    /* Spawn stationary SMT sibling loaders for every active physical core. */
+    if (use_smt) {
+        for (int i = 0; i < phys_count; i++) {
+            if (smt_cpus[i] < 0) {
+                continue;
+            }
+
+            pid_t pid = fork();
+
+            if (pid < 0) {
+                die("fork smt loader");
+            }
+
+            if (!pid) {
+                prctl(PR_SET_PDEATHSIG, SIGKILL);
+
+                if (getppid() != parent) {
+                    _exit(0);
+                }
+
+                pin(smt_cpus[i]);
+                bg_run(bg_kind, bg_a, bg_b, &ctrl->ready_loaders, &ctrl->stop_load, seed_of("smt") + (uint64_t)i);
+                _exit(0);
+            }
+
+            bg_pids[nbg++] = pid;
+        }
+    }
+
+    /* Single-worker mode (or --parallel 0): other physical cores also run stationary background load. */
+    if (!use_parallel || phys_count == 1) {
+        for (int i = 1; i < phys_count; i++) {
+            pid_t pid = fork();
+
+            if (pid < 0) {
+                die("fork phys loader");
+            }
+
+            if (!pid) {
+                prctl(PR_SET_PDEATHSIG, SIGKILL);
+
+                if (getppid() != parent) {
+                    _exit(0);
+                }
+
+                pin(phys_cpus[i]);
+                bg_run(bg_kind, bg_a, bg_b, &ctrl->ready_loaders, &ctrl->stop_load, seed_of("phys") + (uint64_t)i);
+                _exit(0);
+            }
+
+            bg_pids[nbg++] = pid;
+        }
+
+        while (atomic_load(&ctrl->ready_loaders) < nbg) {
+            usleep(1000);
+        }
+
+        pin(phys_cpus[0]);
+        measured_cpu = phys_cpus[0];
+        measured_sib = smt_cpus[0];
+
+        for (int i = 0; i < nslots; i++) {
+            run_one(ctx, i);
+        }
+
+        atomic_store(&ctrl->stop_load, 1);
+
+        for (int i = 0; i < nbg; i++) {
+            waitpid(bg_pids[i], 0, 0);
+        }
+
+        munmap(ctrl, PAGE_SIZE);
+        return;
+    }
+
+    /* Wait for all SMT loaders to finish one-time buffer initialization before timing starts. */
+    while (atomic_load(&ctrl->ready_loaders) < nbg) {
+        usleep(1000);
+    }
+
+    pid_t wpids[MAX_CPUS];
+    int wfds[MAX_CPUS];
+    fflush(stdout);
+    fflush(stderr);
+
+    for (int w = 0; w < phys_count; w++) {
+        wfds[w] = make_memfd();
+        pid_t pid = fork();
+
+        if (pid < 0) {
+            die("fork worker");
+        }
+
+        if (!pid) {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+
+            if (getppid() != parent) {
+                _exit(0);
+            }
+
+            dup2(wfds[w], 1);
+
+            for (int k = 0; k <= w; k++) {
+                close(wfds[k]);
+            }
+
+            pin(phys_cpus[w]);
+            measured_cpu = phys_cpus[w];
+            measured_sib = smt_cpus[w];
+
+            for (;;) {
+                int idx = atomic_fetch_add(&ctrl->next_slot, 1);
+
+                if (idx >= nslots) {
+                    break;
+                }
+
+                run_one(ctx, idx);
+            }
+
+            fflush(stdout);
+
+            /* Finished workers stay busy on background load until all workers finish. */
+            if (atomic_fetch_add(&ctrl->done_workers, 1) + 1 == phys_count) {
+                atomic_store(&ctrl->stop_load, 1);
+            } else {
+                bg_run(bg_kind, bg_a, bg_b, 0, &ctrl->stop_load, seed_of("tail") + (uint64_t)w);
+            }
+
+            _exit(0);
+        }
+
+        wpids[w] = pid;
+    }
+
+    int failed = 0;
+
+    for (int w = 0; w < phys_count; w++) {
+        int status = 0;
+        waitpid(wpids[w], &status, 0);
+
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+            failed = 1;
+        }
+    }
+
+    atomic_store(&ctrl->stop_load, 1);
+
+    for (int i = 0; i < nbg; i++) {
+        waitpid(bg_pids[i], 0, 0);
+    }
+
+    for (int w = 0; w < phys_count; w++) {
+        drain_fd(wfds[w]);
+        close(wfds[w]);
+    }
+
+    munmap(ctrl, PAGE_SIZE);
+
+    if (failed) {
+        fprintf(stderr, "a measurement worker failed\n");
+        exit(2);
+    }
 }
 
 /* ---- the slots and their candidates ---- */
@@ -1215,17 +2136,6 @@ static const struct scalar_slot scalars[] = {
     {"strcspn_2", offsetof(struct str_table, strcspn_2)},
 };
 
-/* A threshold is a slot of the same kind whose candidates are its values.
- *
- * `scan_tables` is read by every strspn and strcspn, so the mixed trace sees
- * it. The other two belong to one kernel each and to lengths the trace does
- * not have: `fill_probe_avx2` and `copy_no_probe_avx2` race `rep stosb` and
- * `rep movsb` against their loop over a run of `part` bytes at a time, and
- * they do not race at all until the call is twice that -- 4 KiB at the
- * smallest value, 32 KiB at the largest. A call of 512 bytes or less cannot
- * tell those values apart, and a tournament of them on the trace would be a
- * tournament of nothing. They are measured where they act: the grid at
- * PROBE_CLASS, that kernel in the slot, the values as the candidates. */
 static const struct scalar_slot values[] = {
     {"scan_tables", offsetof(struct str_table, scan_tables)},
     {"fill_probe", offsetof(struct str_table, fill_probe)},
@@ -1245,6 +2155,9 @@ static const size_t value_choices[3][8] = {
 static const int value_counts[3] = {7, 4, 4};
 static char value_names[3][8][24];
 
+static const char *const core_prims[] = {"memcpy", "memmove", "memset", "memcmp",  "strlen", "strcpy",
+                                         "strcat", "strcmp",  "strspn", "strcspn", "memchr", "strnlen"};
+
 static const char *name_of(const void *fn) {
     const char *base = (const char *)(const void *)str_memcpy - names_anchor;
     unsigned long at = (unsigned long)((const char *)fn - base);
@@ -1258,16 +2171,59 @@ static const char *name_of(const void *fn) {
     return "?";
 }
 
-/* A twin laid out for the JCC erratum: the library names a cloned one jcc.NAME
- * and a declared one NAME_jcc. */
 static int is_jcc(const char *name) {
     size_t n = strlen(name);
     return !strncmp(name, "jcc.", 4) || (n > 4 && !strcmp(name + n - 4, "_jcc"));
 }
 
-/* The order the candidates run in: the widest instruction set first, rep before
- * SSE2, and the twins after all of them in the same order. It is a name's,
- * because the facts a kernel needs do not tell 512-bit EVEX from 256-bit. */
+static void jcc_stem(const char *name, char *out_buf, size_t cap) {
+    size_t n = strlen(name);
+
+    if (!strncmp(name, "jcc.", 4)) {
+        snprintf(out_buf, cap, "%s", name + 4);
+    } else if (n > 4 && !strcmp(name + n - 4, "_jcc")) {
+        snprintf(out_buf, cap, "%.*s", (int)(n - 4), name);
+    } else {
+        snprintf(out_buf, cap, "%s", name);
+    }
+}
+
+/* On a CPU with STR_JCC, when both X and X_jcc/jcc.X exist, keep only the JCC
+ * twin (01ae302 proved keeping both doubles runtime and hurts stability). */
+static int filter_jcc(struct cand *c, int n, unsigned host) {
+    if (!(host & STR_JCC)) {
+        return n;
+    }
+
+    int out_n = 0;
+
+    for (int i = 0; i < n; i++) {
+        if (!is_jcc(c[i].name)) {
+            int has_twin = 0;
+
+            for (int k = 0; k < n; k++) {
+                if (is_jcc(c[k].name)) {
+                    char stem[96];
+                    jcc_stem(c[k].name, stem, sizeof stem);
+
+                    if (!strcmp(stem, c[i].name)) {
+                        has_twin = 1;
+                        break;
+                    }
+                }
+            }
+
+            if (has_twin) {
+                continue;
+            }
+        }
+
+        c[out_n++] = c[i];
+    }
+
+    return out_n;
+}
+
 static int isa_rank(const char *name) {
     static const char *const sets[] = {"sse2", "rep", "sse42", "avx2", "evex", "evex512"};
 
@@ -1316,9 +2272,6 @@ static int add_cand(struct cand *into, int n, const char *name, void *fn) {
     return n + 1;
 }
 
-/* A slot's candidates are the ones common.h declares correct there and the CPU
- * executes, widest instruction set first, a _jcc twin only on a CPU with the
- * erratum. */
 static int scalar_candidates(unsigned off, unsigned host, struct cand *into) {
     int n = 0;
 
@@ -1338,6 +2291,7 @@ static int scalar_candidates(unsigned off, unsigned host, struct cand *into) {
         }
     }
 
+    n = filter_jcc(into, n, host);
     order_cands(into, n);
     return n;
 }
@@ -1361,100 +2315,121 @@ static int class_candidates(int family, int cls, unsigned host, struct cand *int
         n = add_cand(into, n, k->name, fn);
     }
 
+    n = filter_jcc(into, n, host);
     order_cands(into, n);
     return n;
 }
 
-/* ---- what a candidate must do before it is timed ---- */
+/* ---- validation (with PROT_NONE guard pages in forked child) ---- */
 
-/* The whole cut trace through a table of this one candidate: the result of
- * every call and a digest of the destination pool must be what glibc leaves,
- * which is every call the tournament will make, on the same bytes. */
 static uint64_t trace_digest(const struct spec *s) {
-    uint8_t *dst = fresh_dst();
+    struct trace_mem tm;
+    memset(&tm, 0, sizeof tm);
+    trace_mem_reset(&tm, s->big);
     str_dispatch();
     apply(s);
-    uint64_t h = replay(s->lib ? s->lib : ours, dst, 1, 0, wl.records);
+    uint64_t h = replay(s->lib ? s->lib : ours, tm.src, tm.dst, s->first, s->count ? s->count : wl.records);
 
     for (size_t i = 0; i < wl.dst_len; i += 64) {
-        h = h * 1000003 + dst[i];
+        h = h * 1000003 + tm.dst[i];
     }
 
-    munmap(dst, wl.dst_len);
+    trace_mem_close(&tm);
     return h;
 }
 
-/* A class kernel is checked against glibc on planted data: the whole of both
- * buffers must be left as glibc leaves them, so a byte written anywhere
- * outside the destination is caught too. It runs in the smallest classes the
- * kernel declares, where a length is cheap, and once in a large one, where the
- * non-temporal and the rep kernels take their other path. A class above that
- * is the same code with more turns of the loop and is not checked again. */
-static int check_class(int family, int cls, void *fn, uint64_t *rng) {
-    size_t low = (size_t)1 << cls;
-    size_t span = 4 * low + PAGE_SIZE + 4 * GUARD;
-    uint8_t *room = mmap(0, 3 * span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    int bad = 0;
+static uint8_t *alloc_guarded(size_t usable, uint8_t **raw_out, size_t *raw_len_out) {
+    size_t raw_len = usable + 2 * PAGE_SIZE;
+    uint8_t *raw = mmap(0, raw_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
-    if (room == MAP_FAILED) {
-        die("mmap check");
+    if (raw == MAP_FAILED) {
+        die("mmap guarded");
     }
 
-    uint8_t *a = room, *b = room + span, *w = room + 2 * span;
+    if (mprotect(raw, PAGE_SIZE, PROT_NONE) || mprotect(raw + PAGE_SIZE + usable, PAGE_SIZE, PROT_NONE)) {
+        die("mprotect guard");
+    }
 
-    for (int t = 0; t < 3 && !bad; t++) {
-        size_t n = t == 2 ? 2 * low : low + 1 + (size_t)(next_random(rng) % low);
-        size_t off1 = GUARD + (size_t)(next_random(rng) % PAGE_SIZE);
-        size_t off2 = GUARD + (size_t)(next_random(rng) % PAGE_SIZE);
-        size_t at = (size_t)(next_random(rng) % n);
-        int planted = (int)(next_random(rng) & 1);
+    *raw_out = raw;
+    *raw_len_out = raw_len;
+    return raw + PAGE_SIZE;
+}
 
-        /* A search is passed on from the SSE2 entry only when n + (s & 15) is
-         * past 32: the entry has read that far itself, and the kernel starts
-         * at align_down(s + 32, 32). The shortest call a class can see is
-         * bound to the pointer, so the check puts the pointer where the class
-         * is reachable. */
+static int check_class_body(int family, int cls, void *fn, uint64_t seed) {
+    uint64_t rng = seed;
+    size_t low = (size_t)1 << cls;
+    size_t need = 4 * low + PAGE_SIZE;
+    size_t usable = (need + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1);
+    uint8_t *raw_a, *raw_b;
+    size_t raw_a_len, raw_b_len;
+    uint8_t *a = alloc_guarded(usable, &raw_a, &raw_a_len);
+    uint8_t *b = alloc_guarded(usable, &raw_b, &raw_b_len);
+    uint8_t *w = mmap(0, usable, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int bad = 0;
+
+    if (w == MAP_FAILED) {
+        die("mmap check ref");
+    }
+
+    /* 4 placements: start of page, flush to rear PROT_NONE guard page,
+     * random unaligned at 2*low, flush to rear PROT_NONE guard page at 2*low. */
+    for (int t = 0; t < 4 && !bad; t++) {
+        size_t n = (t >= 2) ? 2 * low : low + 1 + (size_t)(next_random(&rng) % low);
+        size_t off1, off2;
+        size_t at = (size_t)(next_random(&rng) % n);
+        int planted = (int)(next_random(&rng) & 1);
+        int at_end = (t == 1 || t == 3);
+
         if (family == 5 && n <= 32) {
-            off1 = (off1 & ~(size_t)15) | 15;
             n = n <= 17 ? 18 : n;
+            off1 = at_end ? (((usable - n) & ~(size_t)15) - 1) : 15;
+            off2 = 0;
+        } else if (at_end) {
+            off1 = usable - n;
+            off2 = usable - n;
+        } else if (t == 0) {
+            off1 = 0;
+            off2 = 0;
+        } else {
+            off1 = (size_t)(next_random(&rng) % PAGE_SIZE);
+            off2 = (size_t)(next_random(&rng) % PAGE_SIZE);
         }
 
-        for (size_t i = 0; i < span; i++) {
+        for (size_t i = 0; i < usable; i++) {
             a[i] = (uint8_t)(i * 7 + (size_t)t);
         }
 
-        memset(b, 0xa5, span);
+        memset(b, 0xa5, usable);
 
         switch (family) {
             case 0:
-                memcpy(w, b, span);
+                memcpy(w, b, usable);
                 memcpy(w + off2, a + off1, n);
                 ((void *(*)(u8 *, const u8 *, size_t))fn)(b + off2, a + off1, n);
-                bad += memcmp(b, w, span) != 0;
+                bad += memcmp(b, w, usable) != 0;
                 break;
 
             case 1:
             case 2: {
-                size_t delta = 1 + (size_t)(next_random(rng) % (n - 1));
-                size_t d = off1 + (family == 2 ? delta : 0);
-                size_t s = off1 + (family == 1 ? delta : 0);
-                memcpy(w, a, span);
+                size_t delta = 1 + (size_t)(next_random(&rng) % (n - 1));
+                size_t base = at_end ? (usable - n - delta) : (t == 0 ? 0 : (size_t)(next_random(&rng) % PAGE_SIZE));
+                size_t d = base + (family == 2 ? delta : 0);
+                size_t s = base + (family == 1 ? delta : 0);
+                memcpy(w, a, usable);
                 memmove(w + d, w + s, n);
                 ((void *(*)(u8 *, const u8 *, size_t))fn)(a + d, a + s, n);
-                bad += memcmp(a, w, span) != 0;
+                bad += memcmp(a, w, usable) != 0;
                 break;
             }
 
             case 3:
-                memcpy(w, b, span);
+                memcpy(w, b, usable);
                 memset(w + off2, 0x5c, n);
                 ((void *(*)(u8 *, int, size_t))fn)(b + off2, 0x5c, n);
-                bad += memcmp(b, w, span) != 0;
+                bad += memcmp(b, w, usable) != 0;
                 break;
 
             case 4: {
-                /* The caller has compared the first 64 bytes equal before it
-                 * passes a compare on, and the kernel may start past them. */
                 memcpy(b + off2, a + off1, n);
 
                 if (planted && n > CMP_KEPT) {
@@ -1462,34 +2437,50 @@ static int check_class(int family, int cls, void *fn, uint64_t *rng) {
                     b[off2 + where_at] = (uint8_t)(b[off2 + where_at] ^ 0x80);
                 }
 
-                memcpy(w, b, span);
+                memcpy(w, b, usable);
                 int got = ((int (*)(const u8 *, const u8 *, size_t))fn)(a + off1, b + off2, n);
                 int want = memcmp(a + off1, b + off2, n);
-                bad += (got < 0) != (want < 0) || (got > 0) != (want > 0) || memcmp(b, w, span) != 0;
+                bad += (got < 0) != (want < 0) || (got > 0) != (want > 0) || memcmp(b, w, usable) != 0;
                 break;
             }
 
             default: {
-                /* A search is passed on with no match before the next 16-byte
-                 * boundary past 32 bytes of the pointer, and the kernel starts
-                 * at align_down(s + 32, 32). */
-                memset(a, 'z', span);
+                memset(a, 'z', usable);
 
                 if (planted && n > CHR_KEPT) {
                     a[off1 + CHR_KEPT + at % (n - CHR_KEPT)] = 0x01;
                 }
 
-                memcpy(w, a, span);
+                memcpy(w, a, usable);
                 const void *got = ((void *(*)(const u8 *, u8, size_t))fn)(a + off1, 0x01, n);
                 const void *want = memchr(a + off1, 0x01, n);
-                bad += got != want || memcmp(a, w, span) != 0;
+                bad += got != want || memcmp(a, w, usable) != 0;
                 break;
             }
         }
     }
 
-    munmap(room, 3 * span);
+    munmap(raw_a, raw_a_len);
+    munmap(raw_b, raw_b_len);
+    munmap(w, usable);
     return !bad;
+}
+
+static int check_class(int family, int cls, void *fn, uint64_t *rng) {
+    uint64_t seed = next_random(rng);
+    pid_t pid = fork();
+
+    if (pid < 0) {
+        die("fork check");
+    }
+
+    if (!pid) {
+        _exit(check_class_body(family, cls, fn, seed) ? 0 : 1);
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
 /* ---- the host ---- */
@@ -1516,12 +2507,27 @@ static void class_name(char *into, size_t size, int family, int cls) {
     snprintf(into, size, "%s.%d", family_names[family], cls);
 }
 
+struct slot_task {
+    char slot[64];
+    const char *where;
+    struct spec spec;
+    struct cand cands[CANDS_MAX];
+    int ncands;
+};
+
+static void run_slot_task(void *ctx, int idx) {
+    struct slot_task *tasks = (struct slot_task *)ctx;
+    struct slot_task *t = &tasks[idx];
+    tournament(t->slot, t->where, &t->spec, t->cands, selfify(t->cands, t->ncands));
+}
+
 static void phase_trace(unsigned host, char **only, int nonly) {
-    struct spec base, load;
+    static struct slot_task tasks[SLOTS_MAX];
+    int ntasks = 0;
+    struct spec base;
     memset(&base, 0, sizeof base);
     base.work = WORK_TRACE;
     base.lib = ours;
-    load = base;
 
     for (unsigned i = 0; i < sizeof scalars / sizeof scalars[0]; i++) {
         struct cand cands[CANDS_MAX];
@@ -1536,30 +2542,40 @@ static void phase_trace(unsigned host, char **only, int nonly) {
         s.slot_kind = SLOT_SCALAR;
         s.slot_off = scalars[i].off;
 
-        /* A kernel the cut trace does not enter is in the same place as a class
-         * it does not reach, and it takes the same way out: the block drawn
-         * for it, which holds the calls that do enter it. What reaches these
-         * is a shape the mixed distribution is short of, not a length the cut
-         * took away -- a set of one or two bytes with a long run of them to
-         * skip, a string with no end in its first hundred bytes. */
-        if (scalar_reach[i] < REACH_MIN) {
+        if (scalar_reach[i] < TRACE_SHARE_MIN) {
             const struct segment *seg = segment_of(scalars[i].name);
 
-            if (!seg || scalar_focus[i] < REACH_MIN) {
-                out("S slot=%s where=none reach=%llu focus=%llu under=%d", scalars[i].name, (unsigned long long)scalar_reach[i],
-                    (unsigned long long)scalar_focus[i], REACH_MIN);
-                continue;
-            }
+            if (seg && scalar_focus[i] >= REACH_MIN) {
+                where = "focus";
+                s.first = seg->first;
+                s.count = seg->count;
+                s.passes = seg->passes;
+                s.big = (seg->flags & SEG_BIG) != 0;
+            } else {
+                char bname[32];
+                snprintf(bname, sizeof bname, "boost.%s", scalars[i].name);
+                const struct segment *bseg = segment_of(bname);
 
-            where = "focus";
-            s.first = seg->first;
-            s.count = seg->count;
-            s.passes = seg->passes;
+                if (bseg) {
+                    where = "boost";
+                    s.first = bseg->first;
+                    s.count = bseg->count;
+                    s.passes = bseg->passes;
+                    s.big = (bseg->flags & SEG_BIG) != 0;
+                } else if (scalar_reach[i] < REACH_MIN) {
+                    out("S slot=%s where=none reach=%llu focus=%llu under=%d", scalars[i].name, (unsigned long long)scalar_reach[i],
+                        (unsigned long long)scalar_focus[i], REACH_MIN);
+                    continue;
+                }
+            }
         }
 
-        load_start(&load, 0);
-        tournament(scalars[i].name, where, &s, cands, selfify(cands, n));
-        load_stop();
+        struct slot_task *t = &tasks[ntasks++];
+        snprintf(t->slot, sizeof t->slot, "%s", scalars[i].name);
+        t->where = where;
+        t->spec = s;
+        memcpy(t->cands, cands, (size_t)n * sizeof cands[0]);
+        t->ncands = n;
     }
 
     for (int family = 0; family < 6; family++) {
@@ -1579,37 +2595,31 @@ static void phase_trace(unsigned host, char **only, int nonly) {
             s.slot_off = class_offsets[family];
             s.slot_index = (unsigned)cls;
 
-            /* The mixed trace decides a class it enters REACH_MIN times or
-             * more. Below that its verdict would be a verdict about the noise,
-             * and the block drawn for the class takes over: the same pools and
-             * the same entry, the lengths all inside the class. A class
-             * neither of them enters is one no entry of this configuration can
-             * reach -- the compare of 200 bytes whose first 64 differ, the
-             * copy of 100 the entry does itself -- and its kernel is never
-             * called, whichever it is: the order keeps that slot. */
-            if (trace_reach[family][cls] < REACH_MIN) {
+            if (trace_reach[family][cls] < TRACE_SHARE_MIN) {
                 const struct segment *seg = segment_of(slot);
 
-                if (!seg || focus_reach[family][cls] < REACH_MIN) {
+                if (seg && focus_reach[family][cls] >= REACH_MIN) {
+                    where = "focus";
+                    s.first = seg->first;
+                    s.count = seg->count;
+                    s.passes = seg->passes;
+                    s.big = (seg->flags & SEG_BIG) != 0;
+                } else if (trace_reach[family][cls] < REACH_MIN) {
                     out("S slot=%s where=none reach=%llu focus=%llu under=%d", slot, (unsigned long long)trace_reach[family][cls],
                         (unsigned long long)focus_reach[family][cls], REACH_MIN);
                     continue;
                 }
-
-                where = "focus";
-                s.first = seg->first;
-                s.count = seg->count;
-                s.passes = seg->passes;
             }
 
-            load_start(&load, 0);
-            tournament(slot, where, &s, cands, selfify(cands, n));
-            load_stop();
+            struct slot_task *t = &tasks[ntasks++];
+            snprintf(t->slot, sizeof t->slot, "%s", slot);
+            t->where = where;
+            t->spec = s;
+            memcpy(t->cands, cands, (size_t)n * sizeof cands[0]);
+            t->ncands = n;
         }
     }
 
-    /* A threshold's leader is the value the table already has, so that a
-     * tournament that decides nothing leaves it where it was. */
     for (unsigned i = 0; i < sizeof values / sizeof values[0]; i++) {
         struct cand cands[CANDS_MAX];
         struct spec s = base;
@@ -1636,41 +2646,42 @@ static void phase_trace(unsigned host, char **only, int nonly) {
 
         s.slot_kind = SLOT_VALUE;
         s.slot_off = values[i].off;
-        load_start(&load, 0);
-        tournament(values[i].name, "trace", &s, cands, selfify(cands, n));
-        load_stop();
-    }
-}
+        const char *where = "trace";
+        const struct segment *vseg = segment_of(values[i].name);
 
-static void phase_grid(unsigned host, char **only, int nonly) {
-    for (int family = 0; family < 6; family++) {
-        for (int cls = GRID_FROM; cls <= GRID_TO; cls++) {
-            struct cand cands[CANDS_MAX];
-            int n = class_candidates(family, cls, host, cands);
-            struct spec s, load;
-            char slot[64];
-            class_name(slot, sizeof slot, family, cls);
-
-            if (n < 2 || !wanted_slot(slot, only, nonly)) {
-                continue;
-            }
-
-            memset(&s, 0, sizeof s);
-            s.work = WORK_GRID;
-            s.family = family;
-            s.cls = cls;
-            s.seed = seed_of(slot);
-            load = s;
-            load.fn = cands[0].fn;
-            load.seed = s.seed + 1;
-            load_start(&load, 0);
-            tournament(slot, "grid", &s, cands, selfify(cands, n));
-            load_stop();
+        if (vseg) {
+            where = "focus";
+            s.first = vseg->first;
+            s.count = vseg->count;
+            s.passes = vseg->passes;
+            s.big = (vseg->flags & SEG_BIG) != 0;
         }
+
+        struct slot_task *t = &tasks[ntasks++];
+        snprintf(t->slot, sizeof t->slot, "%s", values[i].name);
+        t->where = where;
+        t->spec = s;
+        memcpy(t->cands, cands, (size_t)n * sizeof cands[0]);
+        t->ncands = n;
     }
+
+    run_parallel_phase(ntasks, run_slot_task, tasks, BG_TRACE, &base, 0);
 }
 
 static void *kernel_named(const char *name, unsigned host) {
+    char jcc_name[96];
+    snprintf(jcc_name, sizeof jcc_name, "%s_jcc", name);
+
+    if (host & STR_JCC) {
+        for (unsigned i = 0; i < str_nkernels; i++) {
+            const struct str_kernel *k = &str_kernels[i];
+
+            if (!strcmp(k->name, jcc_name) && !(k->needs & ~host)) {
+                return k->copy ? (void *)k->copy : k->fill ? (void *)k->fill : k->cmp ? (void *)k->cmp : (void *)k->chr;
+            }
+        }
+    }
+
     for (unsigned i = 0; i < str_nkernels; i++) {
         const struct str_kernel *k = &str_kernels[i];
 
@@ -1684,14 +2695,38 @@ static void *kernel_named(const char *name, unsigned host) {
     return 0;
 }
 
-/* The thresholds of the two probe kernels, on the grid in a class where every
- * one of their values races: the run is one kernel called directly, as the
- * grid's runs are, and the slot the tournament overrides is the threshold that
- * kernel reads. */
-static void phase_probes(unsigned host, char **only, int nonly) {
+static void phase_grid(unsigned host, char **only, int nonly) {
+    static struct slot_task tasks[SLOTS_MAX];
+    int ntasks = 0;
+
+    /* Interleave families across classes so parallel workers exercise mixed
+     * read/write/compare/search memory traffic simultaneously. */
+    for (int cls = GRID_FROM; cls <= GRID_TO; cls++) {
+        for (int family = 0; family < 6; family++) {
+            struct cand cands[CANDS_MAX];
+            int n = class_candidates(family, cls, host, cands);
+            char slot[64];
+            class_name(slot, sizeof slot, family, cls);
+
+            if (n < 2 || !wanted_slot(slot, only, nonly)) {
+                continue;
+            }
+
+            struct slot_task *t = &tasks[ntasks++];
+            memset(&t->spec, 0, sizeof t->spec);
+            snprintf(t->slot, sizeof t->slot, "%s", slot);
+            t->where = "grid";
+            t->spec.work = WORK_GRID;
+            t->spec.family = family;
+            t->spec.cls = cls;
+            t->spec.seed = seed_of(slot);
+            memcpy(t->cands, cands, (size_t)n * sizeof cands[0]);
+            t->ncands = n;
+        }
+    }
+
     for (unsigned i = 0; i < sizeof values / sizeof values[0]; i++) {
         struct cand cands[CANDS_MAX];
-        struct spec s, load;
         size_t have = *(const size_t *)((const char *)&str_table + values[i].off);
         void *fn = value_kernels[i] ? kernel_named(value_kernels[i], host) : 0;
         int n = 0;
@@ -1719,21 +2754,21 @@ static void phase_probes(unsigned host, char **only, int nonly) {
             n++;
         }
 
-        memset(&s, 0, sizeof s);
-        s.work = WORK_GRID;
-        s.family = value_families[i];
-        s.cls = PROBE_CLASS;
-        s.seed = seed_of(values[i].name);
-        s.slot_kind = SLOT_VALUE;
-        s.slot_off = values[i].off;
-        load = s;
-        load.fn = fn;
-        load.value = have;
-        load.seed = s.seed + 1;
-        load_start(&load, 0);
-        tournament(values[i].name, "grid", &s, cands, selfify(cands, n));
-        load_stop();
+        struct slot_task *t = &tasks[ntasks++];
+        memset(&t->spec, 0, sizeof t->spec);
+        snprintf(t->slot, sizeof t->slot, "%s", values[i].name);
+        t->where = "grid";
+        t->spec.work = WORK_GRID;
+        t->spec.family = value_families[i];
+        t->spec.cls = PROBE_CLASS;
+        t->spec.seed = seed_of(values[i].name);
+        t->spec.slot_kind = SLOT_VALUE;
+        t->spec.slot_off = values[i].off;
+        memcpy(t->cands, cands, (size_t)n * sizeof cands[0]);
+        t->ncands = n;
     }
+
+    run_parallel_phase(ntasks, run_slot_task, tasks, BG_GRID, 0, 0);
 }
 
 static int check_classes_of(const struct str_kernel *k, int *into) {
@@ -1757,6 +2792,9 @@ static void phase_validate(unsigned host) {
     memset(&ref, 0, sizeof ref);
     ref.work = WORK_TRACE;
     ref.lib = reference;
+    ref.first = 0;
+    ref.count = (unsigned)wl.records;
+    ref.big = 1;
 
     if (!child_value(trace_digest, &ref, &digest)) {
         out("V reference=glibc FAILED");
@@ -1770,10 +2808,8 @@ static void phase_validate(unsigned host) {
         int n = scalar_candidates(scalars[i].off, host, cands);
 
         for (int k = 0; k < n; k++) {
-            struct spec s;
+            struct spec s = ref;
             uint64_t got = 0;
-            memset(&s, 0, sizeof s);
-            s.work = WORK_TRACE;
             s.lib = ours;
             s.slot_kind = SLOT_SCALAR;
             s.slot_off = scalars[i].off;
@@ -1795,10 +2831,8 @@ static void phase_validate(unsigned host) {
             class_name(slot, sizeof slot, family, cls);
 
             for (int k = 0; k < n; k++) {
-                struct spec s;
+                struct spec s = ref;
                 uint64_t got = 0;
-                memset(&s, 0, sizeof s);
-                s.work = WORK_TRACE;
                 s.lib = ours;
                 s.slot_kind = SLOT_CLASS;
                 s.slot_off = class_offsets[family];
@@ -1842,40 +2876,41 @@ static void phase_validate(unsigned host) {
     }
 }
 
-/* The acceptance: the table as it ships against glibc as dispatched, over the
- * whole cut trace, a process a run, under the load of the same A/B. The figure
- * is net of the stand, which is the same loop over the same calls with nothing
- * in the call's place. */
-static void phase_accept(void) {
+/* ---- acceptance (ours vs glibc, net of real noop stand, under full A/B load) ---- */
+
+struct accept_task {
+    const char *name;
     struct spec a, b, stand;
+};
+
+static void run_accept_one(void *ctx, int idx) {
+    struct accept_task *t = &((struct accept_task *)ctx)[idx];
+    struct busy before;
+    struct trace_mem tm;
     double x[BLOCKS_MAX];
-    uint64_t rng = seed_of("accept"), stand_ns = 0, ours_ns = 0, other_ns = 0;
+    uint64_t rng = seed_of("accept") ^ seed_of(t->name);
+    uint64_t stand_ns = 0, ours_ns = 0, other_ns = 0;
     int blocks = 0, look = 0, stands = 0;
-    memset(&a, 0, sizeof a);
-    a.work = WORK_TRACE;
-    a.lib = ours;
-    b = a;
-    b.lib = reference;
-    stand = a;
-    stand.work = WORK_STAND;
-    load_start(&a, &b);
+    memset(&tm, 0, sizeof tm);
+    busy_read(&before);
 
     while (blocks < BLOCKS_MAX) {
         int first = (int)(next_random(&rng) & 1);
         double r = 0;
-        stand_ns += measure(&stand);
+        trace_mem_reset(&tm, t->a.big);
+        trace_run_arm(&tm, &t->b, 1);
+        stand_ns += trace_run_arm(&tm, &t->stand, 0);
         stands++;
-        measure(&b);
 
         for (int pair = 0; pair < 2; pair++) {
             int left = pair ? !first : first;
-            uint64_t one = measure(left ? &a : &b);
-            uint64_t two = measure(left ? &b : &a);
+            uint64_t one = trace_run_arm(&tm, left ? &t->a : &t->b, 0);
+            uint64_t two = trace_run_arm(&tm, left ? &t->b : &t->a, 0);
             uint64_t took_ours = left ? one : two;
             uint64_t took_other = left ? two : one;
             ours_ns += took_ours;
             other_ns += took_other;
-            r += log((double)took_ours / (double)took_other) / 2;
+            r += log((double)took_ours / (double)took_other) * 0.5;
         }
 
         x[blocks++] = r;
@@ -1885,14 +2920,20 @@ static void phase_accept(void) {
         }
 
         double alpha = ALPHA / LOOK_COUNT;
+        double w[BLOCKS_MAX];
+        winsorize(x, blocks, w);
+        double m = mean_of(w, blocks);
+        double se = se_of(w, blocks, m);
         double faster = signflip(x, blocks, 1);
         double slower = signflip(x, blocks, -1);
-        const char *verdict = faster < alpha ? "ours faster" : slower < alpha ? "ours slower" : "-";
+        const char *verdict = faster < alpha ? "ours_faster" : slower < alpha ? "ours_slower" : "-";
         double runs = (double)(blocks * 2);
         double mine = (double)ours_ns / runs, theirs = (double)other_ns / runs, empty = (double)stand_ns / (double)stands;
-        out("A runs=%d ratio_ppm=%ld net_ppm=%ld p_faster_ppm=%ld p_slower_ppm=%ld alpha_ppm=%ld ours_ns=%llu glibc_ns=%llu stand_ns=%llu verdict=%s",
-            blocks * 2, ppm(mean(x, blocks)), ppm((mine - theirs) / (theirs - empty)), ppm(faster), ppm(slower), ppm(alpha),
-            (unsigned long long)mine, (unsigned long long)theirs, (unsigned long long)empty, verdict);
+        double denom = theirs - empty;
+        double net = denom > 1.0 ? (exp(m) - 1.0) * theirs / denom : 0;
+        out("A what=%s runs=%d ratio_ppm=%ld se_ppm=%ld net_ppm=%ld p_faster_ppm=%ld p_slower_ppm=%ld alpha_ppm=%ld ours_ns=%llu glibc_ns=%llu stand_ns=%llu verdict=%s",
+            t->name, blocks * 2, ppm(m), ppm(se), ppm(net), ppm(faster), ppm(slower), ppm(alpha), (unsigned long long)mine,
+            (unsigned long long)theirs, (unsigned long long)empty, verdict);
         look++;
 
         if (faster < alpha || slower < alpha) {
@@ -1900,37 +2941,387 @@ static void phase_accept(void) {
         }
     }
 
-    load_stop();
+    trace_mem_close(&tm);
+    busy_report(t->name, &before);
 }
 
-/* The shipped table against itself: two candidates that are one function, so
- * the two sides are the same code measured twice. What it says is what this
- * bench can resolve, and it must come out undecided. */
+static void accept_segment(const char *name, const struct segment *seg) {
+    struct accept_task task;
+    memset(&task, 0, sizeof task);
+    task.name = name;
+    task.a.work = WORK_TRACE;
+    task.a.lib = ours;
+
+    if (seg) {
+        task.a.first = seg->first;
+        task.a.count = seg->count;
+        task.a.passes = seg->passes;
+        task.a.big = (seg->flags & SEG_BIG) != 0;
+    }
+
+    task.b = task.a;
+    task.b.lib = reference;
+    task.stand = task.a;
+    task.stand.work = WORK_STAND;
+    int saved_parallel = use_parallel;
+    use_parallel = 0;
+    run_parallel_phase(1, run_accept_one, &task, BG_ACCEPT, &task.a, &task.b);
+    use_parallel = saved_parallel;
+}
+
+static void phase_accept(void) {
+    accept_segment("cut", 0);
+    const struct segment *full = segment_of("full");
+
+    if (full) {
+        accept_segment("full", full);
+    }
+
+    const struct segment *real = segment_of("real");
+
+    if (real) {
+        accept_segment("real", real);
+    }
+}
+
+static void phase_accept_prims(char **only, int nonly) {
+    for (unsigned i = 0; i < sizeof core_prims / sizeof core_prims[0]; i++) {
+        char segname[32];
+        snprintf(segname, sizeof segname, "prim.%s", core_prims[i]);
+
+        if (!wanted_slot(core_prims[i], only, nonly) && !wanted_slot(segname, only, nonly)) {
+            continue;
+        }
+
+        const struct segment *seg = segment_of(segname);
+
+        if (seg) {
+            accept_segment(segname, seg);
+        }
+    }
+}
+
+static inline uint64_t rdtsc_now(void) {
+    unsigned lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (uint64_t)hi << 32 | lo;
+}
+
+static unsigned diag_bucket(size_t n) {
+    if (n == 0) {
+        return 0;
+    }
+
+    if (n <= 16) {
+        return 1;
+    }
+
+    if (n <= 32) {
+        return 2;
+    }
+
+    if (n <= 64) {
+        return 3;
+    }
+
+    if (n <= 256) {
+        return 4;
+    }
+
+    if (n <= 4096) {
+        return 5;
+    }
+
+    if (n <= 65536) {
+        return 6;
+    }
+
+    return 7;
+}
+
+static const char *const op_names[26] = {
+    "memcpy",  "memmove", "memmove_ov", "memset", "memcmp", "strlen", "strcpy", "strcat", "strcmp",  "strspn", "strcspn", "memchr", "strnlen",
+    "strstr",  "memmem",  "strpbrk",    "strlcpy", "mempcpy", "strlcat", "strncat", "strsep", "strtok", "strtok_r", "bcmp", "bzero", "bcopy",
+};
+
+static const char *const bucket_names[8] = {"0", "1..16", "17..32", "33..64", "65..256", "257..4K", "4K..64K", ">64K"};
+
+struct diag_stats {
+    uint64_t calls[26][8];
+    uint64_t ticks[26][8];
+};
+
+static uint64_t replay_diag(const struct lib *l, const uint8_t *src, uint8_t *dst, size_t first, size_t count, struct diag_stats *st) {
+    const struct record *trace = wl.trace + first;
+    uint64_t s = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        const struct record *r = &trace[i];
+        const uint8_t *a = src + r->a;
+        const uint8_t *set = src + r->b;
+        uint8_t *d = dst + r->b;
+        size_t n = r->n, k = r->k, m = r->m;
+        unsigned b = diag_bucket(n);
+        uint64_t t0 = rdtsc_now();
+
+        switch (r->op) {
+            case OP_MEMCPY:
+                l->memcpy(d, a, n);
+                s += readback(d, n);
+                break;
+
+            case OP_MEMMOVE:
+                l->memmove(d, a, n);
+                s += readback(d, n);
+                break;
+
+            case OP_MEMMOVE_OVERLAP:
+                l->memmove(d, dst + r->a, n);
+                s += readback(d, n);
+                break;
+
+            case OP_MEMSET:
+                l->memset(d, (int)k, n);
+                s += readback(d, n);
+                break;
+
+            case OP_MEMCMP:
+                s += cmp_sign(l->memcmp(a, set, n));
+                break;
+
+            case OP_STRLEN:
+                s += l->strlen((const char *)a);
+                break;
+
+            case OP_STRCPY:
+                l->strcpy((char *)d, (const char *)a);
+                s += readback(d, n + 1);
+                break;
+
+            case OP_STRCAT:
+                d[m] = 0;
+                l->strcat((char *)d, (const char *)a);
+                s += readback(d + m, n + 1);
+                break;
+
+            case OP_STRCMP:
+                s += cmp_sign(l->strcmp((const char *)a, (const char *)set));
+                break;
+
+            case OP_STRSPN:
+                s += l->strspn((const char *)a, (const char *)set);
+                break;
+
+            case OP_STRCSPN:
+                s += l->strcspn((const char *)a, (const char *)set);
+                break;
+
+            case OP_MEMCHR:
+                s += where(l->memchr(a, (int)k, n), src);
+                break;
+
+            case OP_STRNLEN:
+                s += l->strnlen((const char *)a, k);
+                break;
+
+            case OP_STRSTR:
+                s += where(l->strstr((const char *)a, (const char *)set), src);
+                break;
+
+            case OP_MEMMEM:
+                s += where(l->memmem(a, n, set, k), src);
+                break;
+
+            case OP_STRPBRK:
+                s += where(l->strpbrk((const char *)a, (const char *)set), src);
+                break;
+
+            case OP_STRLCPY:
+                s += l->strlcpy((char *)d, (const char *)a, k);
+                s += readback(d, k ? min_size(n + 1, k) : 0);
+                break;
+
+            case OP_MEMPCPY:
+                s += where(l->mempcpy(d, a, n), dst);
+                s += readback(d, n);
+                break;
+
+            case OP_STRLCAT:
+                d[m] = 0;
+                s += l->strlcat((char *)d, (const char *)a, k);
+                s += readback(d, min_size(k, m + n + 1));
+                break;
+
+            case OP_STRNCAT:
+                d[m] = 0;
+                l->strncat((char *)d, (const char *)a, k);
+                s += readback(d + m, min_size(n, k) + 1);
+                break;
+
+            case OP_STRSEP: {
+                uint8_t *w = dst + r->a;
+                char *p = (char *)w;
+                w[n] = ',';
+                s += where(l->strsep(&p, (const char *)set), dst);
+                s += readback(w, n + 1);
+                break;
+            }
+
+            case OP_STRTOK: {
+                uint8_t *w = dst + r->a;
+                w[n] = ',';
+                s += where(l->strtok((char *)w, (const char *)set), dst);
+                s += readback(w, n + 1);
+                break;
+            }
+
+            case OP_STRTOK_R: {
+                uint8_t *w = dst + r->a;
+                char *save = 0;
+                w[n] = ',';
+                s += where(l->strtok_r((char *)w, (const char *)set, &save), dst);
+                s += readback(w, n + 1);
+                break;
+            }
+
+            case OP_BCMP:
+                s += l->bcmp(a, set, n) != 0;
+                break;
+
+            case OP_BZERO:
+                l->bzero(d, n);
+                s += readback(d, n);
+                break;
+
+            default:
+                l->bcopy(a, d, n);
+                s += readback(d, n);
+                break;
+        }
+
+        uint64_t dt = rdtsc_now() - t0;
+        st->calls[r->op][b]++;
+        st->ticks[r->op][b] += dt;
+    }
+
+    return s;
+}
+
+static void run_diag_one(void *ctx, int idx) {
+    struct accept_task *t = &((struct accept_task *)ctx)[idx];
+    struct trace_mem tm;
+    struct diag_stats so, sg;
+    memset(&tm, 0, sizeof tm);
+    memset(&so, 0, sizeof so);
+    memset(&sg, 0, sizeof sg);
+    trace_mem_reset(&tm, t->a.big);
+    trace_run_arm(&tm, &t->b, 1);
+    size_t count = t->a.count ? t->a.count : wl.calls;
+
+    for (int rep = 0; rep < 3; rep++) {
+        str_dispatch();
+        memcpy(tm.dst, wl.dst_image, wl.dst_len);
+        sink += replay_diag(ours, tm.src, tm.dst, t->a.first, count, &so);
+        memcpy(tm.dst, wl.dst_image, wl.dst_len);
+        sink += replay_diag(reference, tm.src, tm.dst, t->a.first, count, &sg);
+    }
+
+    for (int op = 0; op < 26; op++) {
+        for (int b = 0; b < 8; b++) {
+            if (!so.calls[op][b]) {
+                continue;
+            }
+
+            long long delta = (long long)so.ticks[op][b] - (long long)sg.ticks[op][b];
+            out("D what=%s op=%s bucket=%s calls=%llu ours_ticks=%llu glibc_ticks=%llu delta_ticks=%lld", t->name, op_names[op], bucket_names[b],
+                (unsigned long long)so.calls[op][b], (unsigned long long)so.ticks[op][b], (unsigned long long)sg.ticks[op][b], delta);
+        }
+    }
+
+    trace_mem_close(&tm);
+}
+
+static void diagnose_segment(const char *name, const struct segment *seg) {
+    struct accept_task task;
+    memset(&task, 0, sizeof task);
+    task.name = name;
+    task.a.work = WORK_TRACE;
+    task.a.lib = ours;
+
+    if (seg) {
+        task.a.first = seg->first;
+        task.a.count = seg->count;
+        task.a.passes = seg->passes;
+        task.a.big = (seg->flags & SEG_BIG) != 0;
+    }
+
+    task.b = task.a;
+    task.b.lib = reference;
+    int saved_parallel = use_parallel;
+    use_parallel = 0;
+    run_parallel_phase(1, run_diag_one, &task, BG_ACCEPT, &task.a, &task.b);
+    use_parallel = saved_parallel;
+}
+
+static void phase_diagnose(void) {
+    const struct segment *real = segment_of("real");
+    const struct segment *full = segment_of("full");
+
+    if (real) {
+        diagnose_segment("real", real);
+    }
+
+    if (full) {
+        diagnose_segment("full", full);
+    }
+}
+
 static void phase_aa(void) {
-    struct cand cands[2] = {{"ours", 0, 0}, {"ours", 0, 0}};
-    struct spec s;
-    memset(&s, 0, sizeof s);
-    s.work = WORK_TRACE;
-    s.lib = ours;
-    load_start(&s, 0);
-    tournament("aa", "trace", &s, cands, 2);
-    load_stop();
+    struct slot_task task;
+    memset(&task, 0, sizeof task);
+    snprintf(task.slot, sizeof task.slot, "aa");
+    task.where = "trace";
+    task.spec.work = WORK_TRACE;
+    task.spec.lib = ours;
+    task.cands[0].name = "ours.a";
+    task.cands[1].name = "ours.b";
+    task.ncands = 2;
+    int saved_parallel = use_parallel;
+    use_parallel = 0;
+    run_parallel_phase(1, run_slot_task, &task, BG_TRACE, &task.spec, 0);
+    use_parallel = saved_parallel;
 }
 
-/* The same thing measured again and again: what a figure of this bench can
- * resolve is the spread of this, and an A/A of two candidates that are one
- * function must come out undecided. */
-static void phase_probe(int times) {
+static void run_probe_one(void *ctx, int idx) {
+    int times = *(const int *)ctx;
     struct spec s, stand;
+    struct trace_mem tm;
     memset(&s, 0, sizeof s);
+    memset(&tm, 0, sizeof tm);
     s.work = WORK_TRACE;
     s.lib = ours;
     stand = s;
     stand.work = WORK_STAND;
+    trace_mem_reset(&tm, 0);
+    trace_run_arm(&tm, &s, 1);
 
     for (int i = 0; i < times; i++) {
-        out("P run=%d trace_ns=%llu stand_ns=%llu", i, (unsigned long long)measure(&s), (unsigned long long)measure(&stand));
+        out("P run=%d trace_ns=%llu stand_ns=%llu", i, (unsigned long long)trace_run_arm(&tm, &s, 0),
+            (unsigned long long)trace_run_arm(&tm, &stand, 0));
     }
+
+    trace_mem_close(&tm);
+}
+
+static void phase_probe(int times) {
+    struct spec bg;
+    memset(&bg, 0, sizeof bg);
+    bg.work = WORK_TRACE;
+    bg.lib = ours;
+    int saved_parallel = use_parallel;
+    use_parallel = 0;
+    run_parallel_phase(1, run_probe_one, &times, BG_TRACE, &bg, 0);
+    use_parallel = saved_parallel;
 }
 
 static uint64_t reach_in(struct spec *s, const struct segment *seg) {
@@ -2041,83 +3432,58 @@ static void glibc_bcopy(const void *s, void *d, size_t n) {
 }
 
 static const struct lib lib_glibc = {
-    "glibc",
-    memcpy,
-    memmove,
-    memset,
-    memcmp,
-    strlen,
-    strcpy,
-    strcat,
-    strcmp,
-    strspn,
-    strcspn,
-    memchr,
-    strnlen,
-    strstr,
-    memmem,
-    strpbrk,
-    glibc_strlcpy,
-    mempcpy,
-    glibc_strlcat,
-    strncat,
-    strsep,
-    strtok,
-    strtok_r,
-    bcmp,
-    glibc_bzero,
-    glibc_bcopy,
+    "glibc",     memcpy,        memmove,      memset,      memcmp,     strlen,     strcpy,     strcat,     strcmp,
+    strspn,      strcspn,       memchr,       strnlen,     strstr,     memmem,     strpbrk,    glibc_strlcpy, mempcpy,
+    glibc_strlcat, strncat,     strsep,       strtok,      strtok_r,   bcmp,       glibc_bzero, glibc_bcopy,
 };
 
 static const struct lib lib_ours = {
-    "ours",
-    str_memcpy,
-    str_memmove,
-    str_memset,
-    str_memcmp,
-    str_strlen,
-    str_strcpy,
-    str_strcat,
-    str_strcmp,
-    str_strspn,
-    str_strcspn,
-    str_memchr,
-    str_strnlen,
-    str_strstr,
-    str_memmem,
-    str_strpbrk,
-    str_strlcpy,
-    str_mempcpy,
-    str_strlcat,
-    str_strncat,
-    str_strsep,
-    str_strtok,
-    str_strtok_r,
-    str_bcmp,
-    str_bzero,
-    str_bcopy,
+    "ours",       str_memcpy,  str_memmove, str_memset,  str_memcmp,  str_strlen,  str_strcpy,  str_strcat,  str_strcmp,
+    str_strspn,   str_strcspn, str_memchr,  str_strnlen, str_strstr,  str_memmem,  str_strpbrk, str_strlcpy, str_mempcpy,
+    str_strlcat,  str_strncat, str_strsep,  str_strtok,  str_strtok_r, str_bcmp,   str_bzero,   str_bcopy,
 };
-
-static void parse_cpus(const char *text, int *into, int *count) {
-    *count = 0;
-
-    while (*text && *count < LOADERS_MAX) {
-        char *end;
-        long v = strtol(text, &end, 10);
-
-        if (end == text) {
-            break;
-        }
-
-        into[(*count)++] = (int)v;
-        text = *end ? end + 1 : end;
-    }
-}
 
 static void report_host(void) {
     const struct str_config *config = str_choose();
-    out("H facts=0x%x config=%s cpu=%d loaders=%d calls=%zu iters=%d grid_bytes=%d blocks=%zu block_calls=%zu", host_facts(), config->name,
-        measured_cpu, loader_cpu_count, wl.calls, TRACE_ITERS, GRID_BYTES, wl.nsegs, wl.records - wl.calls);
+    int nsmt = count_smt_cpus();
+    int total_loaders = (phys_count - 1) + nsmt;
+    out("H facts=0x%x config=%s cpu=%d phys=%d smt=%d loaders=%d parallel=%d calls=%zu iters=%d grid_bytes=%d blocks=%zu block_calls=%zu",
+        host_facts(), config->name, measured_cpu, phys_count, nsmt, total_loaders, use_parallel, wl.calls, TRACE_ITERS, GRID_BYTES, wl.nsegs,
+        wl.records - wl.calls);
+    char gov[64], mhz[64], cpu_list[1024];
+    out("F key=started value=%lld", (long long)time(0));
+    out("F key=l3_kb value=%ld", l3_size_kb(measured_cpu));
+    char path[128];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", measured_cpu);
+
+    if (read_file_str(path, gov, sizeof gov)) {
+        out("F key=governor value=%s", gov);
+    }
+
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", measured_cpu);
+
+    if (read_file_str(path, mhz, sizeof mhz)) {
+        out("F key=cur_khz value=%s", mhz);
+    }
+
+    size_t pos = 0;
+    cpu_list[0] = 0;
+
+    for (int i = 0; i < phys_count && pos < sizeof cpu_list - 16; i++) {
+        pos += (size_t)snprintf(cpu_list + pos, sizeof cpu_list - pos, i ? ",%d" : "%d", phys_cpus[i]);
+    }
+
+    out("F key=phys_cpus value=%s", cpu_list);
+    pos = 0;
+    cpu_list[0] = 0;
+
+    for (int i = 0; i < phys_count && pos < sizeof cpu_list - 16; i++) {
+        if (use_smt && smt_cpus[i] >= 0) {
+            pos += (size_t)snprintf(cpu_list + pos, sizeof cpu_list - pos, pos ? ",%d" : "%d", smt_cpus[i]);
+        }
+    }
+
+    out("F key=smt_cpus value=%s", pos ? cpu_list : "-");
     out("G memcpy=%p memmove=%p memset=%p memcmp=%p strlen=%p strcpy=%p strcmp=%p memchr=%p", (void *)lib_glibc.memcpy, (void *)lib_glibc.memmove,
         (void *)lib_glibc.memset, (void *)lib_glibc.memcmp, (void *)lib_glibc.strlen, (void *)lib_glibc.strcpy, (void *)lib_glibc.strcmp,
         (void *)lib_glibc.memchr);
@@ -2127,7 +3493,7 @@ int main(int argc, char **argv) {
     const char *path = "workload.bin";
     char *only[64];
     int nonly = 0;
-    int do_list = 0, do_validate = 0, do_trace = 0, do_grid = 0, do_accept = 0, do_aa = 0, probe = 0;
+    int do_list = 0, do_validate = 0, do_trace = 0, do_grid = 0, do_accept = 0, do_accept_prims = 0, do_diagnose = 0, do_aa = 0, probe = 0;
 
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -2137,7 +3503,12 @@ int main(int argc, char **argv) {
         } else if (!strcmp(arg, "--cpu") && i + 1 < argc) {
             measured_cpu = atoi(argv[++i]);
         } else if (!strcmp(arg, "--workers") && i + 1 < argc) {
-            parse_cpus(argv[++i], loader_cpus, &loader_cpu_count);
+            workers_explicit = 1;
+            workers_arg = argv[++i];
+        } else if (!strcmp(arg, "--smt") && i + 1 < argc) {
+            use_smt = atoi(argv[++i]) != 0;
+        } else if (!strcmp(arg, "--parallel") && i + 1 < argc) {
+            use_parallel = atoi(argv[++i]) != 0;
         } else if (!strcmp(arg, "--slots") && i + 1 < argc) {
             char *text = argv[++i];
 
@@ -2162,6 +3533,10 @@ int main(int argc, char **argv) {
             do_grid = 1;
         } else if (!strcmp(arg, "--accept")) {
             do_accept = 1;
+        } else if (!strcmp(arg, "--accept-prims")) {
+            do_accept_prims = 1;
+        } else if (!strcmp(arg, "--diagnose")) {
+            do_diagnose = 1;
         } else if (!strcmp(arg, "--selftest")) {
             self_test = 1;
         } else if (!strcmp(arg, "--aa")) {
@@ -2178,11 +3553,12 @@ int main(int argc, char **argv) {
 
     ours = &lib_ours;
     reference = &lib_glibc;
+    discover_topology();
     load_workload(path);
     str_dispatch();
     unsigned host = host_facts();
 
-    if (!do_list && !do_validate && !do_trace && !do_grid && !do_accept && !do_aa && !probe) {
+    if (!do_list && !do_validate && !do_trace && !do_grid && !do_accept && !do_accept_prims && !do_diagnose && !do_aa && !probe) {
         do_validate = do_trace = do_grid = do_accept = 1;
     }
 
@@ -2196,9 +3572,7 @@ int main(int argc, char **argv) {
     }
 
     if (probe) {
-        load_start(&(struct spec){.work = WORK_TRACE, .lib = ours}, 0);
         phase_probe(probe);
-        load_stop();
     }
 
     if (do_validate) {
@@ -2215,11 +3589,18 @@ int main(int argc, char **argv) {
 
     if (do_grid) {
         phase_grid(host, only, nonly);
-        phase_probes(host, only, nonly);
     }
 
     if (do_accept) {
         phase_accept();
+    }
+
+    if (do_accept_prims) {
+        phase_accept_prims(only, nonly);
+    }
+
+    if (do_diagnose) {
+        phase_diagnose();
     }
 
     busy_report("all", &before);

@@ -11,11 +11,18 @@ ATTACHED = re.compile(r'^\s*(/\*|//|\*|NO_UNROLL\b|\w+:;?$)')
 ONE_LINE_FUNCTION = re.compile(r'^(?P<sig>[A-Za-z_][^;{}=]*\))\s*\{(?P<body>[^{}]*;)\s*\}\s*$')
 
 
+STARTS_CONTROL_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(if|for|while|loop|do)\b')
+ATTACHED_SK = re.compile(r'^\s*(/\*|//|\*|@\w+|\w+:$)')
+
+
 def tracked_sources(arguments):
     if arguments:
         return [Path(a).resolve() for a in arguments]
-    out = subprocess.check_output(['git', 'ls-files', '-z', '--', '*.c', '*.h'], cwd=ROOT)
-    return [ROOT / name for name in out.decode().split('\0') if name]
+    out = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.c', '*.h', '*.sk'],
+        cwd=ROOT,
+    )
+    return [ROOT / name for name in sorted(set(out.decode().split('\0'))) if name and (ROOT / name).exists()]
 
 
 def split_statements(body):
@@ -187,7 +194,42 @@ def blank_lines(lines):
     return out
 
 
-def format_source(text):
+def format_sk(text):
+    lines = [line.rstrip() for line in text.split('\n')]
+    out = []
+    for i, line in enumerate(lines):
+        if line.strip() == '':
+            if not out or out[-1].strip() == '' or out[-1].rstrip().endswith('{'):
+                continue
+            nxt = next((l for l in lines[i + 1:] if l.strip() != ''), '')
+            if nxt.lstrip().startswith('}'):
+                continue
+        out.append(line)
+    lines, out = out, []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        prev = out[-1] if out else ''
+        if STARTS_CONTROL_SK.match(line) and not stripped.startswith('}') and out and prev.strip() != '' \
+                and not prev.rstrip().endswith('{'):
+            k = len(out)
+            while k > 0 and ATTACHED_SK.match(out[k - 1]) and not out[k - 1].lstrip().startswith('*/'):
+                k -= 1
+            if k > 0 and out[k - 1].strip() != '' and not out[k - 1].rstrip().endswith('{'):
+                out.insert(k, '')
+        out.append(line)
+        if re.match(r'^\s+\}(\s*while\b.*)?\s*$', line) and i + 1 < len(lines):
+            nxt = lines[i + 1]
+            if nxt.strip() != '' and not nxt.lstrip().startswith(('}', 'else')):
+                out.append('')
+        if line == '}' and i + 1 < len(lines) and lines[i + 1].strip() != '' and not lines[i + 1].startswith('}'):
+            out.append('')
+    result = '\n'.join(out)
+    return result if result.endswith('\n') else result + '\n'
+
+
+def format_source(text, suffix='.c'):
+    if suffix == '.sk':
+        return format_sk(text)
     lines = text.split('\n')
     lines = spread_functions(lines)
     changed = True
@@ -206,7 +248,7 @@ def main():
     differ = []
     for path in files:
         before = path.read_text()
-        after = format_source(before)
+        after = format_source(before, path.suffix)
         if after != before:
             differ.append(path)
             if not check:

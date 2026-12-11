@@ -1,0 +1,109 @@
+import common
+
+const SPN_MODE: i32 = 16
+const CSPN_MODE: i32 = 0
+const SPN_MASK_MODE: i32 = 16
+const CSPN_MASK_MODE: i32 = 0
+
+@inline
+fn load16_from(p: *const u8, valid: *usize) -> v16 {
+    let k = p as usize & 15
+    let iota = v16.bytes(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    var idx = iota + v16.splat(k as i8)
+    idx = idx | idx.gt(v16.splat(15))
+    *valid = 16 - k
+    return loada<v16>(align_down(p, 16)).shuffle(idx)
+}
+
+@inline
+fn load_set16(set: *const u8, out: *v16) -> bool {
+    var v: v16
+
+    if page_left(set) >= 16 {
+        v = load<v16>(set)
+    } else {
+        var valid: usize
+        v = load16_from(set, &valid)
+
+        if (zero_mask16(v) & ((1u32 << valid) - 1)) == 0 {
+            let iota = v16.bytes(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+            let idx = iota - v16.splat(valid as i8)
+            v = v | loada<v16>(set + valid).shuffle(idx)
+        }
+    }
+
+    if zero_mask16(v) != 0 || set[16] == 0 {
+        *out = v
+        return true
+    }
+
+    return false
+}
+
+@inline
+fn load_head16(s: *const u8, valid: *usize) -> v16 {
+    if page_left(s) >= 16 {
+        *valid = 16
+        return load<v16>(s)
+    }
+
+    return load16_from(s, valid)
+}
+
+@inline
+fn after_head(s: *const u8, valid: usize) -> *const u8 {
+    if valid == 16 {
+        return align_down(s + 16, 16)
+    }
+
+    return s + valid
+}
+
+@inline
+fn cspn_index(set: v16, text: v16) -> u32 {
+    var i = set.cmpistri(text, CSPN_MODE)
+
+    if i == 16 && set.cmpistrz(text, CSPN_MODE) != 0 {
+        i = ctz(zero_mask16(text))
+    }
+
+    return i
+}
+
+@inline
+fn cspn_stop(set: v16, text: v16) -> u32 {
+    let i = set.cmpistri(text, CSPN_MODE)
+
+    if i < 16 {
+        return i
+    }
+
+    return ctz(zero_mask16(text))
+}
+
+@inline
+fn load_set_second16(set: *const u8, out: *v16) -> bool {
+    return load_set16(set + 16, out)
+}
+
+@inline
+fn spn2_misses(set1: v16, set2: v16, text: v16) -> u32 {
+    return set1.cmpistrm(text, SPN_MASK_MODE).low32() &
+           set2.cmpistrm(text, SPN_MASK_MODE).low32()
+}
+
+@inline
+fn cspn2_index(set1: v16, set2: v16, text: v16) -> u32 {
+    let m = set1.cmpistrm(text, CSPN_MASK_MODE).low32() |
+            set2.cmpistrm(text, CSPN_MASK_MODE).low32()
+
+    if m != 0 {
+        return ctz(m)
+    }
+
+    if set1.cmpistrz(text, CSPN_MASK_MODE) != 0 {
+        return ctz(zero_mask16(text))
+    }
+
+    return 16
+}

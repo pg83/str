@@ -1,5 +1,5 @@
 from . import ctype as C
-from .front import const
+from .ast import const
 from .ir import Function, Ty, I1, I8, I16, I32, I64, PTR, VOID, int_ty
 
 LIKELY = (2000, 1)
@@ -211,9 +211,78 @@ class Lower:
             return self.binary(e)
         if k == 'conditional':
             return self.conditional(e)
+        if k == 'select':
+            c, a, b = e.args
+            vc = self.cond_bit(c)
+            va, vb = self.expr(a), self.expr(b)
+            return self.emit('select', [vc, va, vb], ir_ty(e.type))
+        if k == 'pin':
+            v = self.expr(e.args[0])
+            c = '+x' if v.ty.is_vec else '+r'
+            op = self.fn.new('asm', [v], tys=[v.ty], attrs={
+                'code': '', 'volatile': False, 'outputs': [c], 'inputs': [], 'clobbers': [], 'memory': False})
+            self.block.append(op)
+            return op.results[0]
+        if k == 'memload':
+            return self.emit('load', [self.expr(e.args[0])], ir_ty(e.type), align=e.value)
+        if k == 'memstore':
+            self.emit('store', [self.expr(e.args[0]), self.expr(e.args[1])], align=e.value)
+            return None
+        if k == 'mach':
+            return self.mach(e)
         if k == 'call':
             return self.call(e)
         e.token.error('cannot lower ' + k)
+
+    def cond_bit(self, e):
+        e = strip_casts(e)
+        if e.kind == 'binary' and e.value in ('==', '!=', '<', '>', '<=', '>='):
+            return self.compare(e)
+        if e.kind == 'unary' and e.value == '!':
+            return self.test(e.args[0], zero=True)
+        return self.test(e)
+
+    def mach(self, e):
+        code = e.value
+        if code == 'rep movsb':
+            d, s, n = (self.expr(a) for a in e.args)
+            op = self.fn.new('asm', [d, s, n], tys=[PTR, PTR, I64], attrs={
+                'code': 'rep movsb', 'volatile': True, 'outputs': ['+D', '+S', '+c'], 'inputs': [], 'clobbers': ['memory'], 'memory': True})
+            self.block.append(op)
+            return None
+        if code == 'rep stosb':
+            d, c, n = (self.expr(a) for a in e.args)
+            op = self.fn.new('asm', [d, n, c], tys=[PTR, I64], attrs={
+                'code': 'rep stosb', 'volatile': True, 'outputs': ['+D', '+c'], 'inputs': ['a'], 'clobbers': ['memory'], 'memory': True})
+            self.block.append(op)
+            return None
+        if code in ('sfence', 'mfence', 'lfence'):
+            op = self.fn.new('asm', [], tys=[], attrs={
+                'code': code, 'volatile': True, 'outputs': [], 'inputs': [], 'clobbers': ['memory'], 'memory': True})
+            self.block.append(op)
+            return None
+        if code == 'rdtsc':
+            op = self.fn.new('asm', [], tys=[I32, I32], attrs={
+                'code': 'rdtsc', 'volatile': True, 'outputs': ['=a', '=d'], 'inputs': [], 'clobbers': ['memory'], 'memory': True})
+            self.block.append(op)
+            lo = self.emit('zext', [op.results[0]], I64)
+            hi = self.emit('zext', [op.results[1]], I64)
+            return self.emit('or', [self.emit('shl', [hi, self.const(I64, 32)], I64), lo], I64)
+        if code == 'xgetbv':
+            c = self.expr(e.args[0])
+            op = self.fn.new('asm', [c], tys=[I32, I32], attrs={
+                'code': 'xgetbv', 'volatile': True, 'outputs': ['=a', '=d'], 'inputs': ['c'], 'clobbers': [], 'memory': False})
+            self.block.append(op)
+            return op.results[0]
+        if code == 'cpuid':
+            leaf, sub, rptr = (self.expr(a) for a in e.args)
+            op = self.fn.new('asm', [leaf, sub], tys=[I32, I32, I32, I32], attrs={
+                'code': 'cpuid', 'volatile': True, 'outputs': ['=a', '=b', '=c', '=d'], 'inputs': ['a', 'c'], 'clobbers': [], 'memory': False})
+            self.block.append(op)
+            for idx, r in enumerate(op.results):
+                self.store(self.offset(rptr, idx * 4), r, C.UINT)
+            return None
+        e.token.error('unsupported machine op ' + code)
 
     def test(self, e, zero=False):
         v = self.expr(e)
@@ -461,9 +530,10 @@ class Lower:
             self.block.set_term(op)
         elif k == 'if':
             c, a, b = s.args
+            w = LIKELY if s.value == 'likely' else UNLIKELY if s.value == 'unlikely' else None
             yes, done = self.new_block('if.then'), self.new_block('if.end')
             no = self.new_block('if.else') if b is not None else done
-            self.cond(c, yes, no)
+            self.cond(c, yes, no, weights=w)
             self.block = yes
             self.stmt(a)
             self.jump(done)

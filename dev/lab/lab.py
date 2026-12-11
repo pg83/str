@@ -37,11 +37,10 @@ GLIBC_NAME = 'glibc-2.43+r22+g8362e8ce10b2-2-x86_64.pkg.tar.zst'
 GLIBC_WANTS = ['usr/include', 'usr/lib/libc.a', 'usr/lib/libm-2.43.a', 'usr/lib/libmvec.a', 'usr/lib/crt1.o', 'usr/lib/crti.o',
                 'usr/lib/crtn.o']
 
-# The workstation: the measured core and the other cores of its L3. CPU 0 to 3
-# are the four Zen 5 cores that share one 16 MiB L3; 4 to 11 are the Zen 5c
-# ones, on an L3 of their own, and 12 to 23 are the SMT siblings.
+# Default CPU on local; workers default to 'auto' (every physical core of the
+# same cache/core type plus its SMT sibling).
 LOCAL_CPU = 2
-LOCAL_WORKERS = '0,1,3'
+LOCAL_WORKERS = 'auto'
 
 
 
@@ -173,7 +172,8 @@ def run(args):
     out = RUNS / args.tag
     out.mkdir(parents=True, exist_ok=True)
     phases = ['--' + x for x in args.only.split(',')] if args.only else []
-    cmd = [binary, '--workload', BUILD / 'workload.bin', '--cpu', str(args.cpu), '--workers', args.workers, *phases]
+    cmd = [binary, '--workload', BUILD / 'workload.bin', '--cpu', str(args.cpu), '--workers', args.workers,
+           '--smt', '1' if args.smt else '0', '--parallel', '1' if args.parallel else '0', *phases]
 
     if args.slots:
         cmd += ['--slots', args.slots]
@@ -229,7 +229,8 @@ def report(args):
     print('host: facts %s, configuration %s, %s calls a replay, %s replays a run, grid %s MiB a run'
           % (host['facts'], host['config'], host['calls'], host['iters'], int(host['grid_bytes']) // (1 << 20)))
     print('      %s calls in %s blocks drawn for the classes the mixed trace hardly enters' % (host.get('block_calls', '?'), host.get('blocks', '?')))
-    print('      measured on CPU %s under %s workers' % (host['cpu'], host['loaders']))
+    print('      measured on CPU %s, %s phys cores, %s SMT loaders (%s total loaders, parallel=%s)'
+          % (host['cpu'], host.get('phys', '?'), host.get('smt', '?'), host['loaders'], host.get('parallel', '?')))
     glibc = next((x for x in lines if x['kind'] == 'G'), None)
 
     if glibc:
@@ -246,24 +247,25 @@ def report(args):
     accepts = [x for x in lines if x['kind'] == 'A']
 
     if accepts:
-        last = accepts[-1]
-        print('acceptance, the whole cut trace net of the stand, under the load of the same A/B:')
-        print('  ours against glibc %+.2f%% net (%+.2f%% raw), %s after %s runs a side' % (pct(last, 'net_ppm'), pct(last, 'ratio_ppm'),
-                                                                                           last['verdict'], last['runs']))
-
+        by_what = {}
         for x in accepts:
-            print('  %4s runs: %+.3f%% net, ours %s ns, glibc %s ns, stand %s ns, p faster %.4f, p slower %.4f'
-                  % (x['runs'], pct(x, 'net_ppm'), x['ours_ns'], x['glibc_ns'], x['stand_ns'], float(x['p_faster_ppm']) / 1e6,
-                     float(x['p_slower_ppm']) / 1e6))
+            by_what.setdefault(x.get('what', 'cut'), []).append(x)
+        print('acceptance (ours vs glibc, net of noop stand, under full A/B load):')
+        for what, rows in by_what.items():
+            last = rows[-1]
+            se_str = ' SE=%.3f%%' % pct(last, 'se_ppm') if 'se_ppm' in last else ''
+            print('  %-14s %+7.2f%% net (%+7.2f%% raw%s), %-12s after %3s runs (ours %s, glibc %s, stand %s ns)'
+                  % (what, pct(last, 'net_ppm'), pct(last, 'ratio_ppm'), se_str, last['verdict'], last['runs'],
+                     last['ours_ns'], last['glibc_ns'], last['stand_ns']))
     return 0
 
 
 def configs_of_inc():
-    """The tables configs.inc holds, as {config: {slot: value}}: the scalars, the
+    """The tables configs.sk holds, as {config: {slot: value}}: the scalars, the
     classes of the six arrays, and the thresholds."""
-    text = (ROOT / 'configs.inc').read_text()
-    start = text.index('str_configs[] = {')
-    body = text[start:text.index('\nSTR_INTERNAL const struct str_kind', start)]
+    text = (ROOT / 'configs.sk').read_text()
+    start = text.index('const str_configs: []str_config = {')
+    body = text[start:text.index('\n@internal\nconst str_kinds:', start)]
     out = {}
     for block in re.finditer(r'\{"(\w+)", ([^,]+), \{(.*?)\n    \}\}', body, re.S):
         name, fields = block.group(1), {}
@@ -273,7 +275,7 @@ def configs_of_inc():
             items = [x.strip() for x in array.group(2).replace('\n', ' ').split(',')]
 
             for index, item in enumerate(items):
-                if item and item != '0':
+                if item and item not in ('0', 'null'):
                     fields['%s.%d' % (array.group(1), index)] = item
         flat = re.sub(r'\.(copy_no|copy_of|copy_ob|fill|cmp|chr) = \{.*?\}', '', inner, flags=re.S)
 
@@ -320,8 +322,8 @@ def solve(args):
             key = where.split(' ')[0]
             where_count[key] = where_count.get(key, 0) + 1
     print('%s, %s: %d slots measured of %d the plan has' % (args.out, host['config'], tested, len(plan)))
-    print('  on the mixed trace %d, on a block drawn for the slot %d, on the grid %d'
-          % (where_count.get('trace', 0), where_count.get('focus', 0), where_count.get('grid', 0)))
+    print('  on the mixed trace %d, boosted %d, focus %d, grid %d'
+          % (where_count.get('trace', 0), where_count.get('boost', 0), where_count.get('focus', 0), where_count.get('grid', 0)))
     print('  %d the test settled against every challenger, %d of those as configs.inc has them'
           % (len(groups['agree']) + len(groups['differ']), len(groups['agree'])))
     print('  %d where some candidates were within what the bench resolves, %d of those left elsewhere than configs.inc has them'
@@ -345,7 +347,9 @@ def main():
     r.add_argument('--tag', required=True)
     r.add_argument('--cpu', type=int, default=LOCAL_CPU)
     r.add_argument('--workers', default=LOCAL_WORKERS)
-    r.add_argument('--only', default='', help='phases: list, validate, aa, trace, grid, accept')
+    r.add_argument('--smt', type=int, default=1, help='load SMT siblings too (1=yes, 0=no)')
+    r.add_argument('--parallel', type=int, default=1, help='run slots in parallel across physical cores (1=yes, 0=no)')
+    r.add_argument('--only', default='', help='phases: list, validate, aa, trace, grid, accept, accept-prims')
     r.add_argument('--slots', default='')
     r.add_argument('--selftest', action='store_true', help="every tournament of the run becomes the slot's own A/A")
     r.add_argument('--verbose', action='store_true')

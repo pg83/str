@@ -5,7 +5,7 @@ import build
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev"))
 
-SOURCES = [*build.glob("$(S)/*.c"), *build.glob("$(S)/*.h"), "$(S)/configs.inc", "$(S)/dev/phases.json", "$(S)/dev/strcc.py",
+SOURCES = [*build.glob("$(S)/*.sk"), "$(S)/dev/phases.json", "$(S)/dev/strcc.py",
            "$(S)/dev/encode.py", "$(S)/dev/x86.py", *build.glob("$(S)/dev/opt/*.py")]
 
 libstr = command(
@@ -32,7 +32,7 @@ libstr_wasm2o = command(
 # compiler, which the library does not, and a glibc to be taken against.
 lab = command(
     name="lab",
-    inputs=[*SOURCES, "$(S)/dev/lab/bench.c", "$(S)/dev/lab/stubs.c", "$(S)/dev/lab/lab.py", "$(S)/dev/lab/workload.py"],
+    inputs=[*SOURCES, "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/stubs.c", "$(S)/dev/lab/lab.py", "$(S)/dev/lab/workload.py"],
     outputs=["$(B)/lab/bench", "$(B)/lab/workload.bin"],
     cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--out", "$(B)/lab"],
     descr="LB",

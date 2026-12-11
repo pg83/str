@@ -1,0 +1,376 @@
+import common
+
+pub fn str_bcmp(a: *const void, b: *const void, n: usize) -> i32 {
+    return str_memcmp(a, b, n)
+}
+
+pub fn str_bcopy(s: *const void, d: *void, n: usize) {
+    str_memmove(d, s, n)
+}
+
+pub fn str_bzero(d: *void, n: usize) {
+    str_memset(d, 0, n)
+}
+
+pub fn str_explicit_bzero(d: *void, n: usize) {
+    str_memset(d, 0, n)
+}
+
+pub fn str_mempcpy(d: *void, s: *const void, n: usize) -> *void {
+    return str_memcpy(d, s, n) as *u8 + n
+}
+
+pub fn str_strncat(d: *u8, s: *const u8, n: usize) -> *u8 {
+    let e = d + str_strlen(d)
+    let k = str_strnlen(s, n)
+    str_memcpy(e, s, k)
+    e[k] = 0
+    return d
+}
+
+pub fn str_strlcpy(d: *u8, s: *const u8, n: usize) -> usize {
+    let l = str_strlen(s)
+
+    if n != 0 {
+        let k = select(l < n - 1, l, n - 1)
+        str_memcpy(d, s, k)
+        d[k] = 0
+    }
+
+    return l
+}
+
+pub fn str_strlcat(d: *u8, s: *const u8, n: usize) -> usize {
+    let l = str_strnlen(d, n)
+
+    if l == n {
+        return l + str_strlen(s)
+    }
+
+    return l + str_strlcpy(d + l, s, n - l)
+}
+
+pub fn str_strpbrk(s: *const u8, set: *const u8) -> *u8 {
+    let p = s + str_strcspn(s, set)
+    return select(*p != 0, p as *u8, null as *u8)
+}
+
+pub fn str_strsep(sp: **u8, sep: *const u8) -> *u8 {
+    let s = *sp
+
+    if s == null {
+        return null
+    }
+
+    let e = s + str_strcspn(s, sep)
+
+    if *e != 0 {
+        *e = 0
+        *sp = e + 1
+    } else {
+        *sp = null
+    }
+
+    return s
+}
+
+pub fn str_strtok_r(src: *u8, sep: *const u8, last: **u8) -> *u8 {
+    var s = src
+
+    if s == null {
+        s = *last
+
+        if s == null {
+            return null
+        }
+    }
+
+    s += str_strspn(s, sep)
+
+    if *s == 0 {
+        *last = null
+        return null
+    }
+
+    let e = s + str_strcspn(s, sep)
+
+    if *e != 0 {
+        *e = 0
+        *last = e + 1
+    } else {
+        *last = null
+    }
+
+    return s
+}
+
+@when(!STR_SHARED)
+var strtok_last: *u8
+
+@when(!STR_SHARED)
+pub fn str_strtok(s: *u8, sep: *const u8) -> *u8 {
+    return str_strtok_r(s, sep, &strtok_last)
+}
+
+fn maximal_suffix(n: *const u8, l: usize, rev: bool, period: *usize) -> usize {
+    var a: usize = 0
+    var b: usize = 1
+    var k: usize = 1
+    var p: usize = 1
+
+    while b + k <= l {
+        let x = n[a + k - 1]
+        let y = n[b + k - 1]
+
+        if x == y {
+            if k == p {
+                b += p
+                k = 1
+            } else {
+                k += 1
+            }
+        } else if (rev && x < y) || (!rev && x > y) {
+            b += k
+            k = 1
+            p = b - a
+        } else {
+            a = b
+            b = a + 1
+            k = 1
+            p = 1
+        }
+    }
+
+    *period = p
+    return a
+}
+
+fn two_way(hay: *const u8, end_in: *const u8, n: *const u8, l: usize, grow_in: bool) -> *const u8 {
+    var h = hay
+    var end = end_in
+    var grow = grow_in
+    var p: usize
+    var p2: usize
+    var ms = maximal_suffix(n, l, false, &p)
+    let ms2 = maximal_suffix(n, l, true, &p2)
+
+    if ms2 > ms {
+        ms = ms2
+        p = p2
+    }
+
+    var mem0: usize = 0
+
+    if str_memcmp(n, n + p, ms) == 0 {
+        mem0 = l - p
+    } else {
+        p = select(ms > l - ms, ms, l - ms + 1)
+    }
+
+    var shift: [256]u8
+    str_memset(shift, select(l < 255, l as i32, 255), 256)
+
+    for var i: usize = 0; i < l; i += 1 {
+        let s = l - 1 - i
+        shift[n[i]] = select(s < 255, s as u8, 255u8)
+    }
+
+    var mem: usize = 0
+
+    loop {
+        while (end - h) as usize < l {
+            if !grow {
+                return null
+            }
+
+            let z = str_memchr(end, 0, l | 63) as *const u8
+
+            if z != null {
+                end = z
+                grow = false
+            } else {
+                end += l | 63
+            }
+        }
+
+        var k = shift[h[l - 1]] as usize
+
+        if k != 0 {
+            h += k
+            mem = 0
+            continue
+        }
+
+        k = select(ms > mem, ms, mem)
+
+        while k < l && n[k] == h[k] {
+            k += 1
+        }
+
+        if k < l {
+            h += k - ms + 1
+            mem = 0
+            continue
+        }
+
+        k = ms
+
+        while k > mem && n[k - 1] == h[k - 1] {
+            k -= 1
+        }
+
+        if k <= mem {
+            return h
+        }
+
+        h += p
+        mem = mem0
+    }
+}
+
+const CANDIDATE: usize = 8
+const BUDGET: usize = 256
+
+pub fn str_memmem(hay: *const void, hl: usize, needle: *const void, nl: usize) -> *void {
+    var h: *const u8 = hay
+    let n: *const u8 = needle
+
+    if nl == 0 {
+        return h as *void
+    }
+
+    if hl < nl {
+        return null
+    }
+
+    if nl == 1 {
+        return str_memchr(h, n[0] as i32, hl)
+    }
+
+    let start = h
+    let end = h + hl
+    let last = end - nl
+    var work: usize = 0
+
+    loop {
+        let p = str_memchr(h, n[0] as i32, (last - h) as usize + 1) as *const u8
+
+        if p == null {
+            return null
+        }
+
+        if p[1] == n[1] {
+            if str_memcmp(p + 2, n + 2, nl - 2) == 0 {
+                return p as *void
+            }
+
+            work += nl
+        }
+
+        if p == last {
+            return null
+        }
+
+        h = p + 1
+        work += CANDIDATE
+
+        if work > (h - start) as usize + 2 * nl + BUDGET {
+            return two_way(h, end, n, nl, false) as *void
+        }
+    }
+}
+
+fn strstr_short(hay: *const u8, nv: v16, n0: u8, need: u32, rest: **const u8) -> *const u8 {
+    var h = hay
+    let first = v16.splat(n0 as i8)
+
+    while page_left(h) >= 16 {
+        let hv = load<v16>(h)
+        let z = zero_mask16(hv)
+        var stop = eq_mask16(hv, first) | z
+
+        while stop != 0 {
+            let i = ctz(stop)
+
+            if ((z >> i) & 1) != 0 {
+                return null
+            }
+
+            if page_left(h + i) < 16 {
+                *rest = h + i
+                return null
+            }
+
+            if (eq_mask16(load<v16>(h + i), nv) & need) == need {
+                return h + i
+            }
+
+            stop &= stop - 1
+        }
+
+        h += 16
+    }
+
+    *rest = h
+    return null
+}
+
+pub fn str_strstr(hay: *const u8, needle: *const u8) -> *u8 {
+    var h = hay
+    let n = needle
+
+    if n[0] == 0 {
+        return h as *u8
+    }
+
+    if page_left(n) >= 16 {
+        let nv = load<v16>(n)
+        let nz = zero_mask16(nv)
+
+        if nz != 0 {
+            var rest: *const u8 = null
+            let p = strstr_short(h, nv, n[0], (1u32 << ctz(nz)) - 1, &rest)
+
+            if p != null || rest == null {
+                return p as *u8
+            }
+
+            h = rest
+        }
+    }
+
+    var first: [2]u8
+    first[0] = n[0]
+    first[1] = 0
+    let start = h
+    var work: usize = 0
+
+    loop {
+        h += str_strcspn(h, first)
+
+        if *h == 0 {
+            return null
+        }
+
+        var j: usize = 1
+
+        while n[j] != 0 && h[j] == n[j] {
+            j += 1
+        }
+
+        if n[j] == 0 {
+            return h as *u8
+        }
+
+        if h[j] == 0 {
+            return null
+        }
+
+        h += 1
+        work += CANDIDATE + j
+
+        if work > (h - start) as usize + BUDGET {
+            return two_way(h, h, n, str_strlen(needle), true) as *u8
+        }
+    }
+}

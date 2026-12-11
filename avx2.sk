@@ -1,0 +1,1739 @@
+import common
+import pcmpistri
+
+@inline
+fn truffle_bits() -> v32 {
+    return v16.bytes(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0).broadcast256()
+}
+
+@inline
+fn truffle_tables(set: *const u8, with_nul: bool, low: *v16, high: *v16) {
+    var t: [4]u64 = {0, 0, 0, 0}
+
+    if with_nul {
+        t[0] = 1u64
+    }
+
+    var p = set
+
+    while *p != 0 {
+        let b = *p as u32
+        t[((b >> 7) << 1) | ((b >> 3) & 1)] |= (1u64 << ((b >> 4) & 7)) << (8 * (b & 7))
+        p += 1
+    }
+
+    *low = v16.from_u64(t[0], t[1])
+    *high = v16.from_u64(t[2], t[3])
+}
+
+@inline
+fn truffle_members(x: v32, low: v32, high: v32, bits: v32) -> u32 {
+    let t = low.shuffle(x) | high.shuffle(x ^ v32.splat(-128))
+    let b = bits.shuffle(x.srli16(4) & v32.splat(7))
+    return ~(t & b).eq(0).movemask()
+}
+
+@inline
+fn truffle_tables32(set1: v16, set2: v16, count: usize, with_nul: bool, low: *v16, high: *v16) {
+    let s = set1.widen256().insert128(set2, 1)
+    let pos = (s & v32.splat(15)) | (s.srli16(3) & v32.splat(16))
+    let val = truffle_bits().shuffle(s.srli16(4) & v32.splat(7))
+    let iota = v32.bytes(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    )
+    var t = v16.from_u32(with_nul as i32).widen256()
+    @aligned(32) var p: [32]u8
+    @aligned(32) var v: [32]u8
+
+    storea<v32>(p, pos)
+    storea<v32>(v, val)
+
+    for var k: usize = 0; k < count; k += 1 {
+        t = t | (iota.eq(v32.splat(p[k] as i8)) & v32.splat(v[k] as i8))
+    }
+
+    *low = t.lo128()
+    *high = t.extract128(1)
+}
+
+@noinline
+fn truffle_scan(from: *const u8, s: *const u8, low16: v16, high16: v16, members: bool) -> usize {
+    let low = low16.broadcast256()
+    let high = high16.broadcast256()
+    let bits = truffle_bits()
+    let flip = select(members, 0u32, 0xffffffffu32)
+    var a = align_down(from, 32)
+    var m = (truffle_members(loada<v32>(a), low, high, bits) ^ flip) >> (from - a)
+
+    if m != 0 {
+        return (from - s) as usize + ctz(m) as usize
+    }
+
+    loop {
+        a += 32
+        m = truffle_members(loada<v32>(a), low, high, bits) ^ flip
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+    }
+}
+
+@noinline
+fn truffle_scan32(from: *const u8, s: *const u8, set1: v16, set2: v16, count: usize, members: bool) -> usize {
+    var low: v16
+    var high: v16
+    truffle_tables32(set1, set2, count, members, &low, &high)
+    return truffle_scan(from, s, low, high, members)
+}
+
+@noinline
+fn truffle_scan_long(from: *const u8, s: *const u8, set: *const u8, members: bool) -> usize {
+    var low: v16
+    var high: v16
+    truffle_tables(set, members, &low, &high)
+    return truffle_scan(from, s, low, high, members)
+}
+
+pub fn strcspn_1_avx2(from: *const u8, s: *const u8, c: u8) -> usize {
+    let needle = v32.splat(c as i8)
+    var a = align_down(from, 32)
+    var v = loada<v32>(a)
+    var m = (v.eq(needle) | v.eq(0)).movemask() >> (from - a)
+
+    if m != 0 {
+        return (from - s) as usize + ctz(m) as usize
+    }
+
+    loop {
+        a += 32
+        v = loada<v32>(a)
+        m = (v.eq(needle) | v.eq(0)).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+    }
+}
+
+pub fn strcspn_2_avx2(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize {
+    let n0 = v32.splat(c0 as i8)
+    let n1 = v32.splat(c1 as i8)
+    var a = align_down(from, 32)
+    var v = loada<v32>(a)
+    var m = (v.eq(n0) | v.eq(n1) | v.eq(0)).movemask() >> (from - a)
+
+    if m != 0 {
+        return (from - s) as usize + ctz(m) as usize
+    }
+
+    loop {
+        a += 32
+        v = loada<v32>(a)
+        m = (v.eq(n0) | v.eq(n1) | v.eq(0)).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+    }
+}
+
+pub fn strspn_1_avx2(from: *const u8, s: *const u8, c: u8) -> usize {
+    let needle = v32.splat(c as i8)
+    var a = align_down(from, 32)
+    var v = loada<v32>(a)
+    var m = ~v.eq(needle).movemask() >> (from - a)
+
+    if m != 0 {
+        return (from - s) as usize + ctz(m) as usize
+    }
+
+    loop {
+        a += 32
+        v = loada<v32>(a)
+        m = ~v.eq(needle).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+    }
+}
+
+pub fn strspn_2_avx2(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize {
+    let n0 = v32.splat(c0 as i8)
+    let n1 = v32.splat(c1 as i8)
+    var a = align_down(from, 32)
+    var v = loada<v32>(a)
+    var m = ~(v.eq(n0) | v.eq(n1)).movemask() >> (from - a)
+
+    if m != 0 {
+        return (from - s) as usize + ctz(m) as usize
+    }
+
+    loop {
+        a += 32
+        v = loada<v32>(a)
+        m = ~(v.eq(n0) | v.eq(n1)).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+    }
+}
+
+const PCMPISTRM_PAIR_BLOCKS: i32 = 4
+
+@inline
+fn set_scan(s: *const u8, set: *const u8, members: bool) -> usize {
+    var set1: v16
+    var set2: v16
+    var from = s
+    var valid: usize
+
+    if load_set16(set, &set1) {
+        var x = load_head16(s, &valid)
+        var idx: u32
+
+        if members {
+            idx = cspn_index(set1, x)
+        } else {
+            idx = set1.cmpistri(x, SPN_MODE)
+        }
+
+        let z = zero_mask16(set1)
+
+        if idx as usize < valid {
+            return idx as usize
+        }
+
+        from = after_head(s, valid)
+
+        if (z & 6) != 0 {
+            let w = set1.low32()
+
+            if (z & 2) != 0 {
+                if members {
+                    return str_table.strcspn_1(from, s, w as u8)
+                }
+
+                return str_table.strspn_1(from, s, w as u8)
+            }
+
+            if members {
+                return str_table.strcspn_2(from, s, w as u8, (w >> 8) as u8)
+            }
+
+            return str_table.strspn_2(from, s, w as u8, (w >> 8) as u8)
+        }
+
+        var blocks = str_table.scan_tables / 16
+
+        while blocks != 0 {
+            x = loada<v16>(from)
+
+            if members {
+                if set1.cmpistra(x, CSPN_MODE) == 0 {
+                    return (from - s) as usize + cspn_stop(set1, x) as usize
+                }
+            } else {
+                if set1.cmpistrc(x, SPN_MODE) != 0 {
+                    return (from - s) as usize + set1.cmpistri(x, SPN_MODE) as usize
+                }
+            }
+
+            blocks -= 1
+            from += 16
+        }
+
+        var cnt: usize = 16
+
+        if z != 0 {
+            cnt = ctz(z) as usize
+        }
+
+        return truffle_scan32(from, s, set1, v16.zero(), cnt, members)
+    }
+
+    if load_set_second16(set, &set2) {
+        set1 = load<v16>(set)
+        var x = load_head16(s, &valid)
+        var idx: u32
+
+        if members {
+            idx = cspn2_index(set1, set2, x)
+        } else {
+            idx = ctz(spn2_misses(set1, set2, x) | (1u32 << 16))
+        }
+
+        if idx as usize < valid {
+            return idx as usize
+        }
+
+        from = after_head(s, valid)
+
+        for k in 0..PCMPISTRM_PAIR_BLOCKS {
+            x = loada<v16>(from)
+
+            if members {
+                idx = cspn2_index(set1, set2, x)
+            } else {
+                idx = ctz(spn2_misses(set1, set2, x) | (1u32 << 16))
+            }
+
+            if idx < 16 {
+                return (from - s) as usize + idx as usize
+            }
+
+            from += 16
+        }
+
+        let z = zero_mask16(set2)
+        var cnt: usize = 16
+
+        if z != 0 {
+            cnt = ctz(z) as usize
+        }
+
+        return truffle_scan32(from, s, set1, set2, 16 + cnt, members)
+    }
+
+    return truffle_scan_long(from, s, set, members)
+}
+
+@inline
+fn cspn_avx2(str: *const u8, reject: *const u8) -> usize {
+    if reject[0] == 0 {
+        return str_strlen(str)
+    }
+
+    return set_scan(str, reject, true)
+}
+
+pub fn strcspn_avx2(str: *const u8, reject: *const u8) -> usize {
+    return cspn_avx2(str, reject)
+}
+
+pub fn strcspn_avx2_flags(str: *const u8, reject: *const u8) -> usize {
+    return cspn_avx2(str, reject)
+}
+
+pub fn strspn_avx2(str: *const u8, accept: *const u8) -> usize {
+    if accept[0] == 0 {
+        return 0
+    }
+
+    return set_scan(str, accept, false)
+}
+
+pub fn strlen_tail_avx2(pa: *const u8, s: *const u8) -> usize {
+    let start = align_down(pa, 32)
+    var m = loada<v32>(start).eq(0).movemask() >> (pa - start)
+
+    if m != 0 {
+        return (pa - s) as usize + ctz(m) as usize
+    }
+
+    for k in 1..4 {
+        m = loada<v32>(start + 32 * k).eq(0).movemask()
+
+        if m != 0 {
+            return (start + 32 * k - s) as usize + ctz(m) as usize
+        }
+    }
+
+    var a = align_down(start + 128, 128)
+
+    loop {
+        let lo = loada<v32>(a).min_u8(loada<v32>(a + 32))
+        let hi = loada<v32>(a + 64).min_u8(loada<v32>(a + 96))
+        m = lo.min_u8(hi).eq(0).movemask()
+
+        if m != 0 {
+            for k in 0..3 {
+                let mk = loada<v32>(a + 32 * k).eq(0).movemask()
+
+                if mk != 0 {
+                    return (a + 32 * k - s) as usize + ctz(mk) as usize
+                }
+            }
+
+            return (a - s) as usize + 96 + ctz(m) as usize
+        }
+
+        a += 128
+    }
+}
+
+pub fn strlen_avx2(s: *const u8) -> usize {
+    var m: u32
+
+    if page_left(s) >= 32 {
+        m = load<v32>(s).eq(0).movemask()
+    } else {
+        m = loada<v32>(align_down(s, 32)).eq(0).movemask() >> (s as usize & 31)
+    }
+
+    if m != 0 {
+        return ctz(m) as usize
+    }
+
+    var a = align_down(s + 32, 32)
+
+    for k in 0..3 {
+        m = loada<v32>(a).eq(0).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+
+        a += 32
+    }
+
+    return str_table.strlen_tail(a, s)
+}
+
+@kernel(chr, 4..63)
+pub fn chr_loop_avx2(s: *const u8, c: u8, n: usize) -> *void {
+    var lim = n
+
+    if lim > PTRDIFF_MAX {
+        lim = PTRDIFF_MAX
+    }
+
+    let v = v32.splat(c as i8)
+    let end = s + lim
+    var a = align_down(s + 32, 32)
+
+    while (a as usize & 127) != 0 && end - a >= 32 {
+        let m = loada<v32>(a).eq(v).movemask()
+
+        if m != 0 {
+            return (a + ctz(m)) as *void
+        }
+
+        a += 32
+    }
+
+    while end - a >= 128 {
+        let e0 = loada<v32>(a).eq(v)
+        let e1 = loada<v32>(a + 32).eq(v)
+        let e2 = loada<v32>(a + 64).eq(v)
+        let e3 = loada<v32>(a + 96).eq(v)
+
+        if ((e0 | e1) | (e2 | e3)).movemask() != 0 {
+            var m = e0.movemask()
+
+            if m != 0 {
+                return (a + ctz(m)) as *void
+            }
+
+            m = e1.movemask()
+
+            if m != 0 {
+                return (a + 32 + ctz(m)) as *void
+            }
+
+            m = e2.movemask()
+
+            if m != 0 {
+                return (a + 64 + ctz(m)) as *void
+            }
+
+            return (a + 96 + ctz(e3.movemask())) as *void
+        }
+
+        a += 128
+    }
+
+    while end - a >= 32 {
+        let m = loada<v32>(a).eq(v).movemask()
+
+        if m != 0 {
+            return (a + ctz(m)) as *void
+        }
+
+        a += 32
+    }
+
+    if a < end {
+        let m = load<v32>(end - 32).eq(v).movemask() >> (32 - (end - a))
+
+        if m != 0 {
+            return (a + ctz(m)) as *void
+        }
+    }
+
+    return null
+}
+
+pub fn strnlen_avx2(s: *const u8, n: usize) -> usize {
+    let zero = v32.zero()
+    var m: u32
+
+    if n == 0 {
+        return 0
+    }
+
+    let left = page_left(s)
+    var a: *const u8
+
+    likely if left >= 32 {
+        m = load<v32>(s).eq(zero).movemask()
+        let t = tzcnt(m) as usize
+        let r = select(t < n, t, n)
+
+        likely if r < 32 {
+            return r
+        }
+
+        if n == 32 {
+            return 32
+        }
+
+        a = align_down(s, 32) + 32
+    } else {
+        m = loada<v32>(align_down(s, 32)).eq(zero).movemask() >> (s as usize & 31)
+
+        if m != 0 {
+            let i = ctz(m) as usize
+            return select(i < n, i, n)
+        }
+
+        if n <= left {
+            return n
+        }
+
+        m = loada<v32>(s + left).eq(zero).movemask()
+
+        if m != 0 {
+            let i = left + ctz(m) as usize
+            return select(i < n, i, n)
+        }
+
+        if n <= left + 32 {
+            return n
+        }
+
+        a = s + left + 32
+    }
+
+    for k in 0..2 {
+        m = loada<v32>(a).eq(zero).movemask()
+
+        if m != 0 {
+            let i = (a - s) as usize + ctz(m) as usize
+            return select(i < n, i, n)
+        }
+
+        if (a - s) as usize + 32 >= n {
+            return n
+        }
+
+        a += 32
+    }
+
+    return str_table.strnlen_large(s, a - 32, n)
+}
+
+pub fn strnlen_large_avx2(s: *const u8, from: *const u8, n: usize) -> usize {
+    var lim = n
+
+    if lim > PTRDIFF_MAX {
+        lim = PTRDIFF_MAX
+    }
+
+    let zero = v32.zero()
+    let end = s + lim
+    var a = align_down(from + 32, 32)
+
+    while (a as usize & 127) != 0 && end - a >= 32 {
+        let m = loada<v32>(a).eq(zero).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+
+        a += 32
+    }
+
+    while end - a >= 128 {
+        let x0 = loada<v32>(a)
+        let x1 = loada<v32>(a + 32)
+        let x2 = loada<v32>(a + 64)
+        let x3 = loada<v32>(a + 96)
+
+        if x0.min_u8(x1).min_u8(x2.min_u8(x3)).eq(zero).movemask() != 0 {
+            var m = x0.eq(zero).movemask()
+
+            if m != 0 {
+                return (a - s) as usize + ctz(m) as usize
+            }
+
+            m = x1.eq(zero).movemask()
+
+            if m != 0 {
+                return (a - s) as usize + 32 + ctz(m) as usize
+            }
+
+            m = x2.eq(zero).movemask()
+
+            if m != 0 {
+                return (a - s) as usize + 64 + ctz(m) as usize
+            }
+
+            return (a - s) as usize + 96 + ctz(x3.eq(zero).movemask()) as usize
+        }
+
+        a += 128
+    }
+
+    while end - a >= 32 {
+        let m = loada<v32>(a).eq(zero).movemask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+
+        a += 32
+    }
+
+    if a < end {
+        let m = load<v32>(end - 32).eq(zero).movemask() >> (32 - (end - a))
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+    }
+
+    return lim
+}
+
+pub fn memchr_avx2(p: *const void, c: i32, n: usize) -> *void {
+    let s = p as *const u8
+    let v = v32.splat(c as i8)
+    var m: u32
+
+    if n == 0 {
+        return null
+    }
+
+    let left = page_left(s)
+    var a: *const u8
+
+    likely if left >= 32 {
+        m = load<v32>(s).eq(v).movemask()
+        let t = tzcnt(m) as usize
+        let r = select(t < n, t, n)
+
+        likely if r < 32 {
+            return select(r < n, (s + r) as *void, null)
+        }
+
+        if n == 32 {
+            return null
+        }
+
+        a = align_down(s, 32) + 32
+    } else {
+        m = loada<v32>(align_down(s, 32)).eq(v).movemask() >> (s as usize & 31)
+
+        if m != 0 {
+            let i = ctz(m) as usize
+            return select(i < n, (s + i) as *void, null)
+        }
+
+        if n <= left {
+            return null
+        }
+
+        m = loada<v32>(s + left).eq(v).movemask()
+
+        if m != 0 {
+            let i = left + ctz(m) as usize
+            return select(i < n, (s + i) as *void, null)
+        }
+
+        if n <= left + 32 {
+            return null
+        }
+
+        a = s + left + 32
+    }
+
+    for k in 0..4 {
+        m = loada<v32>(a).eq(v).movemask()
+
+        if m != 0 {
+            let i = (a - s) as usize + ctz(m) as usize
+            return select(i < n, (s + i) as *void, null)
+        }
+
+        if (a - s) as usize + 32 >= n {
+            return null
+        }
+
+        a += 32
+    }
+
+    let from = a - 32
+    let rest = n - (from - s) as usize
+    return str_table.chr[size_class(rest)](from, c as u8, rest)
+}
+
+@inline
+fn copy_forward_loop(d: *u8, s: *const u8, n: usize) {
+    let skew = 32 - (d as usize & 31)
+    var dp = d + skew
+    var sp = s + skew
+    var left = n - skew
+    let t0 = load<v32>(s + n - 128)
+    let t1 = load<v32>(s + n - 96)
+    let t2 = load<v32>(s + n - 64)
+    let t3 = load<v32>(s + n - 32)
+    var x0 = load<v32>(sp)
+    var x1 = load<v32>(sp + 32)
+    var x2 = load<v32>(sp + 64)
+    var x3 = load<v32>(sp + 96)
+
+    loop {
+        if left < 256 {
+            break
+        }
+
+        let y0 = load<v32>(sp + 128)
+        let y1 = load<v32>(sp + 160)
+        let y2 = load<v32>(sp + 192)
+        let y3 = load<v32>(sp + 224)
+        storea<v32>(dp, x0)
+        storea<v32>(dp + 32, x1)
+        storea<v32>(dp + 64, x2)
+        storea<v32>(dp + 96, x3)
+        dp += 128
+        sp += 128
+        left -= 128
+
+        if left < 256 {
+            x0 = y0
+            x1 = y1
+            x2 = y2
+            x3 = y3
+            break
+        }
+
+        x0 = load<v32>(sp + 128)
+        x1 = load<v32>(sp + 160)
+        x2 = load<v32>(sp + 192)
+        x3 = load<v32>(sp + 224)
+        storea<v32>(dp, y0)
+        storea<v32>(dp + 32, y1)
+        storea<v32>(dp + 64, y2)
+        storea<v32>(dp + 96, y3)
+        dp += 128
+        sp += 128
+        left -= 128
+    }
+
+    storea<v32>(dp, x0)
+    storea<v32>(dp + 32, x1)
+    storea<v32>(dp + 64, x2)
+    storea<v32>(dp + 96, x3)
+    store<v32>(d + n - 32, t3)
+    store<v32>(d + n - 64, t2)
+    store<v32>(d + n - 96, t1)
+    store<v32>(d + n - 128, t0)
+}
+
+@inline
+fn copy_128(d: *u8, s: *const u8, n: usize) {
+    let x0 = load<v32>(s)
+    let x1 = load<v32>(s + 32)
+    let y0 = load<v32>(s + n - 64)
+    let y1 = load<v32>(s + n - 32)
+    store<v32>(d, x0)
+    store<v32>(d + 32, x1)
+    store<v32>(d + n - 32, y1)
+    store<v32>(d + n - 64, y0)
+}
+
+@inline
+fn copy_256(d: *u8, s: *const u8, n: usize) {
+    let x0 = load<v32>(s)
+    let x1 = load<v32>(s + 32)
+    let x2 = load<v32>(s + 64)
+    let x3 = load<v32>(s + 96)
+    let y0 = load<v32>(s + n - 128)
+    let y1 = load<v32>(s + n - 96)
+    let y2 = load<v32>(s + n - 64)
+    let y3 = load<v32>(s + n - 32)
+    store<v32>(d, x0)
+    store<v32>(d + 32, x1)
+    store<v32>(d + 64, x2)
+    store<v32>(d + 96, x3)
+    store<v32>(d + n - 32, y3)
+    store<v32>(d + n - 64, y2)
+    store<v32>(d + n - 96, y1)
+    store<v32>(d + n - 128, y0)
+}
+
+@kernel(copy_no, 6..6)
+pub fn copy_no_128_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_128(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_of, 6..6)
+pub fn copy_of_128_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_128(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_ob, 6..6)
+pub fn copy_ob_128_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_128(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_no, 7..7)
+pub fn copy_no_256_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_256(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_of, 7..7)
+pub fn copy_of_256_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_256(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_ob, 7..7)
+pub fn copy_ob_256_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_256(d, s, n)
+    return pin(d)
+}
+
+@noinline
+fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
+    let h0 = load<v32>(s)
+    let h1 = load<v32>(s + 32)
+    let h2 = load<v32>(s + 64)
+    let h3 = load<v32>(s + 96)
+    let tail = load<v32>(s + n - 32)
+    var off = n - ((d + n) as usize & 31)
+    var x0 = load<v32>(s + off - 128)
+    var x1 = load<v32>(s + off - 96)
+    var x2 = load<v32>(s + off - 64)
+    var x3 = load<v32>(s + off - 32)
+
+    while off > 256 {
+        let y0 = load<v32>(s + off - 256)
+        let y1 = load<v32>(s + off - 224)
+        let y2 = load<v32>(s + off - 192)
+        let y3 = load<v32>(s + off - 160)
+        storea<v32>(d + off - 32, x3)
+        storea<v32>(d + off - 64, x2)
+        storea<v32>(d + off - 96, x1)
+        storea<v32>(d + off - 128, x0)
+        off -= 128
+        x0 = y0
+        x1 = y1
+        x2 = y2
+        x3 = y3
+    }
+
+    storea<v32>(d + off - 32, x3)
+    storea<v32>(d + off - 64, x2)
+    storea<v32>(d + off - 96, x1)
+    storea<v32>(d + off - 128, x0)
+    store<v32>(d + n - 32, tail)
+    store<v32>(d + 96, h3)
+    store<v32>(d + 64, h2)
+    store<v32>(d + 32, h1)
+    store<v32>(d, h0)
+    return pin(d)
+}
+
+@noinline
+fn copy_forward(d: *u8, s: *const u8, n: usize) -> *void {
+    let head = load<v32>(s)
+    copy_forward_loop(d, s, n)
+    store<v32>(d, head)
+    return pin(d)
+}
+
+@kernel(copy_no, 8..63)
+pub fn copy_no_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    return copy_forward(d, s, n)
+}
+
+@kernel(copy_of, 8..63)
+pub fn copy_of_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    return copy_forward(d, s, n)
+}
+
+@kernel(copy_ob, 8..63)
+pub fn copy_ob_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    return copy_backward(d, s, n)
+}
+
+pub fn memcpy_avx2(dst: *void, src: *const void, n: usize) -> *void {
+    let d = dst as *u8
+    let s = src as *const u8
+
+    if n <= 32 {
+        copy_small(d, s, n)
+    } else if n <= 64 {
+        let x = load<v32>(s)
+        let y = load<v32>(s + n - 32)
+        store<v32>(d, x)
+        store<v32>(d + n - 32, y)
+    } else if n <= 128 {
+        copy_128(d, s, n)
+    } else if n <= 256 {
+        copy_256(d, s, n)
+    } else {
+        return str_table.copy_no[size_class(n)](d, s, n)
+    }
+
+    return dst
+}
+
+pub fn memmove_avx2(dst: *void, src: *const void, n: usize) -> *void {
+    let d = dst as *u8
+    let s = src as *const u8
+
+    if n <= 32 {
+        copy_small(d, s, n)
+    } else if n <= 64 {
+        let x = load<v32>(s)
+        let y = load<v32>(s + n - 32)
+        store<v32>(d, x)
+        store<v32>(d + n - 32, y)
+    } else if n <= 128 {
+        copy_128(d, s, n)
+    } else if n <= 256 {
+        copy_256(d, s, n)
+    } else if overlap_back(d, s, n) {
+        return str_table.copy_ob[size_class(n)](d, s, n)
+    } else if overlap_forth(d, s, n) {
+        return str_table.copy_of[size_class(n)](d, s, n)
+    } else {
+        return str_table.copy_no[size_class(n)](d, s, n)
+    }
+
+    return dst
+}
+
+enum { BY_LOOP, BY_REP, BY_WAYS }
+
+@inline
+fn fenced_ticks() -> u64 {
+    mfence()
+    lfence()
+    return rdtsc()
+}
+
+@kernel(copy_no, 8..63)
+pub fn copy_no_nt_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    let h0 = load<v32>(s)
+    let h1 = load<v32>(s + 32)
+    let t0 = load<v32>(s + n - 128)
+    let t1 = load<v32>(s + n - 96)
+    let t2 = load<v32>(s + n - 64)
+    let t3 = load<v32>(s + n - 32)
+    let skew = 64 - (d as usize & 63)
+    var dp = d + skew
+    let end = d + n - 128
+    var sp = s + skew
+
+    @unroll(1)
+    while dp < end {
+        let x0 = load<v32>(sp)
+        let x1 = load<v32>(sp + 32)
+        let x2 = load<v32>(sp + 64)
+        let x3 = load<v32>(sp + 96)
+        stream<v32>(dp, x0)
+        stream<v32>(dp + 32, x1)
+        stream<v32>(dp + 64, x2)
+        stream<v32>(dp + 96, x3)
+        dp += 128
+        sp += 128
+    }
+
+    sfence()
+    store<v32>(end, t0)
+    store<v32>(end + 32, t1)
+    store<v32>(end + 64, t2)
+    store<v32>(end + 96, t3)
+    store<v32>(d, h0)
+    store<v32>(d + 32, h1)
+    return pin(d)
+}
+
+@inline
+fn fill_loop(d: *u8, v: v32, n: usize) -> *void {
+    store<v32>(d, v)
+    store<v32>(d + 32, v)
+    store<v32>(d + 64, v)
+    store<v32>(d + 96, v)
+    let end = d + n - 128
+    var dp = align_down(d + 128, 32) as *u8
+
+    @unroll(1)
+    while dp < end {
+        storea<v32>(dp, v)
+        storea<v32>(dp + 32, v)
+        storea<v32>(dp + 64, v)
+        storea<v32>(dp + 96, v)
+        dp += 128
+    }
+
+    store<v32>(end + 96, v)
+    store<v32>(end + 64, v)
+    store<v32>(end + 32, v)
+    store<v32>(end, v)
+    return pin(d)
+}
+
+@kernel(fill, 7..7)
+pub fn fill_256_avx2(d: *u8, c: i32, n: usize) -> *void {
+    let v = v32.splat(c as i8)
+    store<v32>(d, v)
+    store<v32>(d + 32, v)
+    store<v32>(d + 64, v)
+    store<v32>(d + 96, v)
+    store<v32>(d + n - 32, v)
+    store<v32>(d + n - 64, v)
+    store<v32>(d + n - 96, v)
+    store<v32>(d + n - 128, v)
+    return pin(d)
+}
+
+@kernel(fill, 7..63)
+pub fn fill_loop_avx2(d: *u8, c: i32, n: usize) -> *void {
+    return fill_loop(d, v32.splat(c as i8), n)
+}
+
+@kernel(fill, 8..63)
+pub fn fill_nt_avx2(d: *u8, c: i32, n: usize) -> *void {
+    let v = v32.splat(c as i8)
+    let end = d + n - 128
+    var p = align_down(d, 32) as *u8 + 32
+    store<v32>(d, v)
+
+    @unroll(1)
+    while p < end {
+        stream<v32>(p, v)
+        stream<v32>(p + 32, v)
+        stream<v32>(p + 64, v)
+        stream<v32>(p + 96, v)
+        p += 128
+    }
+
+    sfence()
+    store<v32>(end, v)
+    store<v32>(end + 32, v)
+    store<v32>(end + 64, v)
+    store<v32>(end + 96, v)
+    return pin(d)
+}
+
+@inline
+fn copy_by(way: i32, p0: *u8, stop: *u8, s0: *const u8) {
+    if way == BY_REP {
+        rep_movsb(p0, s0, (stop - p0) as usize)
+    } else {
+        var p = p0
+        var s = s0
+
+        @unroll(1)
+        while p < stop {
+            let x0 = load<v32>(s)
+            let x1 = load<v32>(s + 32)
+            let x2 = load<v32>(s + 64)
+            let x3 = load<v32>(s + 96)
+            storea<v32>(p, x0)
+            storea<v32>(p + 32, x1)
+            storea<v32>(p + 64, x2)
+            storea<v32>(p + 96, x3)
+            p += 128
+            s += 128
+        }
+    }
+}
+
+@kernel(copy_no, 8..63)
+pub fn copy_no_probe_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    let h0 = load<v32>(s)
+    let h1 = load<v32>(s + 32)
+    let t0 = load<v32>(s + n - 128)
+    let t1 = load<v32>(s + n - 96)
+    let t2 = load<v32>(s + n - 64)
+    let t3 = load<v32>(s + n - 32)
+    let skew = 64 - (d as usize & 63)
+    var dp = d + skew
+    let end = d + n - 128
+    var sp = s + skew
+    let part = str_table.copy_probe
+    var way: i32 = BY_LOOP
+
+    while (end - dp) as usize / BY_WAYS as usize >= part {
+        var t = fenced_ticks()
+        var least = ~0u64
+
+        for w in 0..BY_WAYS {
+            copy_by(w, dp, dp + part, sp)
+            dp += part
+            sp += part
+            let u = fenced_ticks()
+
+            if u - t < least {
+                least = u - t
+                way = w
+            }
+
+            t = u
+        }
+
+        let left = (end - dp) as usize & ~127usize
+        let span = select(left < (part << 7), left, part << 7)
+        copy_by(way, dp, dp + span, sp)
+        dp += span
+        sp += span
+    }
+
+    copy_by(way, dp, end, sp)
+    store<v32>(end, t0)
+    store<v32>(end + 32, t1)
+    store<v32>(end + 64, t2)
+    store<v32>(end + 96, t3)
+    store<v32>(d, h0)
+    store<v32>(d + 32, h1)
+    return pin(d)
+}
+
+@inline
+fn fill_by(way: i32, p0: *u8, stop: *u8, v: v32, c: i32) {
+    if way == BY_REP {
+        rep_stosb(p0, c, (stop - p0) as usize)
+    } else {
+        var p = p0
+
+        @unroll(1)
+        while p < stop {
+            storea<v32>(p, v)
+            storea<v32>(p + 32, v)
+            storea<v32>(p + 64, v)
+            storea<v32>(p + 96, v)
+            p += 128
+        }
+    }
+}
+
+@kernel(fill, 8..63)
+pub fn fill_probe_avx2(d: *u8, c: i32, n: usize) -> *void {
+    let v = v32.splat(c as i8)
+    let end = d + n - 128
+    var p = align_down(d, 32) as *u8 + 32
+    let part = str_table.fill_probe
+    var way: i32 = BY_LOOP
+    store<v32>(d, v)
+
+    while (end - p) as usize / BY_WAYS as usize >= part {
+        var t = fenced_ticks()
+        var least = ~0u64
+
+        for w in 0..BY_WAYS {
+            fill_by(w, p, p + part, v, c)
+            p += part
+            let u = fenced_ticks()
+
+            if u - t < least {
+                least = u - t
+                way = w
+            }
+
+            t = u
+        }
+
+        let left = (end - p) as usize & ~127usize
+        let stop = p + select(left < (part << 7), left, part << 7)
+        fill_by(way, p, stop, v, c)
+        p = stop
+    }
+
+    fill_by(way, p, end, v, c)
+    store<v32>(end, v)
+    store<v32>(end + 32, v)
+    store<v32>(end + 64, v)
+    store<v32>(end + 96, v)
+    return pin(d)
+}
+
+pub fn memset_avx2(dst: *void, c: i32, n: usize) -> *void {
+    let d = dst as *u8
+
+    if n <= 32 {
+        fill_small(d, v16.splat(c as i8), c, n)
+    } else if n <= 128 {
+        let v = v32.splat(c as i8)
+        store<v32>(d, v)
+        store<v32>(d + n - 32, v)
+
+        if n > 64 {
+            store<v32>(d + 32, v)
+            store<v32>(d + n - 64, v)
+        }
+    } else if n <= 256 {
+        let v = v32.splat(c as i8)
+        store<v32>(d, v)
+        store<v32>(d + 32, v)
+        store<v32>(d + 64, v)
+        store<v32>(d + 96, v)
+        store<v32>(d + n - 32, v)
+        store<v32>(d + n - 64, v)
+        store<v32>(d + n - 96, v)
+        store<v32>(d + n - 128, v)
+    } else {
+        return str_table.fill[size_class(n)](d, c, n)
+    }
+
+    return dst
+}
+
+@inline
+fn pair_differs(a: *const u8, b: *const u8, o1: usize, o2: usize, result: *i32) -> bool {
+    let e0 = load<v32>(a + o1).eq(load<v32>(b + o1))
+    let e1 = load<v32>(a + o2).eq(load<v32>(b + o2))
+
+    if (e0 & e1).movemask() == 0xffffffffu32 {
+        return false
+    }
+
+    let m = e0.movemask() ^ 0xffffffffu32
+
+    if m != 0 {
+        *result = byte_diff(a, b, o1 + ctz(m) as usize)
+    } else {
+        *result = byte_diff(a, b, o2 + ctz(e1.movemask() ^ 0xffffffffu32) as usize)
+    }
+
+    return true
+}
+
+@kernel(cmp, 7..63)
+pub fn cmp_loop_avx2(a: *const u8, b: *const u8, n: usize) -> i32 {
+    var result: i32
+    var i: usize = 64 - ((a + 64) as usize & 31)
+
+    while n - i > 128 {
+        let e0 = loada<v32>(a + i).eq(load<v32>(b + i))
+        let e1 = loada<v32>(a + i + 32).eq(load<v32>(b + i + 32))
+        let e2 = loada<v32>(a + i + 64).eq(load<v32>(b + i + 64))
+        let e3 = loada<v32>(a + i + 96).eq(load<v32>(b + i + 96))
+        let m = ((e0 & e1) & (e2 & e3)).movemask() + 1
+
+        if m != 0 {
+            var m0 = e0.movemask() + 1
+
+            if m0 != 0 {
+                return byte_diff(a, b, i + ctz(m0) as usize)
+            }
+
+            m0 = e1.movemask() + 1
+
+            if m0 != 0 {
+                return byte_diff(a, b, i + 32 + ctz(m0) as usize)
+            }
+
+            m0 = e2.movemask() + 1
+
+            if m0 != 0 {
+                return byte_diff(a, b, i + 64 + ctz(m0) as usize)
+            }
+
+            return byte_diff(a, b, i + 96 + ctz(m) as usize)
+        }
+
+        i += 128
+    }
+
+    if n - i > 64 && pair_differs(a, b, i, i + 32, &result) {
+        return result
+    }
+
+    if pair_differs(a, b, n - 64, n - 32, &result) {
+        return result
+    }
+
+    return 0
+}
+
+pub fn memcmp_avx2(pa: *const void, pb: *const void, n: usize) -> i32 {
+    let a = pa as *const u8
+    let b = pb as *const u8
+
+    if n - 1 < 32 {
+        likely if both_in_page(a, b, 32) {
+            return memcmp_answer(a, b, (~load<v32>(a).eq(load<v32>(b)).movemask()) as u64, n)
+        }
+
+        if n <= 16 {
+            return memcmp_le16(a, b, n)
+        }
+
+        return memcmp_17_32(a, b, n)
+    }
+
+    if n > 32 {
+        var lo = (~load<v32>(a).eq(load<v32>(b)).movemask()) as u64
+
+        if n <= 64 {
+            lo |= ((~load<v32>(a + n - 32).eq(load<v32>(b + n - 32)).movemask()) as u64) << (n - 32)
+            return memcmp_answer(a, b, lo, n)
+        }
+
+        lo |= ((~load<v32>(a + 32).eq(load<v32>(b + 32)).movemask()) as u64) << 32
+
+        if n <= 128 {
+            let hi = (~load<v32>(a + n - 64).eq(load<v32>(b + n - 64)).movemask()) as u64 |
+                     (((~load<v32>(a + n - 32).eq(load<v32>(b + n - 32)).movemask()) as u64) << 32)
+            return memcmp_answer2(a, b, lo, hi, n)
+        }
+
+        if lo != 0 {
+            return byte_diff(a, b, ctz(lo) as usize)
+        }
+
+        return str_table.cmp[size_class(n)](a, b, n)
+    }
+
+    return 0
+}
+
+@inline
+fn same_and_nonzero(x: v32, y: v32) -> v32 {
+    return x.eq(0).andnot(x.eq(y))
+}
+
+@inline
+fn same_nonzero_value(x: v32, y: v32) -> v32 {
+    return x & x.eq(y)
+}
+
+pub fn strcmp_tail_avx2(pa: *const u8, pb: *const u8) -> i32 {
+    var a = pa
+    var b = pb
+    var result: i32
+
+    loop {
+        let la = page_left(a)
+        let lb = page_left(b)
+        let left = select(la < lb, la, lb)
+
+        if left >= 128 {
+            var groups = left / 128
+
+            do {
+                var s0 = same_nonzero_value(load<v32>(a), load<v32>(b))
+                var s1 = same_nonzero_value(load<v32>(a + 32), load<v32>(b + 32))
+                var s2 = same_nonzero_value(load<v32>(a + 64), load<v32>(b + 64))
+                var s3 = same_nonzero_value(load<v32>(a + 96), load<v32>(b + 96))
+                pin(s0, s1, s2, s3)
+                let m = s0.min_u8(s1).min_u8(s2.min_u8(s3)).eq(0).movemask()
+
+                if m != 0 {
+                    var m0 = s0.eq(0).movemask()
+
+                    if m0 != 0 {
+                        return byte_diff(a, b, ctz(m0) as usize)
+                    }
+
+                    m0 = s1.eq(0).movemask()
+
+                    if m0 != 0 {
+                        return byte_diff(a, b, 32 + ctz(m0) as usize)
+                    }
+
+                    m0 = s2.eq(0).movemask()
+
+                    if m0 != 0 {
+                        return byte_diff(a, b, 64 + ctz(m0) as usize)
+                    }
+
+                    return byte_diff(a, b, 96 + ctz(m) as usize)
+                }
+
+                a += 128
+                b += 128
+                groups -= 1
+            } while groups != 0
+        } else if both_have(a, b, 32) {
+            let m = same_and_nonzero(load<v32>(a), load<v32>(b)).movemask() ^ 0xffffffffu32
+
+            if m != 0 {
+                return byte_diff(a, b, ctz(m) as usize)
+            }
+
+            a += 32
+            b += 32
+        } else if strcmp_to_page_end(&a, &b, &result) {
+            return result
+        }
+    }
+}
+
+pub fn strcmp_avx2(left: *const u8, right: *const u8) -> i32 {
+    var a = left
+    var b = right
+
+    likely if both_in_page(a, b, 32) {
+        var m = same_and_nonzero(load<v32>(a), load<v32>(b)).movemask() + 1
+
+        likely if m != 0 {
+            return byte_diff(a, b, ctz(m) as usize)
+        }
+
+        if both_in_page(a, b, 128) {
+            m = same_and_nonzero(load<v32>(a + 32), load<v32>(b + 32)).movemask() + 1
+
+            if m != 0 {
+                return byte_diff(a, b, 32 + ctz(m) as usize)
+            }
+
+            m = same_and_nonzero(load<v32>(a + 64), load<v32>(b + 64)).movemask() + 1
+
+            if m != 0 {
+                return byte_diff(a, b, 64 + ctz(m) as usize)
+            }
+
+            m = same_and_nonzero(load<v32>(a + 96), load<v32>(b + 96)).movemask() + 1
+
+            if m != 0 {
+                return byte_diff(a, b, 96 + ctz(m) as usize)
+            }
+
+            let next = align_down(a + 128, 32)
+            b += next - a
+            a = next
+        } else {
+            a += 32
+            b += 32
+        }
+    } else {
+        var result: i32
+
+        if strcmp_block16(&a, &b, &result) {
+            return result
+        }
+    }
+
+    return str_table.strcmp_tail(a, b)
+}
+
+pub fn strcpy_long_avx2(d: *u8, s: *const u8, pa: *const u8) -> *void {
+    var a = pa
+
+    if (a as usize & 31) != 0 {
+        let m16 = zero_mask16(loada<v16>(a))
+
+        if m16 != 0 {
+            copy_small(d, s, (a - s) as usize + ctz(m16) as usize + 1)
+            return pin(d)
+        }
+
+        a += 16
+    }
+
+    var x = loada<v32>(a)
+    var m = x.eq(0).movemask()
+
+    if m != 0 {
+        let n = (a - s) as usize + ctz(m) as usize + 1
+
+        if n <= 32 {
+            copy_small(d, s, n)
+        } else {
+            for var off: usize = 0; off + 32 < n; off += 32 {
+                store<v32>(d + off, load<v32>(s + off))
+            }
+
+            store<v32>(d + n - 32, load<v32>(s + n - 32))
+        }
+
+        return pin(d)
+    }
+
+    for var off: usize = 0; off < (a - s) as usize; off += 32 {
+        store<v32>(d + off, load<v32>(s + off))
+    }
+
+    var off = (a - s) as usize
+
+    loop {
+        store<v32>(d + off, x)
+        a += 32
+        off += 32
+
+        if (a as usize & 127) == 0 {
+            break
+        }
+
+        x = loada<v32>(a)
+        m = x.eq(0).movemask()
+
+        if m != 0 {
+            goto last
+        }
+    }
+
+    var x0 = loada<v32>(a)
+    var x1 = loada<v32>(a + 32)
+    var x2 = loada<v32>(a + 64)
+    var x3 = loada<v32>(a + 96)
+    m = x0.min_u8(x1).min_u8(x2.min_u8(x3)).eq(0).movemask()
+
+    while m == 0 {
+        let y0 = loada<v32>(a + 128)
+        let y1 = loada<v32>(a + 160)
+        let y2 = loada<v32>(a + 192)
+        let y3 = loada<v32>(a + 224)
+        m = y0.min_u8(y1).min_u8(y2.min_u8(y3)).eq(0).movemask()
+        store<v32>(d + off, x0)
+        store<v32>(d + off + 32, x1)
+        store<v32>(d + off + 64, x2)
+        store<v32>(d + off + 96, x3)
+        a += 128
+        off += 128
+
+        if m != 0 {
+            x0 = y0
+            x1 = y1
+            x2 = y2
+            x3 = y3
+            break
+        }
+
+        x0 = loada<v32>(a + 128)
+        x1 = loada<v32>(a + 160)
+        x2 = loada<v32>(a + 192)
+        x3 = loada<v32>(a + 224)
+        m = x0.min_u8(x1).min_u8(x2.min_u8(x3)).eq(0).movemask()
+        store<v32>(d + off, y0)
+        store<v32>(d + off + 32, y1)
+        store<v32>(d + off + 64, y2)
+        store<v32>(d + off + 96, y3)
+        a += 128
+        off += 128
+    }
+
+    {
+        var m0 = x0.eq(0).movemask()
+
+        if m0 != 0 {
+            m = m0
+            goto last
+        }
+
+        store<v32>(d + off, x0)
+        a += 32
+        off += 32
+        m0 = x1.eq(0).movemask()
+
+        if m0 != 0 {
+            m = m0
+            goto last
+        }
+
+        store<v32>(d + off, x1)
+        a += 32
+        off += 32
+        m0 = x2.eq(0).movemask()
+
+        if m0 != 0 {
+            m = m0
+            goto last
+        }
+
+        store<v32>(d + off, x2)
+        a += 32
+        off += 32
+    }
+
+last:
+    let nul = a + ctz(m)
+    store<v32>(d + (nul - s) - 31, load<v32>(nul - 31))
+    return pin(d)
+}
+
+@noinline
+fn strcpy_wide(d: *u8, s: *const u8) -> *u8 {
+    var a = align_down(s, 32) + 32
+    var y = loada<v32>(a)
+    var m = y.eq(0).movemask()
+
+    if m != 0 {
+        let n = (a - s) as usize + ctz(m) as usize + 1
+
+        if n <= 32 {
+            copy_small(d, s, n)
+        } else {
+            let head = load<v32>(s)
+            let tail = load<v32>(s + n - 32)
+            store<v32>(d, head)
+            store<v32>(d + n - 32, tail)
+        }
+
+        return pin(d)
+    }
+
+    store<v32>(d, load<v32>(s))
+    store<v32>(d + (a - s), y)
+
+    for k in 0..2 {
+        a += 32
+        y = loada<v32>(a)
+        m = y.eq(0).movemask()
+
+        if m != 0 {
+            let n = (a - s) as usize + ctz(m) as usize + 1
+            store<v32>(d + n - 32, load<v32>(s + n - 32))
+            return pin(d)
+        }
+
+        store<v32>(d + (a - s), y)
+    }
+
+    return str_table.strcpy_long(d, s, a + 32) as *u8
+}
+
+@inline
+fn strcpy_tiny(d: *u8, s: *const u8) -> bool {
+    let left = page_left(s)
+    var m: u32
+
+    likely if left >= 16 {
+        m = zero_mask16(load<v16>(s))
+
+        likely if m != 0 {
+            copy_small(d, s, ctz(m) as usize + 1)
+            return true
+        }
+
+        if left >= 32 {
+            m = zero_mask16(load<v16>(s + 16))
+
+            if m != 0 {
+                copy_small(d, s, 16 + ctz(m) as usize + 1)
+                return true
+            }
+        } else {
+            let a16 = align_down(s, 32) + 16
+            m = zero_mask16(loada<v16>(a16))
+
+            if m != 0 {
+                copy_small(d, s, (a16 - s) as usize + ctz(m) as usize + 1)
+                return true
+            }
+        }
+    } else {
+        m = zero_mask16(loada<v16>(align_down(s, 16))) >> (s as usize & 15)
+
+        if m != 0 {
+            copy_small(d, s, ctz(m) as usize + 1)
+            return true
+        }
+    }
+
+    return false
+}
+
+pub fn strcpy_avx2(dst: *u8, src: *const u8) -> *u8 {
+    likely if strcpy_tiny(dst, src) {
+        return dst
+    }
+
+    return strcpy_wide(dst, src)
+}
+
+@noinline
+fn strcat_long(dst: *u8, src: *const u8) -> *u8 {
+    str_strcpy(dst + str_strlen(dst), src)
+    return pin(dst)
+}
+
+@noinline
+fn strcat_tail(dst: *u8, e: *u8, src: *const u8) -> *u8 {
+    strcpy_wide(e, src)
+    return pin(dst)
+}
+
+@noinline
+fn strcat_wide(dst: *u8, src: *const u8) -> *u8 {
+    let d = dst as *const u8
+    var a = align_down(d, 32) + 32
+
+    for k in 0..4 {
+        let m = loada<v32>(a).eq(0).movemask()
+
+        if m != 0 {
+            let e = dst + (a - d) + ctz(m)
+
+            if strcpy_tiny(e, src) {
+                return pin(dst)
+            }
+
+            strcpy_wide(e, src)
+            return pin(dst)
+        }
+
+        a += 32
+    }
+
+    return strcat_long(dst, src)
+}
+
+pub fn strcat_avx2(dst: *u8, src: *const u8) -> *u8 {
+    let d = dst as *const u8
+    let left = page_left(d)
+    var e: *u8
+
+    likely if left >= 16 {
+        var m = zero_mask16(load<v16>(d))
+
+        likely if m != 0 {
+            e = dst + ctz(m)
+        } else if left >= 32 {
+            m = zero_mask16(load<v16>(d + 16))
+
+            if m == 0 {
+                return strcat_wide(dst, src)
+            }
+
+            e = dst + 16 + ctz(m)
+        } else {
+            let a16 = align_down(d, 32) + 16
+            m = zero_mask16(loada<v16>(a16))
+
+            if m == 0 {
+                return strcat_wide(dst, src)
+            }
+
+            e = dst + (a16 - d) + ctz(m)
+        }
+    } else {
+        let m = zero_mask16(loada<v16>(align_down(d, 16))) >> (d as usize & 15)
+
+        if m == 0 {
+            return strcat_wide(dst, src)
+        }
+
+        e = dst + ctz(m)
+    }
+
+    likely if strcpy_tiny(e, src) {
+        return dst
+    }
+
+    return strcat_tail(dst, e, src)
+}

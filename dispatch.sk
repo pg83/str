@@ -1,0 +1,227 @@
+import dispatch_types
+import configs
+
+@inline
+fn bit(word: u32, i: u32) -> bool {
+    return ((word >> i) & 1) != 0
+}
+
+@internal
+fn str_cpuid_read(c: *str_cpuid) {
+    var r: [4]u32
+    cpuid(0, 0, r)
+    c.max_leaf = r[0]
+    c.vendor_ebx = r[1]
+    c.vendor_edx = r[3]
+    c.vendor_ecx = r[2]
+    cpuid(1, 0, r)
+    c.eax1 = r[0]
+    c.ecx1 = r[2]
+    cpuid(7, 0, r)
+    c.ebx7 = r[1]
+    cpuid(0x8000_0001u32, 0, r)
+    c.ecx81 = r[2]
+    c.xcr0 = 0
+    var ext: [4]u32
+    var brand: [4]u32
+    cpuid(0x8000_0000u32, 0, ext)
+    cpuid(0x8000_0002u32, 0, brand)
+    c.translated = ((ext[0] >= 0x8000_0004u32) & (brand[0] == 0x7472_6956u32) &
+                    (brand[1] == 0x416c_6175u32) & (brand[2] == 0x656c_7070u32)) as u32
+
+    if bit(c.ecx1, 27) {
+        c.xcr0 = xgetbv(0)
+    }
+}
+
+fn is_intel(c: *const str_cpuid) -> bool {
+    return c.vendor_ebx == 0x756e_6547u32 && c.vendor_edx == 0x4965_6e69u32 && c.vendor_ecx == 0x6c65_746eu32
+}
+
+fn is_amd(c: *const str_cpuid) -> bool {
+    return c.vendor_ebx == 0x6874_7541u32 && c.vendor_edx == 0x6974_6e65u32 && c.vendor_ecx == 0x444d_4163u32
+}
+
+fn family_of(c: *const str_cpuid) -> u32 {
+    let f = (c.eax1 >> 8) & 0xf
+    return select(f == 0xf, f + ((c.eax1 >> 20) & 0xff), f)
+}
+
+fn model_of(c: *const str_cpuid) -> u32 {
+    return ((c.eax1 >> 4) & 0xf) | ((c.eax1 >> 12) & 0xf0)
+}
+
+const jcc_erratum: []u32 = {
+    0x406e3, 0x506e3, 0x50654, 0x50657, 0x806e9, 0x806ea, 0x806eb, 0x806ec,
+    0x906e9, 0x906ea, 0x906eb, 0x906ec, 0x906ed, 0xa0652, 0xa0653, 0xa0660,
+}
+
+@internal
+fn str_host_of(c: *const str_cpuid) -> u32 {
+    var have: u32 = select(is_amd(c), STR_AMD as u32, 0u32)
+
+    if c.max_leaf < 7 {
+        return have
+    }
+
+    let intel = is_intel(c)
+    let family = family_of(c)
+    let model = model_of(c)
+    let ecx1 = c.ecx1
+    let ebx7 = c.ebx7
+    let ecx81 = c.ecx81
+
+    if bit(ebx7, 9) {
+        have |= STR_ERMS as u32
+    }
+
+    if intel {
+        for var i: u32 = 0; i < len(jcc_erratum) as u32; i += 1 {
+            if (c.eax1 & 0xfff0fffu32) == jcc_erratum[i] {
+                have |= STR_JCC as u32
+            }
+        }
+    }
+
+    if !(bit(ecx1, 0) && bit(ecx1, 9) && bit(ecx1, 19) && bit(ecx1, 20) && bit(ecx1, 23) && bit(ecx1, 13) && bit(ecx81, 0)) {
+        return have
+    }
+
+    have |= STR_SSE42 as u32
+
+    if !(bit(ecx1, 27) && bit(ecx1, 28) && bit(ecx1, 29) && bit(ecx1, 12) && bit(ecx1, 22) &&
+         bit(ebx7, 5) && bit(ebx7, 3) && bit(ebx7, 8) && bit(ecx81, 5)) {
+        return have
+    }
+
+    if (c.xcr0 & 0x06) != 0x06 {
+        return have
+    }
+
+    have |= STR_AVX2 as u32
+
+    if !(bit(ebx7, 16) && bit(ebx7, 30) && bit(ebx7, 28) && bit(ebx7, 17) && bit(ebx7, 31) && (c.xcr0 & 0xe0) == 0xe0) {
+        return have
+    }
+
+    have |= STR_AVX512 as u32
+
+    if !(intel && family == 6 && model == 0x55) {
+        have |= STR_ZMM as u32
+    }
+
+    return have
+}
+
+when STR_TEST {
+    pub fn str_host() -> u32 {
+        var c: str_cpuid
+        str_cpuid_read(&c)
+        return str_host_of(&c)
+    }
+}
+
+@internal
+fn str_choose_for(host: u32) -> *const str_config {
+    let facts = (STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM | STR_ERMS | STR_AMD | STR_JCC) as u32
+    var best = &str_kinds[0]
+    var most: u32 = 0
+
+    for var i: u32 = 0; i < str_nkinds; i += 1 {
+        var shared: u32 = 0
+        var same = ~(str_kinds[i].facts ^ host) & facts
+
+        while same != 0 {
+            shared += 1
+            same &= same - 1
+        }
+
+        if (str_configs[str_kinds[i].config].needs & ~host) == 0 && shared >= most {
+            best = &str_kinds[i]
+            most = shared
+        }
+    }
+
+    return &str_configs[best.config]
+}
+
+@internal
+fn str_select(c: *const str_cpuid) -> *const str_config {
+    var host = str_host_of(c)
+
+    if c.translated != 0 {
+        host &= ~(STR_SSE42 as u32)
+    }
+
+    return str_choose_for(host)
+}
+
+var chosen: *const str_config
+
+pub fn str_dispatch() {
+    var c: str_cpuid
+    str_cpuid_read(&c)
+    chosen = str_select(&c)
+    str_table = chosen.table
+}
+
+pub fn str_choose() -> *const str_config {
+    if chosen == null {
+        str_dispatch()
+    }
+
+    return chosen
+}
+
+@ctor
+fn select_table() {
+    str_dispatch()
+}
+
+pub fn str_memcpy(d: *void, s: *const void, n: usize) -> *void {
+    return str_table.memcpy(d, s, n)
+}
+
+pub fn str_memmove(d: *void, s: *const void, n: usize) -> *void {
+    return str_table.memmove(d, s, n)
+}
+
+pub fn str_memset(d: *void, c: i32, n: usize) -> *void {
+    return str_table.memset(d, c, n)
+}
+
+pub fn str_memcmp(a: *const void, b: *const void, n: usize) -> i32 {
+    return str_table.memcmp(a, b, n)
+}
+
+pub fn str_strlen(s: *const u8) -> usize {
+    return str_table.strlen(s)
+}
+
+pub fn str_strcpy(d: *u8, s: *const u8) -> *u8 {
+    return str_table.strcpy(d, s)
+}
+
+pub fn str_strcat(d: *u8, s: *const u8) -> *u8 {
+    return str_table.strcat(d, s)
+}
+
+pub fn str_strcmp(a: *const u8, b: *const u8) -> i32 {
+    return str_table.strcmp(a, b)
+}
+
+pub fn str_strspn(s: *const u8, set: *const u8) -> usize {
+    return str_table.strspn(s, set)
+}
+
+pub fn str_strcspn(s: *const u8, set: *const u8) -> usize {
+    return str_table.strcspn(s, set)
+}
+
+pub fn str_memchr(s: *const void, c: i32, n: usize) -> *void {
+    return str_table.memchr(s, c, n)
+}
+
+pub fn str_strnlen(s: *const u8, n: usize) -> usize {
+    return str_table.strnlen(s, n)
+}

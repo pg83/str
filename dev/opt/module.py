@@ -1,19 +1,17 @@
 from pathlib import Path
 
 from .data import emit_data
-from .front import Parser
+from .lang import parse_file
 from .lower import lower_function
 from .objmodel import Object
-from .source import Preprocessor
 
 
 class Module:
     def __init__(self, path, isa, defines=None):
         self.path, self.isa = Path(path), isa
         self.name = self.path.stem
-        pp = Preprocessor(defines)
-        self.ast = Parser(pp.process(self.path), str(self.path)).parse()
-        self.dependencies = pp.dependencies
+        self.ast = parse_file(self.path, defines)
+        self.dependencies = self.ast.dependencies
         self.strings = {}
         for d in self.ast.declarations:
             d.global_ = True

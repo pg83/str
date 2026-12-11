@@ -1,0 +1,163 @@
+import common
+import pcmpistri
+
+fn strspn_pcmpistri(s: *const u8, set: v16) -> usize {
+    var valid: usize
+    let head = load_head16(s, &valid)
+    var i = set.cmpistri(head, SPN_MODE)
+
+    if i < valid {
+        return i as usize
+    }
+
+    var p = after_head(s, valid)
+    let z = zero_mask16(set)
+    let w = set.low32()
+
+    if (z & 2) != 0 {
+        return str_table.strspn_1(p, s, w as u8)
+    }
+
+    if (z & 4) != 0 {
+        return str_table.strspn_2(p, s, w as u8, (w >> 8) as u8)
+    }
+
+    loop {
+        i = set.cmpistri(loada<v16>(p), SPN_MODE)
+
+        if i < 16 {
+            return (p - s) as usize + i as usize
+        }
+
+        p += 16
+    }
+}
+
+@inline
+fn strcspn_pcmpistri(s: *const u8, set: v16) -> usize {
+    var valid: usize
+    let head = load_head16(s, &valid)
+    var i = cspn_index(set, head)
+
+    if i < valid {
+        return i as usize
+    }
+
+    var p = after_head(s, valid)
+    let z = zero_mask16(set)
+    let w = set.low32()
+
+    if (z & 2) != 0 {
+        return str_table.strcspn_1(p, s, w as u8)
+    }
+
+    if (z & 4) != 0 {
+        return str_table.strcspn_2(p, s, w as u8, (w >> 8) as u8)
+    }
+
+    loop {
+        i = cspn_index(set, loada<v16>(p))
+
+        if i < 16 {
+            return (p - s) as usize + i as usize
+        }
+
+        p += 16
+    }
+}
+
+fn strspn_pcmpistrm32(s: *const u8, set1: v16, set2: v16) -> usize {
+    var valid: usize
+    let head = load_head16(s, &valid)
+    var m = spn2_misses(set1, set2, head)
+
+    if m != 0 && ctz(m) < valid {
+        return ctz(m) as usize
+    }
+
+    var p = after_head(s, valid)
+
+    loop {
+        m = spn2_misses(set1, set2, loada<v16>(p))
+
+        if m != 0 {
+            return (p - s) as usize + ctz(m) as usize
+        }
+
+        p += 16
+    }
+}
+
+@inline
+fn strcspn_pcmpistrm32(s: *const u8, set1: v16, set2: v16) -> usize {
+    var valid: usize
+    let head = load_head16(s, &valid)
+    var i = cspn2_index(set1, set2, head)
+
+    if i < valid {
+        return i as usize
+    }
+
+    var p = after_head(s, valid)
+
+    loop {
+        i = cspn2_index(set1, set2, loada<v16>(p))
+
+        if i < 16 {
+            return (p - s) as usize + i as usize
+        }
+
+        p += 16
+    }
+}
+
+pub fn strspn_sse42(s: *const u8, set: *const u8) -> usize {
+    var set1: v16
+    var set2: v16
+
+    if set[0] == 0 {
+        return 0
+    }
+
+    if load_set16(set, &set1) {
+        return strspn_pcmpistri(s, set1)
+    }
+
+    set1 = load<v16>(set)
+
+    if load_set_second16(set, &set2) {
+        return strspn_pcmpistrm32(s, set1, set2)
+    }
+
+    return strspn_table_sse2(s, set)
+}
+
+@inline
+fn cspn_sse42(s: *const u8, set: *const u8) -> usize {
+    var set1: v16
+    var set2: v16
+
+    if set[0] == 0 {
+        return str_strlen(s)
+    }
+
+    if load_set16(set, &set1) {
+        return strcspn_pcmpistri(s, set1)
+    }
+
+    set1 = load<v16>(set)
+
+    if load_set_second16(set, &set2) {
+        return strcspn_pcmpistrm32(s, set1, set2)
+    }
+
+    return strcspn_table_sse2(s, set)
+}
+
+pub fn strcspn_sse42(s: *const u8, set: *const u8) -> usize {
+    return cspn_sse42(s, set)
+}
+
+pub fn strcspn_sse42_flags(s: *const u8, set: *const u8) -> usize {
+    return cspn_sse42(s, set)
+}

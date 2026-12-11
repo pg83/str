@@ -1723,8 +1723,17 @@ class ISel:
         zero = bytes(a.ty.size)
         if name in ('cmpeq_epi8_mask', 'cmpneq_epu8_mask') and (a.const == zero or b.const == zero):
             x = b if a.const == zero else a
-            r = self.reg(x)
-            self.emit('vptestnmb' if name == 'cmpeq_epi8_mask' else 'vptestmb', Reg(k, op.ty.bits), r, r, acc='w r r', mask=write_mask)
+            if not (x.op in self.skip and x.op.kind == 'load' and x not in self.vregs):
+                r = self.reg(x)
+                self.emit('vptestnmb' if name == 'cmpeq_epi8_mask' else 'vptestmb', Reg(k, op.ty.bits), r, r, acc='w r r', mask=write_mask)
+            else:
+                z = a if a.const == zero else b
+                ops = [Reg(k, op.ty.bits), self.reg(z), self.vop_operand(x)]
+                acc = 'w r r'
+                if pred is not None:
+                    ops.append(Imm(pred, 8))
+                    acc += ' r'
+                self.emit(mnemonic, *ops, acc=acc, mask=write_mask)
         else:
             ops = [Reg(k, op.ty.bits), self.reg(a), self.vop_operand(b)]
             acc = 'w r r'

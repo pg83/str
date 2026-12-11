@@ -1,0 +1,47 @@
+import common
+
+enum {
+    STR_SSE42 = 1,
+    STR_AVX2 = 2,
+    STR_AVX512 = 4,
+    STR_ZMM = 8,
+    STR_ERMS = 16,
+    STR_AMD = 32,
+    STR_JCC = 64,
+}
+
+struct str_cpuid {
+    max_leaf: u32,
+    vendor_ebx: u32,
+    vendor_edx: u32,
+    vendor_ecx: u32,
+    eax1: u32,
+    ecx1: u32,
+    ebx7: u32,
+    ecx81: u32,
+    xcr0: u32,
+    translated: u32,
+}
+
+struct str_config {
+    name: *const i8,
+    needs: u32,
+    table: str_table,
+}
+
+struct str_kind {
+    facts: u32,
+    config: u32,
+}
+
+struct str_kernel {
+    name: *const i8,
+    needs: u32,
+    from: u32,
+    to: u32,
+    family: u32,
+    copy: fn(d: *u8, s: *const u8, n: usize) -> *void,
+    fill: fn(d: *u8, c: i32, n: usize) -> *void,
+    cmp: fn(a: *const u8, b: *const u8, n: usize) -> i32,
+    chr: fn(s: *const u8, c: u8, n: usize) -> *void,
+}

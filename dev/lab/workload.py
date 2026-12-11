@@ -34,11 +34,17 @@ on them call by call, so verify() replays the trace as the bench would and
 holds each call to what its primitive promises.
 """
 import bisect
+import lzma
 import math
 import random
 import struct
 import sys
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REAL_PACK = HERE / 'real_calls.bin.xz'
+PACK_FMT = '<BBBBIIIIIHH16s'
+PACK_SZ = struct.calcsize(PACK_FMT)
 
 TRACE_MAX = 512
 DRAW_MAX = 4096
@@ -48,10 +54,20 @@ PAGE = 4096
 # are inside TRACE_SRC, as they were in the generator this one comes from: how
 # far a trace reaches over memory is part of what it measures, and the objects
 # the blocks need are placed past it so that adding them moves nothing.
-SRC_SIZE = 24 << 20
+SRC_SIZE = 36 << 20
 TRACE_SRC = 8 << 20
 DST_SIZE = 2 << 20
+BIG_POOL = 16 << 20
+TAIL = {'memcpy': 0.01, 'memmove': 0.01, 'memset': 0.01}
+TAIL_POWER = 1.0
+TAIL_MAX = 8 << 20
 RECORDS = 1 << 18
+PRIM_RECORDS = 1 << 15
+BOOST_RECORDS = 1 << 16
+CORE_PRIMS = ['memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strnlen']
+BOOST_PRIMS = ['strcpy', 'strcspn', 'memchr', 'memmove', 'strspn', 'strcat', 'strnlen']
+
+SEG_BIG = 1
 
 FOCUS_FROM = 4
 FOCUS_TO = 8
@@ -292,18 +308,11 @@ def placed(rng, src, blob):
     return src.place(b'z' * pad + blob, rng) + pad
 
 
-def cmp_objects(rng, src, room):
+def cmp_objects(rng, src, room, span=FOCUS_SPAN):
     """What a block of compares is made of: pairs of equal objects, three in
-    four with one byte of their own past the 128 the entry has read for itself,
-    so a quarter of the calls run to the end and the rest meet their difference
-    somewhere in the length. The two of a pair are placed apart and each with a
-    pad of its own, so neither the alignment of a pointer nor the distance
-    between them is one number for the whole block. There are as many pairs as
-    fill FOCUS_SPAN: a block whose objects are a few kilobytes would measure
-    the kernels on data in the L1, and the trace reaches its objects over a
-    megabyte of pool."""
+    four with one byte of their own past the 128 the entry has read for itself."""
     pairs = []
-    for i in range(max(16, FOCUS_SPAN // room)):
+    for i in range(max(16, span // room)):
         a = rng.randbytes(room)
         b = bytearray(a)
 
@@ -313,17 +322,12 @@ def cmp_objects(rng, src, room):
     return pairs
 
 
-def chr_objects(rng, src, room):
+def chr_objects(rng, src, room, span=FOCUS_SPAN):
     """What a block of searches is made of: buffers that hold the byte sought at
     a place of their own, spread from the 192 bytes the entry reads before it
-    hands the search on out to a third past the end of the longest call, so
-    that a call of length n has both buffers whose byte it reaches and buffers
-    whose byte is past it. What a kernel is timed on has to be a search that
-    finds its byte and not only one that runs off the end: that difference was
-    a quarter of the time of a search on this machine, and it is what the grid
-    of the bench before this one could not see."""
+    hands the search on out to a third past the end of the longest call."""
     kept = min(CHR_KEPT, room - 1)
-    count = max(16, FOCUS_SPAN // room)
+    count = max(16, span // room)
     at = []
     for i in range(count):
         b = bytearray(b'z' * room)
@@ -429,30 +433,272 @@ def focus(rng, src, cls, family):
 
     calls = max(FOCUS_MIN, min(FOCUS_MAX, FOCUS_BYTES // ((low + high) // 2)))
     room = high + CMP_KEPT
+    # Smooth the 512/513 B boundary: classes 7..8 mix ~60% warm (512 KiB) and
+    # ~40% wider cold span (2 MiB) so they meet class 9's composite grid smoothly.
+    wide = cls >= 7
     pairs = cmp_objects(rng, src, room) if kind == 'memcmp' else []
+    pairs_cold = cmp_objects(rng, src, room, span=FOCUS_SPAN * 2) if (kind == 'memcmp' and wide) else []
     found, buffers = chr_objects(rng, src, room) if kind == 'memchr' else ([], [])
+    found_cold, buffers_cold = chr_objects(rng, src, room, span=FOCUS_SPAN * 2) if (kind == 'memchr' and wide) else ([], [])
 
     for _ in range(calls):
         n = rng.randrange(low, high + 1)
 
         if kind == 'memcpy':
-            trace.append(('memcpy', n, 0, 0, rng.randrange(0, TRACE_SRC - 4096), rng.randrange(0, DST_SIZE // 2 - 4096)))
+            src_span = FOCUS_SPAN if (not wide or rng.random() < 0.6) else TRACE_SRC
+            trace.append(('memcpy', n, 0, 0, rng.randrange(0, src_span - 4096), rng.randrange(0, DST_SIZE // 2 - 4096)))
         elif kind == 'memset':
-            trace.append(('memset', n, 0 if rng.random() < 0.8 else rng.randrange(256), 0, 0, rng.randrange(0, DST_SIZE // 2 - 4096)))
+            dst_span = FOCUS_SPAN if (not wide or rng.random() < 0.6) else DST_SIZE // 2
+            trace.append(('memset', n, 0 if rng.random() < 0.8 else rng.randrange(256), 0, 0, rng.randrange(0, dst_span - 4096)))
         elif kind == 'memcmp':
-            one, two = rng.choice(pairs)
+            use_pairs = pairs_cold if (pairs_cold and rng.random() < 0.4) else pairs
+            one, two = rng.choice(use_pairs)
             trace.append(('memcmp', n, 0, 0, one, two))
         elif kind == 'memchr':
             # Three calls in four take a buffer whose byte is inside the
             # length, the fourth one past it.
-            reach = bisect.bisect_left(found, n)
-            take = rng.randrange(reach) if reach and rng.random() < 0.75 else rng.randrange(reach, len(buffers)) if reach < len(buffers) else 0
-            trace.append(('memchr', n, 0x01, 0, buffers[take], 0))
+            use_f, use_b = (found_cold, buffers_cold) if (buffers_cold and rng.random() < 0.4) else (found, buffers)
+            reach = bisect.bisect_left(use_f, n)
+            take = rng.randrange(reach) if reach and rng.random() < 0.75 else rng.randrange(reach, len(use_b)) if reach < len(use_b) else 0
+            trace.append(('memchr', n, 0x01, 0, use_b[take], 0))
         else:
             delta = rng.randrange(1, n)
             one = rng.randrange(DST_SIZE // 4, DST_SIZE // 2 - 8192)
             trace.append(('memmove_overlap', n, 0, 0, one, one - delta if kind == 'memmove_forth' else one + delta))
     return trace
+
+
+def scan_tables_block(rng, src):
+    """Long strspn/strcspn calls with 4..48 byte sets over 64..2048 B strings
+    where str_table.scan_tables decides between SIMD scan and 256-byte table."""
+    sets = []
+    for _ in range(16):
+        k = rng.randrange(4, 49)
+        chars = bytes(sorted(rng.sample(range(33, 127), k)))
+        sets.append((chars, src.place(chars + b'\0', rng)))
+    bank = []
+    for _ in range(512):
+        chars, set_off = rng.choice(sets)
+        n = rng.randrange(64, 2049)
+        if rng.random() < 0.5:
+            stop = next(b for b in range(33, 127) if b not in chars)
+            s = bytes(rng.choices(chars, k=n)) + bytes([stop]) + letters(rng, 8) + b'\0'
+            bank.append(('strspn', n, 0, 0, placed(rng, src, s), set_off))
+        else:
+            others = [b for b in range(33, 127) if b not in chars]
+            s = bytes(rng.choices(others, k=n)) + bytes([rng.choice(chars)]) + letters(rng, 8) + b'\0'
+            bank.append(('strcspn', n, 0, 0, placed(rng, src, s), set_off))
+    return [rng.choice(bank) for _ in range(8192)]
+
+
+def real_trace_block(rng, src, dst):
+    """Unpack dev/lab/real_calls.bin.xz (recorded via LD_PRELOAD from sqlite3,
+    bash, sort, xmllint, find, brotli, zstd) into replayable records preserving
+    real call bursts, page-level address locality, alignments, overlaps,
+    mismatch/match positions, and delimiter sets."""
+    if not REAL_PACK.exists():
+        return []
+    raw = lzma.decompress(REAL_PACK.read_bytes())
+    assert raw[:4] == b'STRR'
+    ver, count = struct.unpack_from('<II', raw, 4)
+    assert ver == 1
+    big_pages = (BIG_POOL // PAGE) - 2
+    cache = {}
+    str_budget = 6 << 20
+    str_start = src.pos
+    out = []
+
+    def place_aligned(blob, align64):
+        need = align64 & 63
+        pad = (need - (src.pos & 63)) & 63
+        if src.pos + pad + len(blob) + 64 > min(len(src.data), str_start + str_budget):
+            return None
+        src.pos += pad
+        off = src.pos
+        src.data[off:off + len(blob)] = blob
+        src.pos += len(blob)
+        return off
+
+    def map_big(base, pid, off, n):
+        # Place compacted 4 KiB page inside BIG_POOL while keeping exact page offset & identity
+        max_start = BIG_POOL - n - 64
+        if max_start <= 0:
+            return base
+        p = ((pid * PAGE) + off) % max_start
+        # Preserve exact alignment mod 64 while respecting max_start
+        a = (p & ~63) | (off & 63)
+        if a + n > BIG_POOL:
+            a = max(0, (max_start & ~63) | (off & 63))
+            if a + n > BIG_POOL:
+                a = 0
+        return base + a
+
+    pos = 12
+    for _ in range(count):
+        op_i, flags, slen, _, n, k, m, dp, sp, doff, soff, samp = struct.unpack_from(PACK_FMT, raw, pos)
+        pos += PACK_SZ
+        op = OPS[op_i]
+        align_s = soff & 63
+        align_d = doff & 63
+
+        if op in ('memcpy', 'memmove', 'mempcpy'):
+            a = map_big(SRC_SIZE, sp, soff, n)
+            b = map_big(DST_SIZE, dp, doff, n)
+            out.append((op, n, 0, 0, a, b))
+        elif op == 'memmove_overlap':
+            neg = (m >> 31) & 1
+            delta = m & 0x7fffffff
+            if delta == 0 or delta >= n or n + delta + 64 >= BIG_POOL:
+                continue
+            base = map_big(DST_SIZE, dp, soff, n + delta)
+            if neg:
+                out.append(('memmove_overlap', n, 0, 0, base + delta, base))
+            else:
+                out.append(('memmove_overlap', n, 0, 0, base, base + delta))
+        elif op == 'memset':
+            b = map_big(DST_SIZE, dp, doff, n)
+            out.append(('memset', n, k & 0xff, 0, 0, b))
+        elif op == 'strlen':
+            n_cap = min(n, 4096)
+            key = ('strlen', n_cap, sp, align_s)
+            off = cache.get(key)
+            if off is None:
+                off = place_aligned(letters(rng, n_cap) + b'\0', align_s)
+                if off is None:
+                    off = cache.get(('strlen_fb', n_cap))
+                if off is None:
+                    continue
+                cache[key] = off
+                cache.setdefault(('strlen_fb', n_cap), off)
+            out.append(('strlen', n_cap, 0, 0, off, 0))
+        elif op == 'strnlen':
+            n_cap = min(n, 4096)
+            lim = min(k, 8192)
+            s_len = n_cap + (16 if flags else 0)
+            key = ('strnlen', s_len, sp, align_s)
+            off = cache.get(key)
+            if off is None:
+                off = place_aligned(letters(rng, s_len) + b'\0', align_s)
+                if off is None:
+                    off = cache.get(('strnlen_fb', s_len))
+                if off is None:
+                    continue
+                cache[key] = off
+                cache.setdefault(('strnlen_fb', s_len), off)
+            out.append(('strnlen', s_len, lim, 0, off, 0))
+        elif op == 'strcpy':
+            n_cap = min(n, 4096)
+            key = ('strlen', n_cap, sp, align_s)
+            off = cache.get(key)
+            if off is None:
+                off = place_aligned(letters(rng, n_cap) + b'\0', align_s)
+                if off is None:
+                    off = cache.get(('strlen_fb', n_cap))
+                if off is None:
+                    continue
+                cache[key] = off
+                cache.setdefault(('strlen_fb', n_cap), off)
+            b = map_big(DST_SIZE, dp, doff, n_cap + 1)
+            out.append(('strcpy', n_cap, 0, 0, off, b))
+        elif op == 'memcmp':
+            n_cap = min(n, 4096)
+            at = min(k, n_cap) if flags else n_cap
+            key = ('memcmp', n_cap, at, sp, align_s, align_d)
+            pair = cache.get(key)
+            if pair is None:
+                a_bytes = rng.randbytes(n_cap)
+                b_bytes = bytearray(a_bytes)
+                if at < n_cap:
+                    b_bytes[at] ^= 0x01
+                oa = place_aligned(a_bytes, align_s)
+                ob = place_aligned(bytes(b_bytes), align_d) if oa is not None else None
+                if ob is None:
+                    pair = cache.get(('memcmp_fb', n_cap, at))
+                else:
+                    pair = (oa, ob)
+                    cache[key] = pair
+                    cache.setdefault(('memcmp_fb', n_cap, at), pair)
+                if pair is None:
+                    continue
+            out.append(('memcmp', n_cap, 0, 0, pair[0], pair[1]))
+        elif op == 'strcmp':
+            at = min(n, 4096)
+            key = ('strcmp', at, flags, sp, align_s, align_d)
+            pair = cache.get(key)
+            if pair is None:
+                prefix = letters(rng, at)
+                if flags:
+                    a_s = prefix + b'a' + letters(rng, 4) + b'\0'
+                    b_s = prefix + b'b' + letters(rng, 4) + b'\0'
+                    alen = at + 5
+                else:
+                    a_s = prefix + b'\0'
+                    b_s = prefix + b'\0'
+                    alen = at
+                oa = place_aligned(a_s, align_s)
+                ob = place_aligned(b_s, align_d) if oa is not None else None
+                if ob is None:
+                    pair = cache.get(('strcmp_fb', at, flags))
+                else:
+                    pair = (alen, oa, ob)
+                    cache[key] = pair
+                    cache.setdefault(('strcmp_fb', at, flags), pair)
+                if pair is None:
+                    continue
+            out.append(('strcmp', pair[0], 0, 0, pair[1], pair[2]))
+        elif op == 'memchr':
+            # Real memchr often passes remaining buffer size up to 650 KiB while matching early!
+            n_cap = min(n, 4096)
+            at = min(m, n_cap) if flags else n_cap
+            ch = k & 0xff
+            if ch == 0:
+                ch = 0x01
+            fill = ord('z') if ch != ord('z') else ord('a')
+            key = ('memchr', n_cap, at, ch, sp, align_s)
+            off = cache.get(key)
+            if off is None:
+                buf = bytearray([fill] * n_cap)
+                if at < n_cap:
+                    buf[at] = ch
+                off = place_aligned(bytes(buf), align_s)
+                if off is None:
+                    off = cache.get(('memchr_fb', n_cap, at, ch))
+                if off is None:
+                    continue
+                cache[key] = off
+                cache.setdefault(('memchr_fb', n_cap, at, ch), off)
+            out.append(('memchr', n_cap, ch, 0, off, 0))
+        elif op in ('strspn', 'strcspn', 'strpbrk'):
+            n_cap = min(n, 4096)
+            sbytes = bytes(b for b in samp[:slen] if b != 0)
+            if not sbytes or len(sbytes) >= 8:
+                sbytes = sbytes[:7] or b','
+            set_key = ('set', sbytes)
+            set_off = cache.get(set_key)
+            if set_off is None:
+                set_off = place_aligned(sbytes + b'\0', 0)
+                if set_off is None:
+                    continue
+                cache[set_key] = set_off
+            key = (op, n_cap, sbytes, flags, sp, align_s)
+            off = cache.get(key)
+            if off is None:
+                if op == 'strspn':
+                    stop = next(b for b in LETTERS if b not in sbytes)
+                    s_data = bytes(rng.choices(sbytes, k=n_cap)) + bytes([stop]) + b'\0'
+                else:
+                    others = [b for b in LETTERS if b not in sbytes] or [ord('A')]
+                    tail = bytes([sbytes[0]]) + b'x\0' if flags else b'\0'
+                    s_data = bytes(rng.choices(others, k=n_cap)) + tail
+                off = place_aligned(s_data, align_s)
+                if off is None:
+                    off = cache.get((op + '_fb', n_cap, sbytes, flags))
+                if off is None:
+                    continue
+                cache[key] = off
+                cache.setdefault((op + '_fb', n_cap, sbytes, flags), off)
+            out.append((op, n_cap, 0, 0, off, set_off))
+    return out
 
 
 def size_of(record):
@@ -466,7 +712,7 @@ def nul_at(pool, off):
     return end - off
 
 
-def verify(src, dst, trace):
+def verify(src, dst, trace, full_from=None):
     """Every record as the bench will read it, held to what its primitive
     promises: the one defect this cannot see is a field both sides read the
     same way and nobody means."""
@@ -479,17 +725,23 @@ def verify(src, dst, trace):
         return nul_at(pool, off)
 
     for i, (op, n, k, m, a, b) in enumerate(trace):
+        is_big = full_from is not None and i >= full_from
+        src_lim = SRC_SIZE + (BIG_POOL if is_big else 0)
+        dst_lim = DST_SIZE + (BIG_POOL if is_big else 0)
         if op not in OPS:
             fail(i, op, 'not a primitive')
 
         if op in ('memcpy', 'memmove', 'mempcpy', 'bcopy'):
-            if a + n > SRC_SIZE or b + n > DST_SIZE // 2:
+            max_dst = dst_lim if is_big and b >= DST_SIZE else DST_SIZE // 2
+            if a + n > src_lim or b + n > max_dst:
                 fail(i, op, 'outside the pools')
         elif op == 'memmove_overlap':
-            if max(a, b) + n > DST_SIZE // 2 or not 0 < abs(a - b) < n:
+            max_dst = dst_lim if is_big and min(a, b) >= DST_SIZE else DST_SIZE // 2
+            if max(a, b) + n > max_dst or not 0 < abs(a - b) < n:
                 fail(i, op, 'a move of %d bytes by %d is not an overlap' % (n, a - b))
         elif op in ('memset', 'bzero'):
-            if b + n > DST_SIZE // 2 or not 0 <= k < 256:
+            max_dst = dst_lim if is_big and b >= DST_SIZE else DST_SIZE // 2
+            if b + n > max_dst or not 0 <= k < 256:
                 fail(i, op, 'outside the pool or not a byte')
         elif op in ('memcmp', 'bcmp'):
             if a + n > SRC_SIZE or b + n > SRC_SIZE:
@@ -498,7 +750,8 @@ def verify(src, dst, trace):
             if string(src, a, n) != n:
                 fail(i, op, 'the string at %d is not %d bytes' % (a, n))
         elif op in ('strcpy', 'strlcpy'):
-            if string(src, a, n) != n or b + n + 1 > DST_SIZE // 2:
+            max_dst = dst_lim if is_big and b >= DST_SIZE else DST_SIZE // 2
+            if string(src, a, n) != n or b + n + 1 > max_dst:
                 fail(i, op, 'the string is not %d bytes or there is no room for it' % n)
         elif op in ('strcat', 'strncat', 'strlcat'):
             if string(src, a, n) != n:
@@ -507,12 +760,12 @@ def verify(src, dst, trace):
             if b + m + n + 1 > DST_SIZE or dst[b + m] != 0:
                 fail(i, op, 'the destination at %d+%d has no end' % (b, m))
         elif op == 'strcmp':
-            if string(src, a, n) != n or string(src, b, DRAW_MAX) < 0:
+            if string(src, a, n) != n or string(src, b, DRAW_MAX + 32) < 0:
                 fail(i, op, 'one of the two is not a string')
         elif op in ('strspn', 'strcspn', 'strpbrk'):
-            set_at = string(src, b, 8)
+            set_at = string(src, b, 64)
 
-            if not 0 < set_at < 8 or string(src, a, DRAW_MAX) < 0:
+            if not 0 < set_at < 64 or string(src, a, DRAW_MAX + 32) < 0:
                 fail(i, op, 'the set at %d is not one' % b)
 
             want = span_of(src, a, b, op == 'strspn')
@@ -570,18 +823,74 @@ def generate(seed=1, records=RECORDS):
     blocks = []
     src.pos = max(src.pos, TRACE_SRC)
 
-    def add(name, block):
+    def add(name, block, passes=None, flags=0):
         # A run over a block is as many calls as a run over the mixed trace, so
         # the two instruments measure over the same stretch of time and the
         # same share of it is the timer's and the fork's.
-        blocks.append((name, len(trace), len(block), max(2, min(64, FOCUS_CALLS // len(block)))))
+        p = passes if passes is not None else max(2, min(64, FOCUS_CALLS // len(block)))
+        blocks.append((name, len(trace), len(block), p, flags))
         return block
     for family in range(6):
         for cls in range(FOCUS_FROM, FOCUS_TO + 1):
             trace += add('%s.%d' % (FAMILIES[family], cls), focus(rng, src, cls, family))
     for slot in SCALARS:
         trace += add(slot, scalar_block(rng, src, slot))
-    verify(src.data, dst.data, trace)
+    trace += add('scan_tables', scan_tables_block(rng, src), passes=4)
+
+    # 50/50 boosted mixes for low-weight scalar slots: realistic 8-call bursts
+    # of the target primitive interleaved with cut mixed trace background.
+    cut_calls = trace[:calls]
+    for op in BOOST_PRIMS:
+        bblock = []
+        bg_i = 0
+        while len(bblock) < BOOST_RECORDS:
+            for _ in range(8):
+                r = body(op)
+                if size_of(r) <= TRACE_MAX:
+                    bblock.append(r)
+            for _ in range(8):
+                bblock.append(cut_calls[bg_i % len(cut_calls)])
+                bg_i += 1
+        trace += add('boost.' + op, bblock[:BOOST_RECORDS], passes=4)
+
+    # Full mixed trace (with 1% power-law large tail up to 8 MiB), real recorded
+    # program trace, and per-primitive traces for honest acceptance.
+    full_from = len(trace)
+    tail_rng = random.Random(seed + 1000)
+
+    def with_tail(op):
+        r = body(op)
+        if op in TAIL and tail_rng.random() < TAIL[op]:
+            n = min(TAIL_MAX, max(4097, int(4096 / (1.0 - tail_rng.random()) ** (1.0 / TAIL_POWER))))
+            if op == 'memset':
+                b = DST_SIZE + tail_rng.randrange(BIG_POOL - n)
+                return ('memset', n, r[2], 0, 0, b)
+            if op == 'memmove' and tail_rng.random() < 0.35 and 2 * n < BIG_POOL:
+                delta = tail_rng.randrange(1, n)
+                base = DST_SIZE + tail_rng.randrange(BIG_POOL - n - delta)
+                if tail_rng.random() < 0.5:
+                    return ('memmove_overlap', n, 0, 0, base + delta, base)
+                return ('memmove_overlap', n, 0, 0, base, base + delta)
+            a = SRC_SIZE + tail_rng.randrange(BIG_POOL - n)
+            b = DST_SIZE + tail_rng.randrange(BIG_POOL - n)
+            return (op, n, 0, 0, a, b)
+        return r
+
+    full_trace = [with_tail(op) for op in rng.choices(ops, weights, k=records)]
+    trace += add('full', full_trace, passes=1, flags=SEG_BIG)
+
+    real_calls = real_trace_block(rng, src, dst)
+    if real_calls:
+        trace += add('real', real_calls, passes=2, flags=SEG_BIG)
+
+    for op in CORE_PRIMS:
+        uses_big = SEG_BIG if op in TAIL else 0
+        pblock = [with_tail(op) for _ in range(PRIM_RECORDS)]
+        # Target ~15-20 ms per run across both large-tail and small-only primitives.
+        ppasses = 2 if uses_big else 24
+        trace += add('prim.' + op, pblock, passes=ppasses, flags=uses_big)
+
+    verify(src.data, dst.data, trace, full_from=full_from)
     return bytes(src.data), bytes(dst.data), trace, calls, blocks, cut
 
 
@@ -593,12 +902,12 @@ def write(path, seed=1):
         trace_off = dst_off + align(len(dst))
         segs_off = trace_off + 32 * len(trace)
         assert all(len(name) < 20 for name, *_ in blocks)
-        header = struct.pack('<I9Q', 2, len(src), len(dst), calls, len(trace), len(blocks), src_off, dst_off, trace_off, segs_off)
+        header = struct.pack('<I11Q', 3, len(src), len(dst), calls, len(trace), len(blocks), src_off, dst_off, trace_off, segs_off, BIG_POOL, BIG_POOL)
         f.write(b'STRL' + header.ljust(PAGE - 4, b'\0'))
         f.write(src.ljust(align(len(src)), b'\0'))
         f.write(dst.ljust(align(len(dst)), b'\0'))
         f.write(b''.join(struct.pack('<4I2Q', OPS.index(op), n, k, m, a, b) for op, n, k, m, a, b in trace))
-        f.write(b''.join(struct.pack('<20s3I', name.encode(), first, count, passes) for name, first, count, passes in blocks))
+        f.write(b''.join(struct.pack('<20s4I', name.encode(), first, count, passes, flags) for name, first, count, passes, flags in blocks))
     return trace, calls, blocks, cut
 
 
