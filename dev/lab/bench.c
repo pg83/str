@@ -182,6 +182,7 @@ static const struct lib *ours;
 static const struct lib *reference;
 
 static int measured_cpu = -1;
+static size_t measured_l3_bytes = 16 << 20;
 static int measured_sib = -1;
 static int phys_cpus[MAX_CPUS];
 static int smt_cpus[MAX_CPUS];
@@ -418,6 +419,11 @@ static void discover_topology(void) {
     }
 
     measured_sib = sib0;
+    long my_l3 = l3_size_kb(measured_cpu);
+
+    if (my_l3 > 0) {
+        measured_l3_bytes = (size_t)my_l3 << 10;
+    }
 
     if (workers_explicit && strcmp(workers_arg, "auto")) {
         int list[MAX_CPUS], n = 0;
@@ -1110,6 +1116,12 @@ static uint64_t grid_run_arm(struct grid *g, const struct spec *s, uint64_t seed
     size_t warm_span = 0;
     uint64_t warm_end = 0, seq_end = 0;
 
+    size_t l3_warm = (measured_l3_bytes * 3 / 8) & ~(size_t)4095;
+
+    if (l3_warm > GRID_HALF) {
+        l3_warm = GRID_HALF;
+    }
+
     if (s->cls <= 10) {
         warm_span = 512 << 10;
         warm_end = (uint64_t)GRID_BYTES * 50 / 100;
@@ -1120,8 +1132,12 @@ static uint64_t grid_run_arm(struct grid *g, const struct spec *s, uint64_t seed
         seq_end = (uint64_t)GRID_BYTES * 70 / 100;
     } else if (s->cls <= 15) {
         warm_span = 2 << 20;
-        warm_end = (uint64_t)GRID_BYTES * 20 / 100;
-        seq_end = (uint64_t)GRID_BYTES * 60 / 100;
+        warm_end = (uint64_t)GRID_BYTES * 30 / 100;
+        seq_end = (uint64_t)GRID_BYTES * 65 / 100;
+    } else if (s->cls <= 22 && low * 2 <= l3_warm) {
+        warm_span = l3_warm;
+        warm_end = (uint64_t)GRID_BYTES * 50 / 100;
+        seq_end = (uint64_t)GRID_BYTES * 75 / 100;
     } else {
         warm_span = 0;
         warm_end = 0;

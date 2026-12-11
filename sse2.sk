@@ -393,13 +393,13 @@ pub fn fill_nt_sse2(d: *u8, c: i32, n: usize) -> *void {
 
 pub fn memset_sse2(dst: *void, c: i32, n: usize) -> *void {
     let d: *u8 = dst
-    let v = v16.splat(c as i8)
 
     if n <= 32 {
-        fill_small(d, v, c, n)
+        fill_small(d, c, n)
     } else if n <= 64 {
-        fill_33_64(d, v, n)
+        fill_33_64(d, v16.splat(c as i8), n)
     } else if n <= 128 {
+        let v = v16.splat(c as i8)
         store<v16>(d, v)
         store<v16>(d + 16, v)
         store<v16>(d + 32, v)

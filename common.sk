@@ -144,6 +144,7 @@ extern fn memcmp_evex512(*const void, *const void, usize) -> i32
 extern fn strlen_evex512(*const u8) -> usize
 extern fn memchr_evex512(*const void, i32, usize) -> *void
 extern fn strnlen_evex512(*const u8, usize) -> usize
+extern fn strnlen_large_evex512(s: *const u8, from: *const u8, n: usize) -> usize
 extern fn strlen_tail_evex512(a: *const u8, s: *const u8) -> usize
 extern fn strcmp_tail_evex512(a: *const u8, b: *const u8) -> i32
 extern fn strcpy_long_evex512(d: *u8, s: *const u8, a: *const u8) -> *void
@@ -155,6 +156,7 @@ extern fn strcpy_long_evex512(d: *u8, s: *const u8, a: *const u8) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_nt_sse2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 6..6) extern fn copy_no_128_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 7..7) extern fn copy_no_256_avx2(d: *u8, s: *const u8, n: usize) -> *void
+@kernel(copy_no, 8..8) extern fn copy_no_512_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_nt_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_probe_avx2(d: *u8, s: *const u8, n: usize) -> *void
@@ -169,6 +171,7 @@ extern fn strcpy_long_evex512(d: *u8, s: *const u8, a: *const u8) -> *void
 @kernel(copy_of, 7..63) extern fn copy_of_rep(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 6..6) extern fn copy_of_128_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 7..7) extern fn copy_of_256_avx2(d: *u8, s: *const u8, n: usize) -> *void
+@kernel(copy_of, 8..8) extern fn copy_of_512_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 8..63) extern fn copy_of_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 8..63) extern fn copy_of_loop_evex(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 6..6) extern fn copy_of_128_evex512(d: *u8, s: *const u8, n: usize) -> *void
@@ -180,6 +183,7 @@ extern fn strcpy_long_evex512(d: *u8, s: *const u8, a: *const u8) -> *void
 @kernel(copy_ob, 7..63) extern fn copy_ob_loop_sse2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_ob, 6..6) extern fn copy_ob_128_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_ob, 7..7) extern fn copy_ob_256_avx2(d: *u8, s: *const u8, n: usize) -> *void
+@kernel(copy_ob, 8..8) extern fn copy_ob_512_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_ob, 8..63) extern fn copy_ob_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_ob, 8..63) extern fn copy_ob_loop_evex(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_ob, 6..6) extern fn copy_ob_128_evex512(d: *u8, s: *const u8, n: usize) -> *void
@@ -278,30 +282,30 @@ fn overlap_forth(d: *const void, s: *const void, n: usize) -> bool {
 
 @inline
 fn copy_small(d: *u8, s: *const u8, n: usize) {
-    unlikely if n < 2 {
-        if n != 0 {
-            d[0] = s[0]
+    if n >= 8 {
+        if n >= 16 {
+            let x = load<v16>(s)
+            let y = load<v16>(s + n - 16)
+            store<v16>(d, x)
+            store<v16>(d + n - 16, y)
+        } else {
+            let x = load<u64>(s)
+            let y = load<u64>(s + n - 8)
+            store<u64>(d, x)
+            store<u64>(d + n - 8, y)
         }
-    } else unlikely if n < 4 {
-        let x = load<u16>(s)
-        let y = s[n - 1]
-        store<u16>(d, x)
-        d[n - 1] = y
-    } else unlikely if n < 8 {
+    } else if n >= 4 {
         let x = load<u32>(s)
         let y = load<u32>(s + n - 4)
         store<u32>(d, x)
         store<u32>(d + n - 4, y)
-    } else unlikely if n < 16 {
-        let x = load<u64>(s)
-        let y = load<u64>(s + n - 8)
-        store<u64>(d, x)
-        store<u64>(d + n - 8, y)
-    } else {
-        let x = load<v16>(s)
-        let y = load<v16>(s + n - 16)
-        store<v16>(d, x)
-        store<v16>(d + n - 16, y)
+    } else if n >= 2 {
+        let x = load<u16>(s)
+        let y = s[n - 1]
+        store<u16>(d, x)
+        d[n - 1] = y
+    } else if n != 0 {
+        d[0] = s[0]
     }
 }
 
@@ -318,24 +322,25 @@ fn copy_33_64(d: *u8, s: *const u8, n: usize) {
 }
 
 @inline
-fn fill_small(d: *u8, v: v16, c: i32, n: usize) {
-    unlikely if n < 2 {
-        if n != 0 {
-            d[0] = c as u8
-        }
-    } else unlikely if n < 4 {
-        d[0] = c as u8
-        d[1] = c as u8
-        d[n - 1] = c as u8
-    } else unlikely if n < 8 {
-        store<u32>(d, v)
-        store<u32>(d + n - 4, v)
-    } else unlikely if n < 16 {
-        store<u64>(d, v)
-        store<u64>(d + n - 8, v)
-    } else {
+fn fill_small(d: *u8, c: i32, n: usize) {
+    likely if n >= 16 {
+        let v = v16.splat(c as i8)
         store<v16>(d, v)
         store<v16>(d + n - 16, v)
+    } else if n >= 8 {
+        let w = (c as u8) as u64 * 0x0101_0101_0101_0101u64
+        store<u64>(d, w)
+        store<u64>(d + n - 8, w)
+    } else if n >= 4 {
+        let w = (c as u8) as u32 * 0x0101_0101u32
+        store<u32>(d, w)
+        store<u32>(d + n - 4, w)
+    } else if n >= 2 {
+        let w = ((c as u8) as u32 * 0x0101u32) as u16
+        store<u16>(d, w)
+        d[n - 1] = c as u8
+    } else if n != 0 {
+        d[0] = c as u8
     }
 }
 

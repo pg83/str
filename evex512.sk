@@ -283,7 +283,7 @@ pub fn strnlen_evex512(str: *const u8, n: usize) -> usize {
         a = s + left + 64
     }
 
-    for k in 0..2 {
+    for k in 0..4 {
         m = loada<v64>(a).zero_mask()
 
         if m != 0 {
@@ -300,6 +300,96 @@ pub fn strnlen_evex512(str: *const u8, n: usize) -> usize {
 
     let from = a - 32
     return str_table.strnlen_large(s, from, n)
+}
+
+pub fn strnlen_large_evex512(s: *const u8, from: *const u8, n_in: usize) -> usize {
+    var n = n_in
+
+    if n > PTRDIFF_MAX {
+        n = PTRDIFF_MAX
+    }
+
+    let end = s + n
+    let start = align_down(from + 32, 32)
+    var a = align_down(start, 64)
+
+    if start > a {
+        let first: m64 = loada<v64>(a).zero_mask() >> (start - a)
+
+        if first != 0 {
+            let i = (start - s) as usize + ctz(first) as usize
+            return select(i < n, i, n)
+        }
+
+        a += 64
+
+        if a >= end {
+            return n
+        }
+    }
+
+    while (a as usize & 255) != 0 && end - a >= 64 {
+        let m = loada<v64>(a).zero_mask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+
+        a += 64
+    }
+
+    while end - a >= 256 {
+        let x0 = loada<v64>(a)
+        let x1 = loada<v64>(a + 64)
+        let x2 = loada<v64>(a + 128)
+        let x3 = loada<v64>(a + 192)
+        let lo = x0.min_u8(x1).min_u8(x2.min_u8(x3))
+
+        if lo.testn_mask(lo) != 0 {
+            var m = x0.zero_mask()
+
+            if m != 0 {
+                return (a - s) as usize + ctz(m) as usize
+            }
+
+            m = x1.zero_mask()
+
+            if m != 0 {
+                return (a - s) as usize + 64 + ctz(m) as usize
+            }
+
+            m = x2.zero_mask()
+
+            if m != 0 {
+                return (a - s) as usize + 128 + ctz(m) as usize
+            }
+
+            return (a - s) as usize + 192 + ctz(x3.zero_mask()) as usize
+        }
+
+        a += 256
+    }
+
+    while end - a >= 64 {
+        let m = loada<v64>(a).zero_mask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+
+        a += 64
+    }
+
+    if a < end {
+        let m = loada<v64>(a).zero_mask()
+
+        if m != 0 {
+            let i = (a - s) as usize + ctz(m) as usize
+            return select(i < n, i, n)
+        }
+    }
+
+    return n
 }
 
 @inline

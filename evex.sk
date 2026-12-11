@@ -404,22 +404,20 @@ pub fn strcpy_evex(dst: *u8, src: *const u8) -> *u8 {
             return dst
         }
 
+        store<v32>(d, v)
         var a = align_down(s, 32) + 32
 
         for j in 0..3 {
-            m = loada<v32>(a).zero_mask()
+            let y = loada<v32>(a)
+            m = y.testn_mask(y)
 
             if m != 0 {
                 let n = (a - s) as usize + ctz(m) as usize + 1
-
-                for var off: usize = 0; off + 32 < n; off += 32 {
-                    store<v32>(d + off, load<v32>(s + off))
-                }
-
                 store<v32>(d + n - 32, load<v32>(s + n - 32))
                 return dst
             }
 
+            store<v32>(d + (a - s), y)
             a += 32
         }
 
@@ -551,7 +549,7 @@ pub fn strlen_evex(s: *const u8) -> usize {
 
     var a = align_down(s, 32) + 32
 
-    for k in 0..3 {
+    for k in 0..4 {
         m = loada<v32>(a).zero_mask()
 
         if m != 0 {
@@ -686,7 +684,7 @@ pub fn strnlen_evex(s: *const u8, n: usize) -> usize {
         a = s + left + 32
     }
 
-    for k in 0..3 {
+    for k in 0..4 {
         m = loada<v32>(a).zero_mask()
 
         if m != 0 {
@@ -978,10 +976,14 @@ pub fn fill_loop_evex(d: *u8, c: i32, n: usize) -> *void {
 pub fn memset_evex(dst: *void, c: i32, n: usize) -> *void {
     let d: *u8 = dst
 
-    if n <= 32 {
-        fill_small(d, v16.splat(c as i8), c, n)
-    } else if n <= 128 {
-        let v = v32.splat(c as i8)
+    if n < 32 {
+        fill_small(d, c, n)
+        return dst
+    }
+
+    let v = v32.splat(c as i8)
+
+    if n <= 128 {
         store<v32>(d, v)
         store<v32>(d + n - 32, v)
 
@@ -990,7 +992,6 @@ pub fn memset_evex(dst: *void, c: i32, n: usize) -> *void {
             store<v32>(d + n - 64, v)
         }
     } else if n <= 256 {
-        let v = v32.splat(c as i8)
         store<v32>(d, v)
         store<v32>(d + 32, v)
         store<v32>(d + 64, v)

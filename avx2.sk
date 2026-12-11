@@ -518,7 +518,7 @@ pub fn strnlen_avx2(s: *const u8, n: usize) -> usize {
         a = s + left + 32
     }
 
-    for k in 0..2 {
+    for k in 0..4 {
         m = loada<v32>(a).eq(zero).movemask()
 
         if m != 0 {
@@ -809,6 +809,60 @@ pub fn copy_of_256_avx2(d: *u8, s: *const u8, n: usize) -> *void {
 @kernel(copy_ob, 7..7)
 pub fn copy_ob_256_avx2(d: *u8, s: *const u8, n: usize) -> *void {
     copy_256(d, s, n)
+    return pin(d)
+}
+
+@inline
+fn copy_512(d: *u8, s: *const u8, n: usize) {
+    let x0 = load<v32>(s)
+    let x1 = load<v32>(s + 32)
+    let x2 = load<v32>(s + 64)
+    let x3 = load<v32>(s + 96)
+    let x4 = load<v32>(s + 128)
+    let x5 = load<v32>(s + 160)
+    let x6 = load<v32>(s + 192)
+    let x7 = load<v32>(s + 224)
+    let y0 = load<v32>(s + n - 256)
+    let y1 = load<v32>(s + n - 224)
+    let y2 = load<v32>(s + n - 192)
+    let y3 = load<v32>(s + n - 160)
+    let y4 = load<v32>(s + n - 128)
+    let y5 = load<v32>(s + n - 96)
+    let y6 = load<v32>(s + n - 64)
+    let y7 = load<v32>(s + n - 32)
+    store<v32>(d, x0)
+    store<v32>(d + 32, x1)
+    store<v32>(d + 64, x2)
+    store<v32>(d + 96, x3)
+    store<v32>(d + 128, x4)
+    store<v32>(d + 160, x5)
+    store<v32>(d + 192, x6)
+    store<v32>(d + 224, x7)
+    store<v32>(d + n - 32, y7)
+    store<v32>(d + n - 64, y6)
+    store<v32>(d + n - 96, y5)
+    store<v32>(d + n - 128, y4)
+    store<v32>(d + n - 160, y3)
+    store<v32>(d + n - 192, y2)
+    store<v32>(d + n - 224, y1)
+    store<v32>(d + n - 256, y0)
+}
+
+@kernel(copy_no, 8..8)
+pub fn copy_no_512_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_512(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_of, 8..8)
+pub fn copy_of_512_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_512(d, s, n)
+    return pin(d)
+}
+
+@kernel(copy_ob, 8..8)
+pub fn copy_ob_512_avx2(d: *u8, s: *const u8, n: usize) -> *void {
+    copy_512(d, s, n)
     return pin(d)
 }
 
@@ -1173,8 +1227,8 @@ pub fn fill_probe_avx2(d: *u8, c: i32, n: usize) -> *void {
 pub fn memset_avx2(dst: *void, c: i32, n: usize) -> *void {
     let d = dst as *u8
 
-    if n <= 32 {
-        fill_small(d, v16.splat(c as i8), c, n)
+    if n < 32 {
+        fill_small(d, c, n)
     } else if n <= 128 {
         let v = v32.splat(c as i8)
         store<v32>(d, v)
@@ -1566,8 +1620,8 @@ last:
     return pin(d)
 }
 
-@noinline
-fn strcpy_wide(d: *u8, s: *const u8) -> *u8 {
+@inline
+fn strcpy_wide_body(d: *u8, s: *const u8) -> *u8 {
     var a = align_down(s, 32) + 32
     var y = loada<v32>(a)
     var m = y.eq(0).movemask()
@@ -1605,6 +1659,11 @@ fn strcpy_wide(d: *u8, s: *const u8) -> *u8 {
     }
 
     return str_table.strcpy_long(d, s, a + 32) as *u8
+}
+
+@noinline
+fn strcpy_wide(d: *u8, s: *const u8) -> *u8 {
+    return strcpy_wide_body(d, s)
 }
 
 @inline
@@ -1664,7 +1723,7 @@ fn strcat_long(dst: *u8, src: *const u8) -> *u8 {
 
 @noinline
 fn strcat_tail(dst: *u8, e: *u8, src: *const u8) -> *u8 {
-    strcpy_wide(e, src)
+    strcpy_wide_body(e, src)
     return pin(dst)
 }
 
@@ -1677,13 +1736,13 @@ fn strcat_wide(dst: *u8, src: *const u8) -> *u8 {
         let m = loada<v32>(a).eq(0).movemask()
 
         if m != 0 {
-            let e = dst + (a - d) + ctz(m)
+            let e = (a + ctz(m)) as *u8
 
             if strcpy_tiny(e, src) {
                 return pin(dst)
             }
 
-            strcpy_wide(e, src)
+            strcpy_wide_body(e, src)
             return pin(dst)
         }
 

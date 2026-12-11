@@ -199,8 +199,14 @@ class Allocator:
         return []
 
 
+def spill_bits(mf, cls):
+    if cls == 'vec':
+        return 512 if mf.isa == 'evex512' else 256 if mf.isa in ('avx2', 'evex') else 128
+    return 64
+
+
 def spill(mf, vregs):
-    slots = {v: mf.slot(64 if v.cls == 'vec' else 8, 64 if v.cls == 'vec' else 8) for v in vregs}
+    slots = {v: mf.slot(spill_bits(mf, v.cls) // 8, spill_bits(mf, v.cls) // 8) for v in vregs}
     for b in mf.blocks:
         out = []
         for i in b.ins:
@@ -210,7 +216,7 @@ def spill(mf, vregs):
                     continue
                 t = mf.vreg(r.cls)
                 renames[r] = t
-                bits = 512 if r.cls == 'vec' else 64
+                bits = spill_bits(mf, r.cls)
                 mem = Mem(bits // 8, slot=slots[r])
                 if r in i.uses():
                     pre.append(load_ins(mf, Reg(t, bits), mem))
@@ -226,7 +232,7 @@ def spill(mf, vregs):
 def load_ins(mf, reg, mem):
     if reg.r.cls == 'vec':
         evex = mf.isa in ('evex', 'evex512')
-        bits = 512 if evex else 256 if mf.isa == 'avx2' else 128
+        bits = spill_bits(mf, 'vec')
         return Ins('vmovdqu64' if evex else 'vmovdqu' if mf.isa == 'avx2' else 'movdqu', [Reg(reg.r, bits), mem], 'w r')
     if reg.r.cls == 'mask':
         return Ins('kmovq', [Reg(reg.r, 64), mem], 'w r')
