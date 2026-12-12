@@ -187,6 +187,20 @@ def decide(root=ROOT, fleet_dir=None):
             best_default = min(able[slot], key=lambda fn: objective.rank(fn, facts, able[slot]))
             slots[slot] = (best_default, 'facts')
 
+        # Hardware ERMS/FSRM rep-string regimes (copy_no / fill) are physically
+        # contiguous between their lower startup crossover and upper NT crossover;
+        # an isolated rep -> vector_loop -> rep dip in the middle classes is an
+        # L2-warm microbenchmark artifact that hurts mixed L1/L2/DRAM workloads.
+        for fam in ('copy_no', 'fill'):
+            rep_cls = [k for k in range(64) if '%s.%d' % (fam, k) in slots and '_rep' in slots['%s.%d' % (fam, k)][0]]
+            if len(rep_cls) >= 2:
+                lo, hi = rep_cls[0], rep_cls[-1]
+                rep_fn = slots['%s.%d' % (fam, hi)][0]
+                for k in range(lo + 1, hi):
+                    sk = '%s.%d' % (fam, k)
+                    if sk in slots and rep_fn in able[sk] and slots[sk][0] != rep_fn:
+                        slots[sk] = (rep_fn, 'rep-hull')
+
         settings = {}
         for s, choices in SETTINGS.items():
             pick = solver.pick_slot(s, choices) if solver else None
@@ -287,7 +301,9 @@ def why(root=ROOT, fleet_dir=None):
         for slot, (best, close, nrows, nruns, pick) in sorted(solver.pooled.items(),
                                                               key=lambda kv: (kv[0].split('.')[0], int(kv[0].split('.')[1]) if '.' in kv[0] else 0)):
             close_s = ', '.join('%s %+.2f%% SE=%.2f%%' % (n, d, s) for n, (d, s) in close.items())
-            say('  %-14s -> %-26s (%d runs, %d pairs; best=%s; close: %s)' % (slot, pick, nruns, nrows, best, close_s))
+            final = kind['slots'].get(slot)
+            note = ' [rep-hull -> %s]' % final[0] if final and final[1] == 'rep-hull' else ''
+            say('  %-14s -> %-26s (%d runs, %d pairs; best=%s; close: %s)%s' % (slot, pick, nruns, nrows, best, close_s, note))
     return '\n'.join(lines) + '\n'
 
 

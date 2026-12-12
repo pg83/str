@@ -1229,8 +1229,12 @@ pub fn memset_avx2(dst: *void, c: i32, n: usize) -> *void {
 
     if n < 32 {
         fill_small(d, c, n)
-    } else if n <= 128 {
-        let v = v32.splat(c as i8)
+        return dst
+    }
+
+    let v = v32.splat(c as i8)
+
+    if n <= 128 {
         store<v32>(d, v)
         store<v32>(d + n - 32, v)
 
@@ -1239,7 +1243,6 @@ pub fn memset_avx2(dst: *void, c: i32, n: usize) -> *void {
             store<v32>(d + n - 64, v)
         }
     } else if n <= 256 {
-        let v = v32.splat(c as i8)
         store<v32>(d, v)
         store<v32>(d + 32, v)
         store<v32>(d + 64, v)
@@ -1248,6 +1251,8 @@ pub fn memset_avx2(dst: *void, c: i32, n: usize) -> *void {
         store<v32>(d + n - 64, v)
         store<v32>(d + n - 96, v)
         store<v32>(d + n - 128, v)
+    } else if n <= 2048 {
+        return fill_loop(d, v, n)
     } else {
         return str_table.fill[size_class(n)](d, c, n)
     }
@@ -1731,25 +1736,42 @@ fn strcat_tail(dst: *u8, e: *u8, src: *const u8) -> *u8 {
 fn strcat_wide(dst: *u8, src: *const u8) -> *u8 {
     let d = dst as *const u8
     var a = align_down(d, 32) + 32
+    var e: *u8
 
     for k in 0..4 {
         let m = loada<v32>(a).eq(0).movemask()
 
         if m != 0 {
-            let e = (a + ctz(m)) as *u8
-
-            if strcpy_tiny(e, src) {
-                return pin(dst)
-            }
-
-            strcpy_wide_body(e, src)
-            return pin(dst)
+            e = (a + ctz(m)) as *u8
+            goto copy
         }
 
         a += 32
     }
 
     return strcat_long(dst, src)
+
+copy:
+    let s = src
+
+    likely if page_left(s) >= 32 {
+        let ms = load<v32>(s).eq(0).movemask()
+
+        likely if ms != 0 {
+            copy_small(e, s, ctz(ms) as usize + 1)
+            return pin(dst)
+        }
+    } else {
+        let ms = loada<v32>(align_down(s, 32)).eq(0).movemask() >> (s as usize & 31)
+
+        if ms != 0 {
+            copy_small(e, s, ctz(ms) as usize + 1)
+            return pin(dst)
+        }
+    }
+
+    strcpy_wide_body(e, s)
+    return pin(dst)
 }
 
 pub fn strcat_avx2(dst: *u8, src: *const u8) -> *u8 {

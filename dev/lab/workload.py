@@ -66,6 +66,7 @@ PRIM_RECORDS = 1 << 15
 BOOST_RECORDS = 1 << 16
 CORE_PRIMS = ['memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strspn', 'strcspn', 'memchr', 'strnlen']
 BOOST_PRIMS = ['strcpy', 'strcspn', 'memchr', 'memmove', 'strspn', 'strcat', 'strnlen']
+EXTRA_BOOST_PRIMS = [op for op in CORE_PRIMS if op not in BOOST_PRIMS]
 
 SEG_BIG = 1
 
@@ -889,6 +890,21 @@ def generate(seed=1, records=RECORDS):
         # Target ~15-20 ms per run across both large-tail and small-only primitives.
         ppasses = 2 if uses_big else 24
         trace += add('prim.' + op, pblock, passes=ppasses, flags=uses_big)
+
+    # Extra 50/50 boosted mixes for the remaining core primitives (appended after
+    # prim.* so full, real, and prim.* RNG streams stay bit-identical).
+    for op in EXTRA_BOOST_PRIMS:
+        bblock = []
+        bg_i = 0
+        while len(bblock) < BOOST_RECORDS:
+            for _ in range(8):
+                r = body(op)
+                if size_of(r) <= TRACE_MAX:
+                    bblock.append(r)
+            for _ in range(8):
+                bblock.append(cut_calls[bg_i % len(cut_calls)])
+                bg_i += 1
+        trace += add('boost.' + op, bblock[:BOOST_RECORDS], passes=4)
 
     verify(src.data, dst.data, trace, full_from=full_from)
     return bytes(src.data), bytes(dst.data), trace, calls, blocks, cut

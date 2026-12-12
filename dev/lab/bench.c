@@ -2587,32 +2587,27 @@ static void phase_trace(unsigned host, char **only, int nonly) {
         s.slot_kind = SLOT_SCALAR;
         s.slot_off = scalars[i].off;
 
-        if (scalar_reach[i] < TRACE_SHARE_MIN) {
-            const struct segment *seg = segment_of(scalars[i].name);
+        const struct segment *seg = segment_of(scalars[i].name);
+        char bname[32];
+        snprintf(bname, sizeof bname, "boost.%s", scalars[i].name);
+        const struct segment *bseg = segment_of(bname);
 
-            if (seg && scalar_focus[i] >= REACH_MIN) {
-                where = "focus";
-                s.first = seg->first;
-                s.count = seg->count;
-                s.passes = seg->passes;
-                s.big = (seg->flags & SEG_BIG) != 0;
-            } else {
-                char bname[32];
-                snprintf(bname, sizeof bname, "boost.%s", scalars[i].name);
-                const struct segment *bseg = segment_of(bname);
-
-                if (bseg) {
-                    where = "boost";
-                    s.first = bseg->first;
-                    s.count = bseg->count;
-                    s.passes = bseg->passes;
-                    s.big = (bseg->flags & SEG_BIG) != 0;
-                } else if (scalar_reach[i] < REACH_MIN) {
-                    out("S slot=%s where=none reach=%llu focus=%llu under=%d", scalars[i].name, (unsigned long long)scalar_reach[i],
-                        (unsigned long long)scalar_focus[i], REACH_MIN);
-                    continue;
-                }
-            }
+        if (scalar_reach[i] < TRACE_SHARE_MIN && seg && scalar_focus[i] >= REACH_MIN) {
+            where = "focus";
+            s.first = seg->first;
+            s.count = seg->count;
+            s.passes = seg->passes;
+            s.big = (seg->flags & SEG_BIG) != 0;
+        } else if (bseg) {
+            where = "boost";
+            s.first = bseg->first;
+            s.count = bseg->count;
+            s.passes = bseg->passes;
+            s.big = (bseg->flags & SEG_BIG) != 0;
+        } else if (scalar_reach[i] < REACH_MIN) {
+            out("S slot=%s where=none reach=%llu focus=%llu under=%d", scalars[i].name, (unsigned long long)scalar_reach[i],
+                (unsigned long long)scalar_focus[i], REACH_MIN);
+            continue;
         }
 
         struct slot_task *t = &tasks[ntasks++];
@@ -2741,11 +2736,14 @@ static void *kernel_named(const char *name, unsigned host) {
 }
 
 static void phase_grid(unsigned host, char **only, int nonly) {
-    static struct slot_task tasks[SLOTS_MAX];
-    int ntasks = 0;
+    static struct slot_task small_tasks[SLOTS_MAX];
+    static struct slot_task large_tasks[SLOTS_MAX];
+    int nsmall = 0, nlarge = 0;
 
     /* Interleave families across classes so parallel workers exercise mixed
-     * read/write/compare/search memory traffic simultaneously. */
+     * read/write/compare/search memory traffic simultaneously. Classes >= 20
+     * (>= 1 MiB) run sequentially under realistic mixed cut background load so
+     * 40 parallel 64 MiB streams do not artificially destroy L3 and bias NT. */
     for (int cls = GRID_FROM; cls <= GRID_TO; cls++) {
         for (int family = 0; family < 6; family++) {
             struct cand cands[CANDS_MAX];
@@ -2757,7 +2755,7 @@ static void phase_grid(unsigned host, char **only, int nonly) {
                 continue;
             }
 
-            struct slot_task *t = &tasks[ntasks++];
+            struct slot_task *t = (cls >= 20) ? &large_tasks[nlarge++] : &small_tasks[nsmall++];
             memset(&t->spec, 0, sizeof t->spec);
             snprintf(t->slot, sizeof t->slot, "%s", slot);
             t->where = "grid";
@@ -2799,7 +2797,7 @@ static void phase_grid(unsigned host, char **only, int nonly) {
             n++;
         }
 
-        struct slot_task *t = &tasks[ntasks++];
+        struct slot_task *t = &small_tasks[nsmall++];
         memset(&t->spec, 0, sizeof t->spec);
         snprintf(t->slot, sizeof t->slot, "%s", values[i].name);
         t->where = "grid";
@@ -2813,7 +2811,18 @@ static void phase_grid(unsigned host, char **only, int nonly) {
         t->ncands = n;
     }
 
-    run_parallel_phase(ntasks, run_slot_task, tasks, BG_GRID, 0, 0);
+    run_parallel_phase(nsmall, run_slot_task, small_tasks, BG_GRID, 0, 0);
+
+    if (nlarge > 0) {
+        struct spec bg;
+        memset(&bg, 0, sizeof bg);
+        bg.work = WORK_TRACE;
+        bg.lib = ours;
+        int saved_parallel = use_parallel;
+        use_parallel = 0;
+        run_parallel_phase(nlarge, run_slot_task, large_tasks, BG_TRACE, &bg, 0);
+        use_parallel = saved_parallel;
+    }
 }
 
 static int check_classes_of(const struct str_kernel *k, int *into) {

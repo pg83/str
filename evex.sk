@@ -948,8 +948,8 @@ pub fn memmove_evex(dst: *void, src: *const void, n: usize) -> *void {
     return dst
 }
 
-pub fn fill_loop_evex(d: *u8, c: i32, n: usize) -> *void {
-    let v = v32.splat(c as i8)
+@inline
+fn fill_loop_v(d: *u8, v: v32, n: usize) -> *void {
     store<v32>(d, v)
     store<v32>(d + 32, v)
     store<v32>(d + 64, v)
@@ -971,6 +971,10 @@ pub fn fill_loop_evex(d: *u8, c: i32, n: usize) -> *void {
     store<v32>(end + 32, v)
     store<v32>(end, v)
     return pin(d)
+}
+
+pub fn fill_loop_evex(d: *u8, c: i32, n: usize) -> *void {
+    return fill_loop_v(d, v32.splat(c as i8), n)
 }
 
 pub fn memset_evex(dst: *void, c: i32, n: usize) -> *void {
@@ -1000,6 +1004,8 @@ pub fn memset_evex(dst: *void, c: i32, n: usize) -> *void {
         store<v32>(d + n - 64, v)
         store<v32>(d + n - 96, v)
         store<v32>(d + n - 128, v)
+    } else if n <= 2048 {
+        return fill_loop_v(d, v, n)
     } else {
         return str_table.fill[size_class(n)](d, c, n)
     }
