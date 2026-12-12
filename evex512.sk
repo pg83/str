@@ -147,17 +147,29 @@ pub fn strlen_evex512(str: *const u8) -> usize {
     let s = str
     var m: m64
 
-    if page_left(s) >= 64 {
+    likely if page_left(s) >= 64 {
         m = load<v64>(s).zero_mask()
     } else {
         m = loada<v64>(align_down(s, 64)).zero_mask() >> (s as usize & 63)
     }
 
-    if m != 0 {
+    likely if m != 0 {
         return ctz(m) as usize
     }
 
-    return str_table.strlen_tail(align_down(s, 64) + 64, s)
+    var a = align_down(s, 64) + 64
+
+    for k in 0..3 {
+        m = loada<v64>(a).zero_mask()
+
+        if m != 0 {
+            return (a - s) as usize + ctz(m) as usize
+        }
+
+        a += 64
+    }
+
+    return str_table.strlen_tail(a, s)
 }
 
 pub fn memchr_evex512(p: *const void, c: i32, n: usize) -> *void {
@@ -245,11 +257,13 @@ pub fn strnlen_evex512(str: *const u8, n: usize) -> usize {
 
     likely if left >= 64 {
         m = load<v64>(s).zero_mask()
-        let t = tzcnt(m) as usize
-        let r = select(t < n, t, n)
 
-        likely if r < 64 {
-            return r
+        if n < 64 {
+            return tzcnt(m | (1 as u64 << n)) as usize
+        }
+
+        likely if m != 0 {
+            return ctz(m) as usize
         }
 
         if n == 64 {
@@ -283,6 +297,23 @@ pub fn strnlen_evex512(str: *const u8, n: usize) -> usize {
         a = s + left + 64
     }
 
+    let off = (a - s) as usize
+
+    likely if n - off > 256 {
+        for k in 0..4 {
+            m = loada<v64>(a).zero_mask()
+
+            if m != 0 {
+                return (a - s) as usize + ctz(m) as usize
+            }
+
+            a += 64
+        }
+
+        let from = a - 32
+        return str_table.strnlen_large(s, from, n)
+    }
+
     for k in 0..4 {
         m = loada<v64>(a).zero_mask()
 
@@ -298,8 +329,7 @@ pub fn strnlen_evex512(str: *const u8, n: usize) -> usize {
         a += 64
     }
 
-    let from = a - 32
-    return str_table.strnlen_large(s, from, n)
+    return n
 }
 
 pub fn strnlen_large_evex512(s: *const u8, from: *const u8, n_in: usize) -> usize {
@@ -537,109 +567,65 @@ pub fn memmove_evex512(dst: *void, src: *const void, n: usize) -> *void {
 }
 
 @inline
-fn copy_forward_loop(d: *u8, s: *const u8, n: usize) {
-    let skew = 64 - (d as usize & 63)
-    var dp = d + skew
-    var sp = s + skew
-    var left = n - skew
+fn copy_forward_body(d: *u8, s: *const u8, n: usize) -> *void {
+    let head = load<v64>(s)
     let t0 = load<v64>(s + n - 256)
     let t1 = load<v64>(s + n - 192)
     let t2 = load<v64>(s + n - 128)
     let t3 = load<v64>(s + n - 64)
-    var x0 = load<v64>(sp)
-    var x1 = load<v64>(sp + 64)
-    var x2 = load<v64>(sp + 128)
-    var x3 = load<v64>(sp + 192)
+    let skew = 64 - (d as usize & 63)
+    var dp = d + skew
+    var sp = s + skew
+    let end = d + n - 256
 
-    loop {
-        if left < 512 {
-            break
-        }
-
-        let y0 = load<v64>(sp + 256)
-        let y1 = load<v64>(sp + 320)
-        let y2 = load<v64>(sp + 384)
-        let y3 = load<v64>(sp + 448)
+    @unroll(1)
+    while dp < end {
+        let x0 = load<v64>(sp)
+        let x1 = load<v64>(sp + 64)
+        let x2 = load<v64>(sp + 128)
+        let x3 = load<v64>(sp + 192)
         storea<v64>(dp, x0)
         storea<v64>(dp + 64, x1)
         storea<v64>(dp + 128, x2)
         storea<v64>(dp + 192, x3)
         dp += 256
         sp += 256
-        left -= 256
-
-        if left < 512 {
-            x0 = y0
-            x1 = y1
-            x2 = y2
-            x3 = y3
-            break
-        }
-
-        x0 = load<v64>(sp + 256)
-        x1 = load<v64>(sp + 320)
-        x2 = load<v64>(sp + 384)
-        x3 = load<v64>(sp + 448)
-        storea<v64>(dp, y0)
-        storea<v64>(dp + 64, y1)
-        storea<v64>(dp + 128, y2)
-        storea<v64>(dp + 192, y3)
-        dp += 256
-        sp += 256
-        left -= 256
     }
 
-    storea<v64>(dp, x0)
-    storea<v64>(dp + 64, x1)
-    storea<v64>(dp + 128, x2)
-    storea<v64>(dp + 192, x3)
-    store<v64>(d + n - 64, t3)
-    store<v64>(d + n - 128, t2)
-    store<v64>(d + n - 192, t1)
-    store<v64>(d + n - 256, t0)
-}
-
-@noinline
-fn copy_forward(d: *u8, s: *const u8, n: usize) -> *void {
-    let head = load<v64>(s)
-    copy_forward_loop(d, s, n)
+    store<v64>(end, t0)
+    store<v64>(end + 64, t1)
+    store<v64>(end + 128, t2)
+    store<v64>(end + 192, t3)
     store<v64>(d, head)
     return pin(d)
 }
 
-@noinline
-fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
+@inline
+fn copy_backward_body(d: *u8, s: *const u8, n: usize) -> *void {
     let h0 = load<v64>(s)
     let h1 = load<v64>(s + 64)
     let h2 = load<v64>(s + 128)
     let h3 = load<v64>(s + 192)
     let tail = load<v64>(s + n - 64)
-    var off = n - ((d + n) as usize & 63)
-    var x0 = load<v64>(s + off - 256)
-    var x1 = load<v64>(s + off - 192)
-    var x2 = load<v64>(s + off - 128)
-    var x3 = load<v64>(s + off - 64)
+    let end_al = align_down(d + n - 1, 64) as *u8
+    var dp = end_al
+    var sp = s + (end_al - d)
+    let stop = d + 256
 
-    while off > 512 {
-        let y0 = load<v64>(s + off - 512)
-        let y1 = load<v64>(s + off - 448)
-        let y2 = load<v64>(s + off - 384)
-        let y3 = load<v64>(s + off - 320)
-        storea<v64>(d + off - 64, x3)
-        storea<v64>(d + off - 128, x2)
-        storea<v64>(d + off - 192, x1)
-        storea<v64>(d + off - 256, x0)
-        off -= 256
-        x0 = y0
-        x1 = y1
-        x2 = y2
-        x3 = y3
+    @unroll(1)
+    while dp > stop {
+        dp -= 256
+        sp -= 256
+        let x3 = load<v64>(sp + 192)
+        let x2 = load<v64>(sp + 128)
+        let x1 = load<v64>(sp + 64)
+        let x0 = load<v64>(sp)
+        storea<v64>(dp + 192, x3)
+        storea<v64>(dp + 128, x2)
+        storea<v64>(dp + 64, x1)
+        storea<v64>(dp, x0)
     }
 
-    storea<v64>(d + off - 64, x3)
-    storea<v64>(d + off - 128, x2)
-    storea<v64>(d + off - 192, x1)
-    storea<v64>(d + off - 256, x0)
     store<v64>(d + n - 64, tail)
     store<v64>(d + 192, h3)
     store<v64>(d + 128, h2)
@@ -650,22 +636,21 @@ fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
 
 @kernel(copy_no, 9..63)
 pub fn copy_no_loop_evex512(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_forward(d, s, n)
+    return copy_forward_body(d, s, n)
 }
 
 @kernel(copy_of, 9..63)
 pub fn copy_of_loop_evex512(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_forward(d, s, n)
+    return copy_forward_body(d, s, n)
 }
 
 @kernel(copy_ob, 9..63)
 pub fn copy_ob_loop_evex512(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_backward(d, s, n)
+    return copy_backward_body(d, s, n)
 }
 
 @inline
-fn fill_loop(d: *u8, c: i32, n: usize) -> *void {
-    let v = v64.splat(c as i8)
+fn fill_loop_v(d: *u8, v: v64, n: usize) -> *void {
     store<v64>(d, v)
     store<v64>(d + 64, v)
     store<v64>(d + 128, v)
@@ -701,7 +686,7 @@ pub fn fill_256_evex512(d: *u8, c: i32, n: usize) -> *void {
 
 @kernel(fill, 8..63)
 pub fn fill_loop_evex512(d: *u8, c: i32, n: usize) -> *void {
-    return fill_loop(d, c, n)
+    return fill_loop_v(d, v64.splat(c as i8), n)
 }
 
 pub fn memset_evex512(dst: *void, c: i32, n: usize) -> *void {
@@ -737,6 +722,10 @@ pub fn memset_evex512(dst: *void, c: i32, n: usize) -> *void {
         store<v64>(d + n - 128, v)
         store<v64>(d + n - 64, v)
         return dst
+    }
+
+    if n <= 2048 {
+        return fill_loop_v(d, v, n)
     }
 
     return str_table.fill[size_class(n)](d, c, n)

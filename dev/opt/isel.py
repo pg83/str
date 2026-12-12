@@ -340,6 +340,13 @@ class ISel:
                     u = op.result.uses[0]
                     if u.kind in ('or', 'xor') and self.uses_at[u][0] is b and u.args[1] is op.result and u.args[0] is not op.result:
                         self.skip.add(op)
+                if op.kind == 'and' and op.ty.kind == 'i' and op.ty.bits >= 32 and len(op.result.uses) == 1:
+                    u = op.result.uses[0]
+                    if u.kind == 'icmp' and u in self.skip and self.uses_at[u][0] is b \
+                            and u.attrs['pred'] in ('eq', 'ne') and u.args[0] is op.result and u.args[1].const == 0 \
+                            and not (op.args[0].const is not None and op.args[1].const is not None) \
+                            and not any(a.op in self.skip and a.op.kind == 'load' for a in op.args):
+                        self.skip.add(op)
                 if op.kind == 'vop' and op.attrs['name'] in ('cmpistra', 'cmpistrc', 'cmpistrz', 'cmpflag', 'testz') and op.result.uses and all(
                         u.kind == 'icmp' and self.uses_at[u][0] is b and u.args[1].const is not None and u in self.skip for u in op.result.uses):
                     self.skip.add(op)
@@ -829,12 +836,13 @@ class ISel:
             return 'e' if pred == 'eq' else 'ne'
         if b.const == 0 and pred in ('eq', 'ne'):
             inner = a.op
-            if inner.kind == 'and' and len(a.uses) == 1 and inner.block is not None and inner not in self.skip:
+            if inner.kind == 'and' and len(a.uses) == 1 and inner.block is not None and inner in self.skip:
                 x, y = inner.args
                 if self.imm_ok(x) and not self.imm_ok(y):
                     x, y = y, x
                 if self.imm_ok(y):
-                    self.emit('test', self.operand(x, bits, allow_imm=False), self.imm(y), acc='r r', kind='cmp')
+                    tbits = 32 if bits == 64 and 0 <= y.const < (1 << 31) else bits
+                    self.emit('test', self.operand(x, tbits, allow_imm=False), Imm(y.const, 32) if tbits == 32 else self.imm(y), acc='r r', kind='cmp')
                 else:
                     other = self.operand(y, bits, allow_imm=False)
                     if isinstance(other, Mem):

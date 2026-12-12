@@ -480,15 +480,13 @@ pub fn strnlen_avx2(s: *const u8, n: usize) -> usize {
 
     likely if left >= 32 {
         m = load<v32>(s).eq(zero).movemask()
-        let t = tzcnt(m) as usize
-        let r = select(t < n, t, n)
 
-        likely if r < 32 {
-            return r
+        if n <= 32 {
+            return tzcnt((m as u64) | (1 as u64 << n)) as usize
         }
 
-        if n == 32 {
-            return 32
+        likely if m != 0 {
+            return ctz(m) as usize
         }
 
         a = align_down(s, 32) + 32
@@ -518,6 +516,22 @@ pub fn strnlen_avx2(s: *const u8, n: usize) -> usize {
         a = s + left + 32
     }
 
+    let off = (a - s) as usize
+
+    likely if n - off > 128 {
+        for k in 0..4 {
+            m = loada<v32>(a).eq(zero).movemask()
+
+            if m != 0 {
+                return (a - s) as usize + ctz(m) as usize
+            }
+
+            a += 32
+        }
+
+        return str_table.strnlen_large(s, a - 32, n)
+    }
+
     for k in 0..4 {
         m = loada<v32>(a).eq(zero).movemask()
 
@@ -533,7 +547,7 @@ pub fn strnlen_avx2(s: *const u8, n: usize) -> usize {
         a += 32
     }
 
-    return str_table.strnlen_large(s, a - 32, n)
+    return n
 }
 
 pub fn strnlen_large_avx2(s: *const u8, from: *const u8, n: usize) -> usize {
@@ -682,66 +696,37 @@ pub fn memchr_avx2(p: *const void, c: i32, n: usize) -> *void {
 }
 
 @inline
-fn copy_forward_loop(d: *u8, s: *const u8, n: usize) {
-    let skew = 32 - (d as usize & 31)
-    var dp = d + skew
-    var sp = s + skew
-    var left = n - skew
+fn copy_forward_body(d: *u8, s: *const u8, n: usize) -> *void {
+    let head = load<v32>(s)
     let t0 = load<v32>(s + n - 128)
     let t1 = load<v32>(s + n - 96)
     let t2 = load<v32>(s + n - 64)
     let t3 = load<v32>(s + n - 32)
-    var x0 = load<v32>(sp)
-    var x1 = load<v32>(sp + 32)
-    var x2 = load<v32>(sp + 64)
-    var x3 = load<v32>(sp + 96)
+    let skew = 32 - (d as usize & 31)
+    var dp = d + skew
+    var sp = s + skew
+    let end = d + n - 128
 
-    loop {
-        if left < 256 {
-            break
-        }
-
-        let y0 = load<v32>(sp + 128)
-        let y1 = load<v32>(sp + 160)
-        let y2 = load<v32>(sp + 192)
-        let y3 = load<v32>(sp + 224)
+    @unroll(1)
+    while dp < end {
+        let x0 = load<v32>(sp)
+        let x1 = load<v32>(sp + 32)
+        let x2 = load<v32>(sp + 64)
+        let x3 = load<v32>(sp + 96)
         storea<v32>(dp, x0)
         storea<v32>(dp + 32, x1)
         storea<v32>(dp + 64, x2)
         storea<v32>(dp + 96, x3)
         dp += 128
         sp += 128
-        left -= 128
-
-        if left < 256 {
-            x0 = y0
-            x1 = y1
-            x2 = y2
-            x3 = y3
-            break
-        }
-
-        x0 = load<v32>(sp + 128)
-        x1 = load<v32>(sp + 160)
-        x2 = load<v32>(sp + 192)
-        x3 = load<v32>(sp + 224)
-        storea<v32>(dp, y0)
-        storea<v32>(dp + 32, y1)
-        storea<v32>(dp + 64, y2)
-        storea<v32>(dp + 96, y3)
-        dp += 128
-        sp += 128
-        left -= 128
     }
 
-    storea<v32>(dp, x0)
-    storea<v32>(dp + 32, x1)
-    storea<v32>(dp + 64, x2)
-    storea<v32>(dp + 96, x3)
-    store<v32>(d + n - 32, t3)
-    store<v32>(d + n - 64, t2)
-    store<v32>(d + n - 96, t1)
-    store<v32>(d + n - 128, t0)
+    store<v32>(end, t0)
+    store<v32>(end + 32, t1)
+    store<v32>(end + 64, t2)
+    store<v32>(end + 96, t3)
+    store<v32>(d, head)
+    return pin(d)
 }
 
 @inline
@@ -866,39 +851,32 @@ pub fn copy_ob_512_avx2(d: *u8, s: *const u8, n: usize) -> *void {
     return pin(d)
 }
 
-@noinline
-fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
+@inline
+fn copy_backward_body(d: *u8, s: *const u8, n: usize) -> *void {
     let h0 = load<v32>(s)
     let h1 = load<v32>(s + 32)
     let h2 = load<v32>(s + 64)
     let h3 = load<v32>(s + 96)
     let tail = load<v32>(s + n - 32)
-    var off = n - ((d + n) as usize & 31)
-    var x0 = load<v32>(s + off - 128)
-    var x1 = load<v32>(s + off - 96)
-    var x2 = load<v32>(s + off - 64)
-    var x3 = load<v32>(s + off - 32)
+    let end_al = align_down(d + n - 1, 32) as *u8
+    var dp = end_al
+    var sp = s + (end_al - d)
+    let stop = d + 128
 
-    while off > 256 {
-        let y0 = load<v32>(s + off - 256)
-        let y1 = load<v32>(s + off - 224)
-        let y2 = load<v32>(s + off - 192)
-        let y3 = load<v32>(s + off - 160)
-        storea<v32>(d + off - 32, x3)
-        storea<v32>(d + off - 64, x2)
-        storea<v32>(d + off - 96, x1)
-        storea<v32>(d + off - 128, x0)
-        off -= 128
-        x0 = y0
-        x1 = y1
-        x2 = y2
-        x3 = y3
+    @unroll(1)
+    while dp > stop {
+        dp -= 128
+        sp -= 128
+        let x3 = load<v32>(sp + 96)
+        let x2 = load<v32>(sp + 64)
+        let x1 = load<v32>(sp + 32)
+        let x0 = load<v32>(sp)
+        storea<v32>(dp + 96, x3)
+        storea<v32>(dp + 64, x2)
+        storea<v32>(dp + 32, x1)
+        storea<v32>(dp, x0)
     }
 
-    storea<v32>(d + off - 32, x3)
-    storea<v32>(d + off - 64, x2)
-    storea<v32>(d + off - 96, x1)
-    storea<v32>(d + off - 128, x0)
     store<v32>(d + n - 32, tail)
     store<v32>(d + 96, h3)
     store<v32>(d + 64, h2)
@@ -907,27 +885,19 @@ fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
     return pin(d)
 }
 
-@noinline
-fn copy_forward(d: *u8, s: *const u8, n: usize) -> *void {
-    let head = load<v32>(s)
-    copy_forward_loop(d, s, n)
-    store<v32>(d, head)
-    return pin(d)
-}
-
 @kernel(copy_no, 8..63)
 pub fn copy_no_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_forward(d, s, n)
+    return copy_forward_body(d, s, n)
 }
 
 @kernel(copy_of, 8..63)
 pub fn copy_of_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_forward(d, s, n)
+    return copy_forward_body(d, s, n)
 }
 
 @kernel(copy_ob, 8..63)
 pub fn copy_ob_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_backward(d, s, n)
+    return copy_backward_body(d, s, n)
 }
 
 pub fn memcpy_avx2(dst: *void, src: *const void, n: usize) -> *void {
@@ -937,14 +907,13 @@ pub fn memcpy_avx2(dst: *void, src: *const void, n: usize) -> *void {
     if n <= 32 {
         copy_small(d, s, n)
     } else if n <= 64 {
-        let x = load<v32>(s)
-        let y = load<v32>(s + n - 32)
-        store<v32>(d, x)
-        store<v32>(d + n - 32, y)
+        copy_33_64(d, s, n)
     } else if n <= 128 {
         copy_128(d, s, n)
     } else if n <= 256 {
         copy_256(d, s, n)
+    } else if n <= 2048 {
+        return copy_forward_body(d, s, n)
     } else {
         return str_table.copy_no[size_class(n)](d, s, n)
     }
@@ -959,16 +928,15 @@ pub fn memmove_avx2(dst: *void, src: *const void, n: usize) -> *void {
     if n <= 32 {
         copy_small(d, s, n)
     } else if n <= 64 {
-        let x = load<v32>(s)
-        let y = load<v32>(s + n - 32)
-        store<v32>(d, x)
-        store<v32>(d + n - 32, y)
+        copy_33_64(d, s, n)
     } else if n <= 128 {
         copy_128(d, s, n)
     } else if n <= 256 {
         copy_256(d, s, n)
     } else if overlap_back(d, s, n) {
         return str_table.copy_ob[size_class(n)](d, s, n)
+    } else if n <= 2048 {
+        return copy_forward_body(d, s, n)
     } else if overlap_forth(d, s, n) {
         return str_table.copy_of[size_class(n)](d, s, n)
     } else {
@@ -985,6 +953,35 @@ fn fenced_ticks() -> u64 {
     mfence()
     lfence()
     return rdtsc()
+}
+
+@inline
+fn copy_rep_aligned(d: *u8, s: *const u8, n: usize) -> *void {
+    let h0 = load<v16>(s)
+    let h1 = load<v16>(s + 16)
+    let h2 = load<v16>(s + 32)
+    let h3 = load<v16>(s + 48)
+    let skew = 64 - (d as usize & 63)
+    rep_movsb(d + skew, s + skew, n - skew)
+    store<v16>(d, h0)
+    store<v16>(d + 16, h1)
+    store<v16>(d + 32, h2)
+    store<v16>(d + 48, h3)
+    return pin(d)
+}
+
+@kernel(copy_no, 8..63)
+pub fn copy_no_rep_align(d: *u8, s: *const u8, n: usize) -> *void {
+    return copy_rep_aligned(d, s, n)
+}
+
+@kernel(copy_of, 8..63)
+pub fn copy_of_rep_align(d: *u8, s: *const u8, n: usize) -> *void {
+    unlikely if (s - d) as usize < 64 {
+        return copy_of_loop_avx2(d, s, n)
+    }
+
+    return copy_rep_aligned(d, s, n)
 }
 
 @kernel(copy_no, 8..63)
@@ -1672,36 +1669,62 @@ fn strcpy_wide(d: *u8, s: *const u8) -> *u8 {
 }
 
 @inline
+fn copy_mask16(d: *u8, s: *const u8, v: v16, m: u32) {
+    let len = ctz(m) as usize
+
+    likely if (m & 0xffu32) != 0 {
+        if (m & 7u32) != 0 {
+            if (m & 1u32) == 0 {
+                store<u16>(d, v.low32() as u16)
+            }
+
+            d[len] = 0
+        } else {
+            let t = load<u32>(s + len - 3)
+            store<u32>(d, v)
+            store<u32>(d + len - 3, t)
+        }
+    } else {
+        let t = load<u64>(s + len - 7)
+        store<u64>(d, v)
+        store<u64>(d + len - 7, t)
+    }
+}
+
+@inline
 fn strcpy_tiny(d: *u8, s: *const u8) -> bool {
     let left = page_left(s)
-    var m: u32
 
     likely if left >= 16 {
-        m = zero_mask16(load<v16>(s))
+        let x0 = load<v16>(s)
+        let m = zero_mask16(x0)
 
         likely if m != 0 {
-            copy_small(d, s, ctz(m) as usize + 1)
+            copy_mask16(d, s, x0, m)
             return true
         }
 
         if left >= 32 {
-            m = zero_mask16(load<v16>(s + 16))
+            let m2 = zero_mask16(load<v16>(s + 16))
 
-            if m != 0 {
-                copy_small(d, s, 16 + ctz(m) as usize + 1)
+            if m2 != 0 {
+                let len = 16 + ctz(m2) as usize
+                let t = load<v16>(s + len - 15)
+                store<v16>(d, x0)
+                store<v16>(d + len - 15, t)
                 return true
             }
         } else {
             let a16 = align_down(s, 32) + 16
-            m = zero_mask16(loada<v16>(a16))
+            let m2 = zero_mask16(loada<v16>(a16))
 
-            if m != 0 {
-                copy_small(d, s, (a16 - s) as usize + ctz(m) as usize + 1)
+            if m2 != 0 {
+                copy_small(d, s, (a16 - s) as usize + ctz(m2) as usize + 1)
                 return true
             }
         }
     } else {
-        m = zero_mask16(loada<v16>(align_down(s, 16))) >> (s as usize & 15)
+        let m = zero_mask16(loada<v16>(align_down(s, 16))) >> (s as usize & 15)
 
         if m != 0 {
             copy_small(d, s, ctz(m) as usize + 1)
@@ -1720,101 +1743,134 @@ pub fn strcpy_avx2(dst: *u8, src: *const u8) -> *u8 {
     return strcpy_wide(dst, src)
 }
 
-@noinline
-fn strcat_long(dst: *u8, src: *const u8) -> *u8 {
-    str_strcpy(dst + str_strlen(dst), src)
-    return pin(dst)
-}
+@inline
+fn copy_mask32(d: *u8, s: *const u8, v: v16, m: u32) {
+    let len = ctz(m) as usize
 
-@noinline
-fn strcat_tail(dst: *u8, e: *u8, src: *const u8) -> *u8 {
-    strcpy_wide_body(e, src)
-    return pin(dst)
-}
+    likely if (m & 0xffffu32) != 0 {
+        likely if (m & 0xffu32) != 0 {
+            if (m & 7u32) != 0 {
+                if (m & 1u32) == 0 {
+                    store<u16>(d, v.low32() as u16)
+                }
 
-@noinline
-fn strcat_wide(dst: *u8, src: *const u8) -> *u8 {
-    let d = dst as *const u8
-    var a = align_down(d, 32) + 32
-    var e: *u8
-
-    for k in 0..4 {
-        let m = loada<v32>(a).eq(0).movemask()
-
-        if m != 0 {
-            e = (a + ctz(m)) as *u8
-            goto copy
-        }
-
-        a += 32
-    }
-
-    return strcat_long(dst, src)
-
-copy:
-    let s = src
-
-    likely if page_left(s) >= 32 {
-        let ms = load<v32>(s).eq(0).movemask()
-
-        likely if ms != 0 {
-            copy_small(e, s, ctz(ms) as usize + 1)
-            return pin(dst)
+                d[len] = 0
+            } else {
+                let t = load<u32>(s + len - 3)
+                store<u32>(d, v)
+                store<u32>(d + len - 3, t)
+            }
+        } else {
+            let t = load<u64>(s + len - 7)
+            store<u64>(d, v)
+            store<u64>(d + len - 7, t)
         }
     } else {
-        let ms = loada<v32>(align_down(s, 32)).eq(0).movemask() >> (s as usize & 31)
+        let t = load<v16>(s + len - 15)
+        store<v16>(d, v)
+        store<v16>(d + len - 15, t)
+    }
+}
 
-        if ms != 0 {
-            copy_small(e, s, ctz(ms) as usize + 1)
-            return pin(dst)
+@noinline
+fn strcat_copy_long(dst: *u8, e: *u8, s: *const u8, a: *const u8) -> *u8 {
+    str_table.strcpy_long(e, s, a)
+    return pin(dst)
+}
+
+@noinline
+fn strcat_long(dst: *u8, a: *const u8, src: *const u8) -> *u8 {
+    let e = dst + str_table.strlen_tail(a, dst as *const u8)
+    str_strcpy(e, src)
+    return pin(dst)
+}
+
+@noinline
+fn strcat_page(dst: *u8, src: *const u8) -> *u8 {
+    let d = dst as *const u8
+    var a = align_down(d, 32)
+    var m = loada<v32>(a).eq(0).movemask() >> (d as usize & 31)
+    var e: *u8
+
+    if m != 0 {
+        e = (d + ctz(m)) as *u8
+    } else {
+        a += 32
+
+        for k in 0..4 {
+            m = loada<v32>(a).eq(0).movemask()
+
+            if m != 0 {
+                e = (a + ctz(m)) as *u8
+                goto copy
+            }
+
+            a += 32
         }
+
+        return strcat_long(dst, a, src)
     }
 
-    strcpy_wide_body(e, s)
+copy:
+    str_strcpy(e, src)
     return pin(dst)
 }
 
 pub fn strcat_avx2(dst: *u8, src: *const u8) -> *u8 {
     let d = dst as *const u8
-    let left = page_left(d)
-    var e: *u8
+    let s = src
 
-    likely if left >= 16 {
-        var m = zero_mask16(load<v16>(d))
+    likely if both_in_page(d, s, 32) {
+        let zero = v32.zero()
+        let md = load<v32>(d).eq(zero).movemask()
+        let x0 = load<v32>(s)
+        let ms = x0.eq(zero).movemask()
+        var e: *u8
 
-        likely if m != 0 {
-            e = dst + ctz(m)
-        } else if left >= 32 {
-            m = zero_mask16(load<v16>(d + 16))
-
-            if m == 0 {
-                return strcat_wide(dst, src)
-            }
-
-            e = dst + 16 + ctz(m)
+        likely if md != 0 {
+            e = dst + ctz(md)
         } else {
-            let a16 = align_down(d, 32) + 16
-            m = zero_mask16(loada<v16>(a16))
+            var a = align_down(d, 32) + 32
 
-            if m == 0 {
-                return strcat_wide(dst, src)
+            for k in 0..4 {
+                let m = loada<v32>(a).eq(zero).movemask()
+
+                if m != 0 {
+                    e = (a + ctz(m)) as *u8
+                    goto copy
+                }
+
+                a += 32
             }
 
-            e = dst + (a16 - d) + ctz(m)
-        }
-    } else {
-        let m = zero_mask16(loada<v16>(align_down(d, 16))) >> (d as usize & 15)
-
-        if m == 0 {
-            return strcat_wide(dst, src)
+            return strcat_long(dst, a, s)
         }
 
-        e = dst + ctz(m)
+    copy:
+        likely if ms != 0 {
+            copy_mask32(e, s, x0.lo128(), ms)
+            return dst
+        }
+
+        store<v32>(e, x0)
+        var sa = align_down(s, 32) + 32
+
+        for k in 0..3 {
+            let y = loada<v32>(sa)
+            let m2 = y.eq(zero).movemask()
+
+            if m2 != 0 {
+                let n = (sa - s) as usize + ctz(m2) as usize + 1
+                store<v32>(e + n - 32, load<v32>(s + n - 32))
+                return dst
+            }
+
+            store<v32>(e + (sa - s), y)
+            sa += 32
+        }
+
+        return strcat_copy_long(dst, e, s, sa)
     }
 
-    likely if strcpy_tiny(e, src) {
-        return dst
-    }
-
-    return strcat_tail(dst, e, src)
+    return strcat_page(dst, s)
 }

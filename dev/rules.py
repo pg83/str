@@ -191,14 +191,14 @@ def decide(root=ROOT, fleet_dir=None):
         # contiguous between their lower startup crossover and upper NT crossover;
         # an isolated rep -> vector_loop -> rep dip in the middle classes is an
         # L2-warm microbenchmark artifact that hurts mixed L1/L2/DRAM workloads.
-        for fam in ('copy_no', 'fill'):
+        for fam in ('copy_no', 'copy_of', 'fill'):
             rep_cls = [k for k in range(64) if '%s.%d' % (fam, k) in slots and '_rep' in slots['%s.%d' % (fam, k)][0]]
             if len(rep_cls) >= 2:
                 lo, hi = rep_cls[0], rep_cls[-1]
                 rep_fn = slots['%s.%d' % (fam, hi)][0]
                 for k in range(lo + 1, hi):
                     sk = '%s.%d' % (fam, k)
-                    if sk in slots and rep_fn in able[sk] and slots[sk][0] != rep_fn:
+                    if sk in slots and rep_fn in able[sk] and '_rep' not in slots[sk][0]:
                         slots[sk] = (rep_fn, 'rep-hull')
 
         settings = {}

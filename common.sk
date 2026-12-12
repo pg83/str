@@ -160,6 +160,7 @@ extern fn strcpy_long_evex512(d: *u8, s: *const u8, a: *const u8) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_nt_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_probe_avx2(d: *u8, s: *const u8, n: usize) -> *void
+@kernel(copy_no, 8..63) extern fn copy_no_rep_align(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 8..63) extern fn copy_no_loop_evex(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 6..6) extern fn copy_no_128_evex512(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_no, 7..7) extern fn copy_no_256_evex512(d: *u8, s: *const u8, n: usize) -> *void
@@ -173,6 +174,7 @@ extern fn strcpy_long_evex512(d: *u8, s: *const u8, a: *const u8) -> *void
 @kernel(copy_of, 7..7) extern fn copy_of_256_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 8..8) extern fn copy_of_512_avx2(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 8..63) extern fn copy_of_loop_avx2(d: *u8, s: *const u8, n: usize) -> *void
+@kernel(copy_of, 8..63) extern fn copy_of_rep_align(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 8..63) extern fn copy_of_loop_evex(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 6..6) extern fn copy_of_128_evex512(d: *u8, s: *const u8, n: usize) -> *void
 @kernel(copy_of, 7..7) extern fn copy_of_256_evex512(d: *u8, s: *const u8, n: usize) -> *void

@@ -646,15 +646,13 @@ pub fn strnlen_evex(s: *const u8, n: usize) -> usize {
 
     likely if left >= 32 {
         m = load<v32>(s).zero_mask()
-        let t = tzcnt(m) as usize
-        let r = select(t < n, t, n)
 
-        likely if r < 32 {
-            return r
+        if n <= 32 {
+            return tzcnt((m as u64) | (1 as u64 << n)) as usize
         }
 
-        if n == 32 {
-            return 32
+        likely if m != 0 {
+            return ctz(m) as usize
         }
 
         a = align_down(s, 32) + 32
@@ -684,6 +682,22 @@ pub fn strnlen_evex(s: *const u8, n: usize) -> usize {
         a = s + left + 32
     }
 
+    let off = (a - s) as usize
+
+    likely if n - off > 128 {
+        for k in 0..4 {
+            m = loada<v32>(a).zero_mask()
+
+            if m != 0 {
+                return (a - s) as usize + ctz(m) as usize
+            }
+
+            a += 32
+        }
+
+        return str_table.strnlen_large(s, a - 32, n)
+    }
+
     for k in 0..4 {
         m = loada<v32>(a).zero_mask()
 
@@ -699,7 +713,7 @@ pub fn strnlen_evex(s: *const u8, n: usize) -> usize {
         a += 32
     }
 
-    return str_table.strnlen_large(s, a - 32, n)
+    return n
 }
 
 pub fn memcmp_evex(pa: *const void, pb: *const void, n: usize) -> i32 {
@@ -777,109 +791,65 @@ fn copy_256(d: *u8, s: *const u8, n: usize) {
 }
 
 @inline
-fn copy_forward_loop(d: *u8, s: *const u8, n: usize) {
-    let skew = 32 - (d as usize & 31)
-    var dp = d + skew
-    var sp = s + skew
-    var left = n - skew
+fn copy_forward_body(d: *u8, s: *const u8, n: usize) -> *void {
+    let head = load<v32>(s)
     let t0 = load<v32>(s + n - 128)
     let t1 = load<v32>(s + n - 96)
     let t2 = load<v32>(s + n - 64)
     let t3 = load<v32>(s + n - 32)
-    var x0 = load<v32>(sp)
-    var x1 = load<v32>(sp + 32)
-    var x2 = load<v32>(sp + 64)
-    var x3 = load<v32>(sp + 96)
+    let skew = 32 - (d as usize & 31)
+    var dp = d + skew
+    var sp = s + skew
+    let end = d + n - 128
 
-    loop {
-        if left < 256 {
-            break
-        }
-
-        let y0 = load<v32>(sp + 128)
-        let y1 = load<v32>(sp + 160)
-        let y2 = load<v32>(sp + 192)
-        let y3 = load<v32>(sp + 224)
+    @unroll(1)
+    while dp < end {
+        let x0 = load<v32>(sp)
+        let x1 = load<v32>(sp + 32)
+        let x2 = load<v32>(sp + 64)
+        let x3 = load<v32>(sp + 96)
         storea<v32>(dp, x0)
         storea<v32>(dp + 32, x1)
         storea<v32>(dp + 64, x2)
         storea<v32>(dp + 96, x3)
         dp += 128
         sp += 128
-        left -= 128
-
-        if left < 256 {
-            x0 = y0
-            x1 = y1
-            x2 = y2
-            x3 = y3
-            break
-        }
-
-        x0 = load<v32>(sp + 128)
-        x1 = load<v32>(sp + 160)
-        x2 = load<v32>(sp + 192)
-        x3 = load<v32>(sp + 224)
-        storea<v32>(dp, y0)
-        storea<v32>(dp + 32, y1)
-        storea<v32>(dp + 64, y2)
-        storea<v32>(dp + 96, y3)
-        dp += 128
-        sp += 128
-        left -= 128
     }
 
-    storea<v32>(dp, x0)
-    storea<v32>(dp + 32, x1)
-    storea<v32>(dp + 64, x2)
-    storea<v32>(dp + 96, x3)
-    store<v32>(d + n - 32, t3)
-    store<v32>(d + n - 64, t2)
-    store<v32>(d + n - 96, t1)
-    store<v32>(d + n - 128, t0)
-}
-
-@noinline
-fn copy_forward(d: *u8, s: *const u8, n: usize) -> *void {
-    let head = load<v32>(s)
-    copy_forward_loop(d, s, n)
+    store<v32>(end, t0)
+    store<v32>(end + 32, t1)
+    store<v32>(end + 64, t2)
+    store<v32>(end + 96, t3)
     store<v32>(d, head)
     return pin(d)
 }
 
-@noinline
-fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
+@inline
+fn copy_backward_body(d: *u8, s: *const u8, n: usize) -> *void {
     let h0 = load<v32>(s)
     let h1 = load<v32>(s + 32)
     let h2 = load<v32>(s + 64)
     let h3 = load<v32>(s + 96)
     let tail = load<v32>(s + n - 32)
-    var off = n - ((d + n) as usize & 31)
-    var x0 = load<v32>(s + off - 128)
-    var x1 = load<v32>(s + off - 96)
-    var x2 = load<v32>(s + off - 64)
-    var x3 = load<v32>(s + off - 32)
+    let end_al = align_down(d + n - 1, 32) as *u8
+    var dp = end_al
+    var sp = s + (end_al - d)
+    let stop = d + 128
 
-    while off > 256 {
-        let y0 = load<v32>(s + off - 256)
-        let y1 = load<v32>(s + off - 224)
-        let y2 = load<v32>(s + off - 192)
-        let y3 = load<v32>(s + off - 160)
-        storea<v32>(d + off - 32, x3)
-        storea<v32>(d + off - 64, x2)
-        storea<v32>(d + off - 96, x1)
-        storea<v32>(d + off - 128, x0)
-        off -= 128
-        x0 = y0
-        x1 = y1
-        x2 = y2
-        x3 = y3
+    @unroll(1)
+    while dp > stop {
+        dp -= 128
+        sp -= 128
+        let x3 = load<v32>(sp + 96)
+        let x2 = load<v32>(sp + 64)
+        let x1 = load<v32>(sp + 32)
+        let x0 = load<v32>(sp)
+        storea<v32>(dp + 96, x3)
+        storea<v32>(dp + 64, x2)
+        storea<v32>(dp + 32, x1)
+        storea<v32>(dp, x0)
     }
 
-    storea<v32>(d + off - 32, x3)
-    storea<v32>(d + off - 64, x2)
-    storea<v32>(d + off - 96, x1)
-    storea<v32>(d + off - 128, x0)
     store<v32>(d + n - 32, tail)
     store<v32>(d + 96, h3)
     store<v32>(d + 64, h2)
@@ -889,15 +859,15 @@ fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
 }
 
 pub fn copy_no_loop_evex(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_forward(d, s, n)
+    return copy_forward_body(d, s, n)
 }
 
 pub fn copy_of_loop_evex(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_forward(d, s, n)
+    return copy_forward_body(d, s, n)
 }
 
 pub fn copy_ob_loop_evex(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_backward(d, s, n)
+    return copy_backward_body(d, s, n)
 }
 
 pub fn memcpy_evex(dst: *void, src: *const void, n: usize) -> *void {
@@ -915,6 +885,8 @@ pub fn memcpy_evex(dst: *void, src: *const void, n: usize) -> *void {
         copy_128(d, s, n)
     } else if n <= 256 {
         copy_256(d, s, n)
+    } else if n <= 2048 {
+        return copy_forward_body(d, s, n)
     } else {
         return str_table.copy_no[size_class(n)](d, s, n)
     }
@@ -939,6 +911,8 @@ pub fn memmove_evex(dst: *void, src: *const void, n: usize) -> *void {
         copy_256(d, s, n)
     } else if overlap_back(d, s, n) {
         return str_table.copy_ob[size_class(n)](d, s, n)
+    } else if n <= 2048 {
+        return copy_forward_body(d, s, n)
     } else if overlap_forth(d, s, n) {
         return str_table.copy_of[size_class(n)](d, s, n)
     } else {
