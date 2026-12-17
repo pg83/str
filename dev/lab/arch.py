@@ -11,6 +11,7 @@ Provides hermetic, SHA-256-verified Arch packages for:
 """
 import argparse
 import hashlib
+import io
 import os
 import shutil
 import ssl
@@ -274,8 +275,18 @@ def norm_tar_path(name):
     return '' if p == '.' else p
 
 
+def open_package_tar(pkg_path):
+    try:
+        return tarfile.open(pkg_path)
+    except tarfile.ReadError:
+        if not str(pkg_path).endswith('.zst'):
+            raise
+        raw = subprocess.run(['zstd', '-dc', str(pkg_path)], capture_output=True, check=True).stdout
+        return tarfile.open(fileobj=io.BytesIO(raw), mode='r:')
+
+
 def extract_package(pkg_path, root, keep_fn):
-    with tarfile.open(pkg_path) as tar:
+    with open_package_tar(pkg_path) as tar:
         hardlinks = []
         for m in tar.getmembers():
             rel = norm_tar_path(m.name)

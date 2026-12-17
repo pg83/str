@@ -1,0 +1,224 @@
+name: Fleet Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Bench phases to run on each runner'
+        type: choice
+        default: trace
+        options:
+          - trace
+          - accept
+          - validate
+
+permissions:
+  contents: read
+
+jobs:
+  build-bench:
+    name: Build static bench
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm zstd xz-utils
+
+      - name: Build lab bench and verify binary invariants
+        run: |
+          ./build -j"$(nproc)" lab
+          PYTHONPATH=dev python3 -m unittest test_regressions.BenchBinaryTest -v
+
+      - name: Upload bench binary and workload
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-bench
+          path: |
+            .build/lab/bench
+            .build/lab/workload.bin
+          retention-days: 1
+
+  probe:
+    name: Probe ${{ matrix.slot }} (${{ matrix.os }})
+    needs: build-bench
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slot: s01
+            os: ubuntu-24.04
+          - slot: s02
+            os: ubuntu-24.04
+          - slot: s03
+            os: ubuntu-24.04
+          - slot: s04
+            os: ubuntu-24.04
+          - slot: s05
+            os: ubuntu-24.04
+          - slot: s06
+            os: ubuntu-24.04
+          - slot: s07
+            os: ubuntu-24.04
+          - slot: s08
+            os: ubuntu-24.04
+          - slot: s09
+            os: ubuntu-24.04
+          - slot: s10
+            os: ubuntu-24.04
+          - slot: s11
+            os: ubuntu-22.04
+          - slot: s12
+            os: ubuntu-22.04
+          - slot: s13
+            os: ubuntu-22.04
+          - slot: s14
+            os: ubuntu-22.04
+          - slot: s15
+            os: ubuntu-22.04
+          - slot: s16
+            os: ubuntu-22.04
+    steps:
+      - name: Download bench binary and workload
+        uses: actions/download-artifact@v4
+        with:
+          name: lab-bench
+          path: bench-run
+
+      - name: Run bench on runner CPU
+        env:
+          PROBE_MODE: ${{ inputs.mode }}
+          PROBE_SLOT: ${{ matrix.slot }}
+          PROBE_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          cd bench-run
+          chmod +x bench
+
+          MODEL=$(awk -F': *' '/^model name/{print $2; exit}' /proc/cpuinfo || echo unknown)
+          SLUG=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g; s/-(cpu|processor|with-radeon.*)//g')
+          [ -n "$SLUG" ] || SLUG="unknown-x86-64"
+          echo "=== slot=$PROBE_SLOT os=$PROBE_OS nproc=$(nproc) model=$MODEL slug=$SLUG ==="
+          lscpu | grep -E 'Model name|Vendor|Family|Model:|Stepping|CPU\(s\)|Thread|Core|L1d|L2|L3|Flags' || true
+
+          ARGS=(--workload workload.bin --cpu 0 --workers auto --smt 1 --parallel 1 --validate)
+          case "$PROBE_MODE" in
+            validate) ;;
+            accept)   ARGS+=(--accept --accept-prims) ;;
+            trace)    ARGS+=(--trace --accept --accept-prims) ;;
+          esac
+
+          ./bench "${ARGS[@]}" > out.txt
+          grep -q '^V done bad=0$' out.txt || { echo "VALIDATION FAILED"; tail -n 40 out.txt; exit 1; }
+
+          mkdir -p out
+          printf 'slot=%s\nos=%s\nmodel=%s\nslug=%s\nmode=%s\n' \
+            "$PROBE_SLOT" "$PROBE_OS" "$MODEL" "$SLUG" "$PROBE_MODE" > "out/${PROBE_SLOT}.meta"
+          xz -9e -c out.txt > "out/${SLUG}-gha-${PROBE_SLOT}.txt.xz"
+          ls -lh out/
+
+      - name: Upload probe output
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.slot }}
+          path: bench-run/out
+          retention-days: 30
+
+  summarize:
+    name: Summarize fleet probes
+    needs: probe
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download all probe outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: probe-*
+          path: probes
+          merge-multiple: true
+
+      - name: Build summary table and deduplicated fleet bundle
+        run: |
+          python3 - <<'PY'
+          import lzma, os, shutil
+          from pathlib import Path
+
+          probes = Path('probes')
+          dedup_dir = Path('fleet-dedup')
+          dedup_dir.mkdir(exist_ok=True)
+
+          rows = []
+          for meta_path in sorted(probes.glob('*.meta')):
+              meta = dict(ln.split('=', 1) for ln in meta_path.read_text().splitlines() if '=' in ln)
+              slot = meta['slot']
+              xzs = sorted(probes.glob(f'*-gha-{slot}.txt.xz'))
+              if not xzs:
+                  continue
+              xz = xzs[0]
+              text = lzma.decompress(xz.read_bytes()).decode('utf-8', 'replace')
+              h = {}
+              v_bad = '?'
+              stolen = 0
+              acc = {}
+              for ln in text.splitlines():
+                  if ln.startswith('H '):
+                      h = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
+                  elif ln.startswith('V done '):
+                      kv = dict(p.split('=', 1) for p in ln.split()[2:] if '=' in p)
+                      v_bad = kv.get('bad', '?')
+                  elif ln.startswith('PB phase=all '):
+                      kv = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
+                      stolen = int(kv.get('stolen_ppm', '0'))
+                  elif ln.startswith('A '):
+                      kv = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
+                      acc[kv['what']] = int(kv['ratio_ppm']) / 1e4
+              rows.append((meta, xz, h, v_bad, stolen, acc))
+
+          def fmt(acc, k):
+              return f'{acc[k]:+.2f}%' if k in acc else '—'
+
+          lines = [
+              '## GitHub Actions Fleet Probe Summary',
+              '',
+              '| Slot | OS | CPU Model | Config (`facts`) | `V bad` | `stolen` | `geomean` | `mix` | `str_long` | `copy_no` | `fill` | `cmp` | `chr` | `emu` | `real` |',
+              '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+          ]
+          best_by_cpu = {}
+          for meta, xz, h, v_bad, stolen, acc in rows:
+              cfg = f"{h.get('config', '?')} (`{h.get('facts', '?')}`)"
+              lines.append(
+                  f"| {meta['slot']} | {meta['os']} | {meta['model']} | {cfg} | {v_bad} | {stolen/1e4:.1f}% "
+                  f"| {fmt(acc, 'geomean')} | {fmt(acc, 'mix')} | {fmt(acc, 'str_long')} "
+                  f"| {fmt(acc, 'copy_no')} | {fmt(acc, 'fill')} | {fmt(acc, 'cmp')} | {fmt(acc, 'chr')} "
+                  f"| {fmt(acc, 'emu')} | {fmt(acc, 'real')} |"
+              )
+              key = (meta['slug'], h.get('facts', ''))
+              if v_bad == '0' and (key not in best_by_cpu or stolen < best_by_cpu[key][0]):
+                  best_by_cpu[key] = (stolen, meta, xz)
+
+          lines += ['', f'Unique validated CPUs captured: **{len(best_by_cpu)}**', '']
+          for (slug, facts), (stolen, meta, xz) in sorted(best_by_cpu.items()):
+              dst = dedup_dir / f'{slug}-gha.txt.xz'
+              shutil.copy2(xz, dst)
+              lines.append(f'- `{dst.name}` — {meta["model"]} (`facts={facts}`, `stolen={stolen/1e4:.1f}%`, from `{meta["slot"]}`)')
+
+          summary = '\n'.join(lines) + '\n'
+          print(summary)
+          gh_sum = os.environ.get('GITHUB_STEP_SUMMARY')
+          if gh_sum:
+              Path(gh_sum).write_text(summary)
+          PY
+
+      - name: Upload deduplicated fleet bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-dedup
+          path: fleet-dedup
+          retention-days: 30

@@ -54,11 +54,15 @@ def clang_tool(name):
 
 
 def clang_includes():
-    share = Path(os.path.realpath(clang())).parent.parent / 'share/include'
-
-    if not (share / 'immintrin.h').exists():
-        raise SystemExit("%s has no immintrin.h: cannot find clang's own headers" % share)
-    return share
+    res = subprocess.run([str(clang()), '-print-resource-dir'], capture_output=True, text=True)
+    cands = []
+    if res.returncode == 0 and res.stdout.strip():
+        cands.append(Path(res.stdout.strip()) / 'include')
+    cands.append(Path(os.path.realpath(clang())).parent.parent / 'share/include')
+    for path in cands:
+        if (path / 'immintrin.h').exists():
+            return path
+    raise SystemExit("%s has no immintrin.h: cannot find clang's own headers" % cands[-1])
 
 
 def resolve_sysroot(explicit=''):
