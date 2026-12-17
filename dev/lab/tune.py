@@ -63,13 +63,15 @@ def prepare_hosts(args, ap):
 
 def load_config_map():
     cfg = ROOT / '.build/configs.sk'
-    m = Module(ROOT / 'dispatch.sk', 'sse2', {'STR_TEST': '1'}, includes=[cfg])
+    m = Module(ROOT, 'sse2', {'STR_TEST': '1'}, includes=[cfg], unit='root')
     configs, _, _ = read_configs(m)
     return {c.name: c for c in configs}
 
 
 def profile_key(config_name, sym_name):
-    return '%s.%s' % (config_name, unpadded(sym_name))
+    from opt import mangle
+    base = mangle.logical_name(unpadded(sym_name))
+    return '%s.%s' % (config_name, base)
 
 
 def active_entries(configs, hosts, slots):

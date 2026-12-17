@@ -37,23 +37,27 @@ fn scan_small(from: *const u8, s: *const u8, c0: u8, c1: u8, comptime k: i32, co
     }
 }
 
+@kernel
 @requires(from >= s)
-pub fn strcspn_1(from: *const u8, s: *const u8, c: u8) -> usize {
+fn strcspn_1(from: *const u8, s: *const u8, c: u8) -> usize {
     return scan_small(from, s, c, 0u8, 1, true)
 }
 
+@kernel
 @requires(from >= s)
-pub fn strcspn_2(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize {
+fn strcspn_2(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize {
     return scan_small(from, s, c0, c1, 2, true)
 }
 
+@kernel
 @requires(from >= s)
-pub fn strspn_1(from: *const u8, s: *const u8, c: u8) -> usize {
+fn strspn_1(from: *const u8, s: *const u8, c: u8) -> usize {
     return scan_small(from, s, c, 0u8, 1, false)
 }
 
+@kernel
 @requires(from >= s)
-pub fn strspn_2(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize {
+fn strspn_2(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize {
     return scan_small(from, s, c0, c1, 2, false)
 }
 
@@ -503,16 +507,31 @@ fn set_scan(s: *const u8, set: *const u8, comptime is_cspn: bool) -> usize {
     }
 }
 
-pub fn strspn(s: *const u8, set: *const u8) -> usize {
+@kernel
+fn strspn(s: *const u8, set: *const u8) -> usize {
     return set_scan(s, set, false)
 }
 
-pub fn strcspn(s: *const u8, set: *const u8) -> usize {
+@kernel
+fn strcspn(s: *const u8, set: *const u8) -> usize {
     return set_scan(s, set, true)
 }
 
 comptime if isa >= sse42 {
-    pub fn strcspn_flags(s: *const u8, set: *const u8) -> usize {
+    @kernel(strcspn)
+    fn strcspn_flags(s: *const u8, set: *const u8) -> usize {
         return set_scan(s, set, true)
     }
+}
+
+@export_c(str_strspn)
+fn str_strspn(s: *const u8, set: *const u8) -> usize {
+    @tail
+    return str_table.strspn(s, set)
+}
+
+@export_c(str_strcspn)
+fn str_strcspn(s: *const u8, set: *const u8) -> usize {
+    @tail
+    return str_table.strcspn(s, set)
 }

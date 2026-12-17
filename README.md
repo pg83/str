@@ -8,13 +8,13 @@ Permissively licensed string and memory functions for x86-64: `memcpy`,
 `strcat`, `strcmp`, `strspn`, `strcspn`. Written in the project's kernel DSL
 (`.sk` — first-class SIMD vectors/masks, explicit `select`/`pin`/branch hints,
 zero C preprocessor or inline asm), compiled by the project's Python compiler,
-and dispatched once by `cpuid` through one table of primitives. Made of these
-(`derived.sk`): `bcmp`, `bcopy`, `bzero`, `explicit_bzero`, `mempcpy`,
-`strncat`, `strlcpy`, `strlcat`, `strpbrk`, `strsep`, `strtok`, `strtok_r`,
-`memmem`, `strstr`. The archive is one object and takes no name from
-outside (`strdup` and `strndup`, which need `malloc`, are left to the C
-library); meant to be linked into a static libc in place of its string
-routines.
+and dispatched once by `cpuid` through one table of primitives. Built on top of
+these in their respective family files: `bcmp`, `bcopy`, `bzero`,
+`explicit_bzero`, `mempcpy`, `strncat`, `strlcpy`, `strlcat`, `strpbrk`,
+`strsep`, `strtok`, `strtok_r`, `memmem`, `strstr`. The archive is one object
+and takes no name from outside (`strdup` and `strndup`, which need `malloc`,
+are left to the C library); meant to be linked into a static libc in place of
+its string routines.
 
 ## Build
 
@@ -25,14 +25,18 @@ python3 dev/style.py --check
 python3 -m unittest discover -s dev
 ```
 
-The compiler in `dev/strcc.py` and `dev/opt/` builds the `.sk` files as one
-package. Kernels are organized by function family (`memcpy.sk`, `strlen.sk`,
-`strspn.sk`, ...): each is compiled across the ISA units (`sse2`..`evex512`)
-with automatic ISA propagation, `<fn>_<isa>` mangling, and fixed-point ICF
-deduplication of identical machine code. The compiler decodes emitted functions
-to check ISA restrictions and the 32-byte branch boundaries in JCC-padded
-copies. It chooses the entry phase using `auto_phase` in `dev/opt/asm.py`.
-Optional settings in `dev/profiles.json` take precedence over `dev/phases.json`.
+The compiler in `dev/strcc.py` and `dev/opt/` builds all `.sk` files as one
+module (default module-wide visibility, no `pub` keyword). Each function file
+(`memcpy.sk`, `bcopy.sk`, `mempcpy.sk`, `strlen.sk`, `strlcpy.sk`, `strstr.sk`,
+`strtok.sk`, ...) co-locates its exported `@export_c(name)` entry points,
+polymorphic `@kernel` implementations, and `@spec` formal references. `@kernel`
+functions are instantiated across the ISA units (`sse2`..`evex512`) with
+automatic ISA propagation and fixed-point ICF deduplication; every non-exported
+function and object is mangled with the `_SK` prefix (`dev/opt/mangle.py`). The
+compiler decodes emitted functions to check ISA restrictions and the 32-byte
+branch boundaries in JCC-padded copies. It chooses the entry phase using
+`auto_phase` in `dev/opt/asm.py`. Optional settings in `dev/profiles.json`
+take precedence over `dev/phases.json`.
 
 `dev/rules.py` fits decision trees to the saved measurements in
 `dev/lab/fleet/` and writes `.build/configs.sk`. At startup, `dispatch.sk`

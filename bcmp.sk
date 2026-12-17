@@ -1,0 +1,7 @@
+// bcmp.
+
+@export_c(str_bcmp)
+fn str_bcmp(a: *const void, b: *const void, n: usize) -> i32 {
+    @tail
+    return str_memcmp(a, b, n)
+}

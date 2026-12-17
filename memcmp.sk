@@ -1,5 +1,22 @@
 // memcmp and cmp size-class kernels across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+@spec(memcmp)
+fn spec_memcmp(pa: *const void, pb: *const void, n: usize) -> i32 {
+    let a: *const u8 = pa
+    let b: *const u8 = pb
+    var i: usize = 0
+
+    while i < n {
+        if a[i] != b[i] {
+            return i32(a[i]) - i32(b[i])
+        }
+
+        i += 1
+    }
+
+    return 0
+}
+
 @inline
 fn ne_mask16(a: v16, b: v16) -> u32 {
     return a.eq(b).movemask() ^ 0xffffu32
@@ -145,7 +162,7 @@ comptime if isa >= avx2 {
 }
 
 @kernel(cmp, 7..63)
-pub fn cmp_loop(a: *const u8, b: *const u8, n: usize) -> i32 {
+fn cmp_loop(a: *const u8, b: *const u8, n: usize) -> i32 {
     var diff: i32
 
     comptime if isa < avx2 {
@@ -214,7 +231,8 @@ pub fn cmp_loop(a: *const u8, b: *const u8, n: usize) -> i32 {
     }
 }
 
-pub fn memcmp(pa: *const void, pb: *const void, n: usize) -> i32 {
+@kernel
+fn memcmp(pa: *const void, pb: *const void, n: usize) -> i32 {
     let a: *const u8 = pa
     let b: *const u8 = pb
     var lo: u64
@@ -266,4 +284,10 @@ pub fn memcmp(pa: *const void, pb: *const void, n: usize) -> i32 {
     }
 
     return call_regime(*const u8, *const u8, i32, str_table.cmp, str_table.cmp_cut, a, b, n)
+}
+
+@export_c(str_memcmp)
+fn str_memcmp(a: *const void, b: *const void, n: usize) -> i32 {
+    @tail
+    return str_table.memcmp(a, b, n)
 }

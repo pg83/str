@@ -1,0 +1,7 @@
+// strpbrk.
+
+@export_c(str_strpbrk)
+fn str_strpbrk(s: *const u8, set: *const u8) -> *u8 {
+    let p = s + str_strcspn(s, set)
+    return select(*p, p, null)
+}

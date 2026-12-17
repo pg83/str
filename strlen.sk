@@ -1,7 +1,30 @@
 // strlen / strnlen across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+@spec(strlen)
+fn spec_strlen(s: *const u8) -> usize {
+    var i: usize = 0
+
+    while s[i] {
+        i += 1
+    }
+
+    return i
+}
+
+@spec(strnlen)
+fn spec_strnlen(s: *const u8, n: usize) -> usize {
+    var i: usize = 0
+
+    while i < n && s[i] {
+        i += 1
+    }
+
+    return i
+}
+
+@kernel
 @requires(a >= s)
-pub fn strlen_tail(a: *const u8, s: *const u8) -> usize {
+fn strlen_tail(a: *const u8, s: *const u8) -> usize {
     let start = align_down(a, isa.BYTES)
     let first = (vec.loada(start) == 0).after(a - start)
 
@@ -41,7 +64,8 @@ fn page_zero(s: *const u8) -> mask {
     return (vec.loada(align_down(s, isa.BYTES)) == 0).after(usize(s) & (isa.BYTES - 1))
 }
 
-pub fn strlen(s: *const u8) -> usize {
+@kernel
+fn strlen(s: *const u8) -> usize {
     var m = page_zero(s)
 
     likely if m.any() {
@@ -64,13 +88,15 @@ pub fn strlen(s: *const u8) -> usize {
     return str_table.strlen_tail(a, s)
 }
 
-pub fn strnlen(s: *const u8, n: usize) -> usize {
+@kernel
+fn strnlen(s: *const u8, n: usize) -> usize {
     return find_byte_bounded(usize, false, s, 0u8, n)
 }
 
+@kernel
 @requires(from >= s)
 @cold
-pub fn strnlen_large(s: *const u8, from: *const u8, n_in: usize) -> usize {
+fn strnlen_large(s: *const u8, from: *const u8, n_in: usize) -> usize {
     let n = min(n_in, PTRDIFF_MAX)
     let end = s + n
     var a: *const u8
@@ -143,4 +169,16 @@ pub fn strnlen_large(s: *const u8, from: *const u8, n_in: usize) -> usize {
     }
 
     return n
+}
+
+@export_c(str_strlen)
+fn str_strlen(s: *const u8) -> usize {
+    @tail
+    return str_table.strlen(s)
+}
+
+@export_c(str_strnlen)
+fn str_strnlen(s: *const u8, n: usize) -> usize {
+    @tail
+    return str_table.strnlen(s, n)
 }

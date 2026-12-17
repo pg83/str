@@ -120,10 +120,9 @@ class BuildTest(unittest.TestCase):
             cfg.parent.mkdir()
             cfg.symlink_to(root / 'hash')
             with patch.object(rules, 'make', side_effect=AssertionError('unexpected regeneration')):
-                parser = SKParser(root / 'dispatch.sk', includes=[cfg, cfg.parent])
-                sources, owned, has_configs = parser._collect_package()
+                parser = SKParser(root, includes=[cfg, cfg.parent], unit='root')
+                sources, _, has_configs = parser._collect_package()
             self.assertTrue(has_configs)
-            self.assertIn(cfg, owned)
             self.assertEqual([p for p, _ in sources].count(cfg), 1)
 
     def test_profile_override_keeps_source_intact(self):
@@ -826,21 +825,23 @@ class LabTest(unittest.TestCase):
         # Valid @tail on both returning call and void tail call -> emits jmp ('tail'), never call.
         ok = compile_sk("""
 @noinline
-pub fn target(x: i32) -> i32 {
+fn target(x: i32) -> i32 {
     return x + 1
 }
 
 @noinline
-pub fn sink(x: i32) {
+fn sink(x: i32) {
     let y = x + 1
 }
 
-pub fn good_ret(x: i32) -> i32 {
+@export_c(good_ret)
+fn good_ret(x: i32) -> i32 {
     @tail
     return target(x)
 }
 
-pub fn good_void(x: i32) {
+@export_c(good_void)
+fn good_void(x: i32) {
     @tail
     sink(x)
 }
@@ -858,7 +859,8 @@ fn helper(x: i32) -> i32 {
     return x + 1
 }
 
-pub fn bad_inline(x: i32) -> i32 {
+@export_c(bad_inline)
+fn bad_inline(x: i32) -> i32 {
     @tail
     return helper(x)
 }
@@ -868,11 +870,12 @@ pub fn bad_inline(x: i32) -> i32 {
         with self.assertRaisesRegex(ValueError, 'escaping stack'):
             compile_sk("""
 @noinline
-pub fn take_ptr(p: *i32) -> i32 {
+fn take_ptr(p: *i32) -> i32 {
     return p[0]
 }
 
-pub fn bad_escape(x: i32) -> i32 {
+@export_c(bad_escape)
+fn bad_escape(x: i32) -> i32 {
     var local = x
     @tail
     return take_ptr(&local)
@@ -883,11 +886,12 @@ pub fn bad_escape(x: i32) -> i32 {
         with self.assertRaisesRegex(ValueError, 'could not be lowered to tail jump'):
             compile_sk("""
 @noinline
-pub fn sink(x: i32) {
+fn sink(x: i32) {
     let y = x + 1
 }
 
-pub fn bad_after(x: i32) {
+@export_c(bad_after)
+fn bad_after(x: i32) {
     @tail
     sink(x)
     sink(x + 1)
@@ -897,7 +901,8 @@ pub fn bad_after(x: i32) {
         # @tail on non-call expression or bare call in non-void fn -> syntax/type error.
         with self.assertRaisesRegex(opt_source.Error, '@tail requires a function call'):
             compile_sk("""
-pub fn bad_expr(x: i32) -> i32 {
+@export_c(bad_expr)
+fn bad_expr(x: i32) -> i32 {
     @tail
     return x + 1
 }
@@ -906,11 +911,12 @@ pub fn bad_expr(x: i32) -> i32 {
         with self.assertRaisesRegex(opt_source.Error, 'void function'):
             compile_sk("""
 @noinline
-pub fn target(x: i32) -> i32 {
+fn target(x: i32) -> i32 {
     return x + 1
 }
 
-pub fn bad_nonvoid(x: i32) -> i32 {
+@export_c(bad_nonvoid)
+fn bad_nonvoid(x: i32) -> i32 {
     @tail
     target(x)
     return x
@@ -918,7 +924,7 @@ pub fn bad_nonvoid(x: i32) -> i32 {
 """)
 
     def test_comptime(self):
-        from opt import codegen, lang as opt_lang, module as opt_module, pipeline, source as opt_source
+        from opt import codegen, lang as opt_lang, mangle, module as opt_module, pipeline, source as opt_source
 
         # 1. comptime if / else if / else (top-level + stmt), comptime for, comptime fn params, isa.*, defined(), pack4().
         with tempfile.TemporaryDirectory() as tmp:
@@ -945,7 +951,8 @@ fn add_scaled(x: usize, comptime factor: usize, comptime add_bytes: bool) -> usi
     return acc
 }
 
-pub fn compute(x: usize) -> usize {
+@kernel
+fn compute(x: usize) -> usize {
     var acc = add_scaled(x, 2, true) + add_scaled(x, 3, false)
 
     comptime if isa < avx2 {
@@ -970,7 +977,8 @@ pub fn compute(x: usize) -> usize {
 }
 
 comptime if isa == evex {
-    pub fn pack_sum(p: *const u8) -> usize {
+    @kernel
+    fn pack_sum(p: *const u8) -> usize {
         let v0 = v32.load(p)
         let v1 = v32.load(p + 32)
         let v2 = v32.load(p + 64)
@@ -992,25 +1000,26 @@ comptime if isa == evex {
 """)
             m_evex = opt_module.Module(tdir, 'evex', {'EXTRA': '1'}, unit='evex')
             pipeline.optimize(m_evex)
-            names = {f.name for f in m_evex.emitted()}
+            names = {mangle.logical_name(f.name) for f in m_evex.emitted()}
             self.assertIn('compute_evex', names)
             self.assertIn('pack_sum_evex', names)
             # Both comptime specializations inlined cleanly; zero runtime comptime_template decls leaked.
             for fn in m_evex.emitted():
+                self.assertTrue(mangle.is_mangled(fn.name))
                 mf, code, _ = codegen.compile_function(fn, 'evex')
                 verify_codegen([('evex', 'evex', fn, False, 0, code, mf, ())])
 
             # Under sse2, pack_sum is skipped and isa < avx2 branch compiles cleanly (never typechecks else).
             m_sse2 = opt_module.Module(tdir, 'sse2', {}, unit='sse2')
             pipeline.optimize(m_sse2)
-            names2 = {f.name for f in m_sse2.emitted()}
+            names2 = {mangle.logical_name(f.name) for f in m_sse2.emitted()}
             self.assertIn('compute_sse2', names2)
             self.assertNotIn('pack_sum_sse2', names2)
 
         # 2. Lexical scope inside comptime if: local declared inside comptime if must NOT leak outside.
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'scope.sk'
-            p.write_text("""pub fn bad_leak(x: i32) -> i32 {
+            p.write_text("""fn bad_leak(x: i32) -> i32 {
     comptime if isa == sse2 {
         let inner = x + 1
     }
@@ -1020,13 +1029,13 @@ comptime if isa == evex {
             with self.assertRaisesRegex(opt_source.Error, 'undeclared identifier inner'):
                 opt_lang.parse_file(p, isa='sse2')
 
-        # 3. Diagnostics: non-constant comptime arg, non-@inline comptime fn, unknown isa attr, bad ISA comparison.
+        # 3. Diagnostics: non-constant comptime arg, non-@inline comptime fn, unknown isa attr, bad ISA comparison, removed pub.
         for name, src, pat in [
             ('bad_arg.sk', """@inline
 fn f(x: i32, comptime k: i32) -> i32 {
     return x + k
 }
-pub fn g(x: i32) -> i32 {
+fn g(x: i32) -> i32 {
     return f(x, x)
 }
 """, 'unknown compile-time identifier'),
@@ -1034,17 +1043,21 @@ pub fn g(x: i32) -> i32 {
     return k
 }
 """, 'must be @inline'),
-            ('bad_attr.sk', """pub fn g() -> usize {
+            ('bad_attr.sk', """fn g() -> usize {
     return isa.NOPE
 }
 """, 'unknown isa attribute'),
-            ('bad_cmp.sk', """pub fn g() -> i32 {
+            ('bad_cmp.sk', """fn g() -> i32 {
     comptime if isa + 1 {
         return 1
     }
     return 0
 }
 """, 'invalid ISA comparison'),
+            ('bad_pub.sk', """pub fn g() -> i32 {
+    return 0
+}
+""", "unexpected token 'pub'"),
         ]:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
                 p = Path(tmp) / name
@@ -1053,9 +1066,9 @@ pub fn g(x: i32) -> i32 {
                     opt_lang.parse_file(p, isa='sse2')
 
     def test_isa_propagation_and_icf_dedup(self):
-        from opt import codegen, library as opt_lib, module as opt_module, pipeline
+        from opt import codegen, library as opt_lib, mangle, module as opt_module, pipeline
 
-        # 1. Virtual directory ISA unit + automatic ISA propagation & mangling + fixed-point ICF dedup.
+        # 1. Virtual directory ISA unit + automatic ISA propagation & _SK mangling + fixed-point ICF dedup.
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             (tdir / 'common.sk').write_text('')
@@ -1069,29 +1082,35 @@ fn scan_helper(p: *const u8) -> usize {
     return isa.BYTES
 }
 
-pub fn demo(p: *const u8) -> usize {
+@kernel
+fn demo(p: *const u8) -> usize {
     @tail
     return scan_helper(p)
 }
 
-pub fn demo_flags(p: *const u8) -> usize {
+@kernel(demo)
+fn demo_flags(p: *const u8) -> usize {
     return scan_helper(p) + 1
 }
 
-pub fn universal_inc(x: usize) -> usize {
+@kernel
+fn universal_inc(x: usize) -> usize {
     return x + 1
 }
 
-pub fn twin_a(x: usize) -> usize {
+@kernel
+fn twin_a(x: usize) -> usize {
     return x + 7
 }
 
-pub fn twin_b(x: usize) -> usize {
+@kernel
+fn twin_b(x: usize) -> usize {
     return x + 7
 }
 
 comptime if isa.EVEX {
-    pub fn bcast128(lo: v16) -> usize {
+    @kernel
+    fn bcast128(lo: v16) -> usize {
         let w = lo.broadcast256() | lo.widen256()
         let m = w == 0
         if m.any() {
@@ -1104,25 +1123,29 @@ comptime if isa.EVEX {
             # Virtual unit compiles directly from directory without any evex.sk file.
             m_evex = opt_module.Module(tdir, 'evex', {}, unit='evex')
             pipeline.optimize(m_evex)
-            emitted_names = {f.name for f in m_evex.emitted()}
+            emitted_names = {mangle.logical_name(f.name) for f in m_evex.emitted()}
             self.assertIn('demo_evex', emitted_names)
             self.assertIn('demo_evex_flags', emitted_names)
             self.assertIn('scan_helper', emitted_names)
             self.assertIn('bcast128_evex', emitted_names)
+            for f in m_evex.emitted():
+                self.assertTrue(mangle.is_mangled(f.name))
+                self.assertIsNotNone(mangle.demangle(f.name))
 
             # EVEX broadcast128 + widen_undef must stay strictly in high-bank %ymm16..31.
-            bcast_fn = m_evex.functions['bcast128_evex']
+            bcast_fn = next(f for f in m_evex.functions.values() if mangle.logical_name(f.name) == 'bcast128_evex')
             bmf, bcode, _ = codegen.compile_function(bcast_fn, 'evex')
             verify_codegen([('evex', 'evex', bcast_fn, False, 0, bcode, bmf, ())])
 
             # Fixed-point dedup across all 5 ISA units:
-            # - universal_inc folds identically across all 5 ISAs -> single unmangled universal_inc in sse2.
+            # - universal_inc folds identically across all 5 ISAs -> single universal mangled symbol (isa=None) in sse2.
             # - demo & demo_flags: sse42 matches sse2 and is dropped; avx2/evex/evex512 stay distinct.
             # - twin_a & twin_b have distinct base names -> neither is dropped by dedup_isa_modules.
             mods, info = opt_lib.dedup_isa_modules(tdir)
-            self.assertEqual(info['universal'].get('universal_inc_sse2'), 'universal_inc')
+            univ_logical = {mangle.logical_name(k): mangle.logical_name(v) for k, v in info['universal'].items()}
+            self.assertEqual(univ_logical.get('universal_inc_sse2'), 'universal_inc')
             exported = {
-                u: {f.name for f in m.functions.values() if not f.attrs.get('static')}
+                u: {mangle.logical_name(f.name) for f in m.functions.values() if not f.attrs.get('static')}
                 for u, m in mods.items()
             }
             self.assertIn('universal_inc', exported['sse2'])
@@ -1140,15 +1163,15 @@ comptime if isa.EVEX {
             self.assertIn('twin_a', exported['sse2'])
             self.assertIn('twin_b', exported['sse2'])
 
-        # 2. text_symbols must prefer canonical public/non-dotted/non-jcc names on ICF-aliased addresses.
+        # 2. text_symbols must prefer canonical global/kernel/non-bundle/non-jcc names on ICF-aliased addresses.
         fake_readelf = '\n'.join([
-            '   1: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 strcat_sse2',
-            '   2: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 jcc.strcat_sse2',
-            '   3: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 evex512.c.jcc.simd_strcat_long',
-            '   4: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 simd_strcat_long',
-            '   5: 0000000000002000    32 FUNC    LOCAL  DEFAULT    1 jcc.strspn_2_evex512',
-            '   6: 0000000000002000    32 FUNC    LOCAL  DEFAULT    1 strspn_2_evex512',
-            '   7: 0000000000003000    16 FUNC    LOCAL  DEFAULT    1 alias_local',
+            '   1: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 _SKN6strcat6strcatIKA4sse2EEPhPKh',
+            '   2: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 _SKN6strcat6strcatIKA4sse2JEEPhPKh',
+            '   3: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 _SKN6strcat16simd_strcat_longIA7evex512JEEPhPKh',
+            '   4: 0000000000001000    64 FUNC    LOCAL  DEFAULT    1 _SKN6strcat16simd_strcat_longIA7evex512EEPhPKh',
+            '   5: 0000000000002000    32 FUNC    LOCAL  DEFAULT    1 _SKN6strspn8strspn_2IKA7evex512JEEPKhPKhhh',
+            '   6: 0000000000002000    32 FUNC    LOCAL  DEFAULT    1 _SKN6strspn8strspn_2IKA7evex512EEPKhPKhhh',
+            '   7: 0000000000003000    16 FUNC    LOCAL  DEFAULT    1 _SKN6memcpy11alias_localEv',
             '   8: 0000000000003000    16 FUNC    GLOBAL DEFAULT    1 str_memcpy',
         ])
         with patch.object(lab.subprocess, 'run', return_value=SimpleNamespace(stdout=fake_readelf)):
@@ -1163,7 +1186,7 @@ comptime if isa.EVEX {
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             (tdir / 'common.sk').write_text("""@inline
-pub fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
+fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
     let h = T.load(s)
     let t = T.load(s + n - T.BYTES)
     store(d, h)
@@ -1171,7 +1194,7 @@ pub fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
 }
 
 @inline
-pub fn load_p4(p: *const u8, comptime aligned: bool) -> pack4 {
+fn load_p4(p: *const u8, comptime aligned: bool) -> pack4 {
     comptime if aligned {
         return pack4.loada(p)
     } else {
@@ -1180,13 +1203,13 @@ pub fn load_p4(p: *const u8, comptime aligned: bool) -> pack4 {
 }
 
 @inline
-pub fn low_m(comptime T: type, n: usize) -> mask<T.BYTES> {
+fn low_m(comptime T: type, n: usize) -> mask<T.BYTES> {
     let all: mask<T.BYTES> = T.MASK_ALL
     return all.keep_low(n)
 }
 
 @inline
-pub fn type_tag(comptime T: type) -> usize {
+fn type_tag(comptime T: type) -> usize {
     comptime if T == v32 {
         return 32
     } else if T == v64 {
@@ -1196,13 +1219,15 @@ pub fn type_tag(comptime T: type) -> usize {
     }
 }
 """)
-            (tdir / 'alg.sk').write_text("""pub fn demo_copy(d: *u8, s: *const u8, n: usize) -> usize {
+            (tdir / 'alg.sk').write_text("""@kernel
+fn demo_copy(d: *u8, s: *const u8, n: usize) -> usize {
     copy_pair(u64, d, s, min(n, 16usize))
     copy_pair(vec, d, s, max(n, isa.BYTES))
     return type_tag(vec) + type_tag(u32)
 }
 
-pub fn demo_pack(a: *const u8, b: *const u8, c: i8) -> usize {
+@kernel
+fn demo_pack(a: *const u8, b: *const u8, c: i8) -> usize {
     comptime if isa < evex {
         let eq_ab = load_p4(a, true).eq(load_p4(b, false))
         let eq_c = load_p4(a, true).eq(vec.splat(c))
@@ -1249,12 +1274,101 @@ fn f(comptime T: type) -> usize {
     }
     return 0
 }
-pub fn g() -> usize {
+fn g() -> usize {
     return f(v16)
 }
 """)
             with self.assertRaisesRegex(opt_source.Error, 'invalid type comparison'):
                 opt_lang.parse_file(p, isa='sse2')
+
+    def test_export_c_module_visibility_and_sk_mangling(self):
+        from opt import ctype as T, library as opt_lib, mangle, module as opt_module, pipeline
+
+        # 1. Lossless _SK mangle <-> demangle round-trip for data, baseline fns, ISA kernels, bundle/JCC/variant clones.
+        data_sym = mangle.mangle_data('strtok', 'strtok_last')
+        self.assertEqual(data_sym, '_SKN6strtok11strtok_lastE')
+        dm = mangle.demangle(data_sym)
+        self.assertEqual((dm.module, dm.name, dm.is_fn, dm.logical(), dm.pretty()),
+                         ('strtok', 'strtok_last', False, 'strtok_last', 'strtok::strtok_last'))
+
+        fn_sym = mangle.mangle_fn('memcpy', 'copy_no_loop',
+                                  [T.pointer(T.UCHAR), T.pointer(T.UCHAR.qualify('const')), T.ULONG],
+                                  kernel=True, isa='avx2')
+        self.assertEqual(fn_sym, '_SKN6memcpy12copy_no_loopIKA4avx2EEPhPKhm')
+        jcc_sym = mangle.with_variant(fn_sym, jcc=True)
+        self.assertEqual(mangle.logical_name(jcc_sym), 'jcc.copy_no_loop_avx2')
+        bun_sym = mangle.with_variant(fn_sym, bundle='avx2_jcc', jcc=True)
+        self.assertEqual(mangle.logical_name(bun_sym), 'avx2_jcc.copy_no_loop_avx2_jcc')
+        self.assertEqual(mangle.demangle(bun_sym).format(), bun_sym)
+        var_sym = mangle.with_variant(bun_sym, variant='p16')
+        self.assertEqual(mangle.logical_name(var_sym), 'avx2_jcc.copy_no_loop_avx2_jcc__v__p16')
+        self.assertEqual(mangle.demangle(var_sym).format(), var_sym)
+        self.assertIsNone(mangle.demangle('str_memcpy'))
+        self.assertIsNone(mangle.demangle('_SKbroken'))
+
+        # 2. Module-wide default visibility (no pub), @export_c(name[, GUARD]), @kernel, lazy globals, _SK mangling.
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / 'common.sk').write_text('')
+            (tdir / 'configs.sk').write_text('')
+            (tdir / 'base.sk').write_text("""@export_c(str_base)
+fn str_base(x: usize) -> usize {
+    return x + 1
+}
+
+@export_c(str_test_only, STR_TEST)
+fn str_test_only(x: usize) -> usize {
+    return x + 9
+}
+""")
+            (tdir / 'foo.sk').write_text("""@kernel
+fn kern(x: usize) -> usize {
+    return x + 2
+}
+
+@noinline
+fn cross_file_helper(x: usize) -> usize {
+    return str_base(x) + 3
+}
+
+@export_c(str_wrap)
+fn str_wrap(x: usize) -> usize {
+    return cross_file_helper(x) + str_test_only(x)
+}
+""")
+            (tdir / 'tok.sk').write_text("""var tok_state: usize
+
+@export_c(str_tok_demo)
+fn str_tok_demo(x: usize) -> usize {
+    tok_state = cross_file_helper(x)
+    return tok_state
+}
+""")
+            # ISA units compile @kernel only; @export_c and baseline helpers/globals stay out.
+            isa_mods, _ = opt_lib.dedup_isa_modules(tdir)
+            for u, m in isa_mods.items():
+                self.assertNotIn('str_wrap', m.functions)
+                self.assertNotIn('str_tok_demo', m.functions)
+                self.assertEqual(len(m.data.sections), 0)
+            self.assertEqual({mangle.logical_name(k) for k in isa_mods['sse2'].functions}, {'kern'})
+            self.assertTrue(all(mangle.is_mangled(k) for k in isa_mods['sse2'].functions))
+
+            # Root unit without STR_TEST: str_test_only is internal & _SK-mangled; cross-file helper works without pub.
+            m_root = opt_module.Module(tdir, 'sse2', {}, unit='root')
+            pipeline.optimize(m_root)
+            exported_fns = {f.name for f in m_root.functions.values() if not f.attrs.get('static')}
+            local_fns = {f.name for f in m_root.functions.values() if f.attrs.get('static')}
+            self.assertEqual(exported_fns, {'str_base', 'str_wrap', 'str_tok_demo'})
+            self.assertEqual({mangle.logical_name(n) for n in local_fns}, {'cross_file_helper', 'str_test_only'})
+            self.assertTrue(all(mangle.is_mangled(n) for n in local_fns))
+            data_syms = {s.name for s in m_root.data.symbols if s.type == 'STT_OBJECT'}
+            self.assertEqual(data_syms, {'_SKN3tok9tok_stateE'})
+
+            # Root unit WITH STR_TEST: str_test_only becomes unmangled C export.
+            m_test = opt_module.Module(tdir, 'sse2', {'STR_TEST': '1'}, unit='root')
+            pipeline.optimize(m_test)
+            exported_test = {f.name for f in m_test.functions.values() if not f.attrs.get('static')}
+            self.assertEqual(exported_test, {'str_base', 'str_wrap', 'str_tok_demo', 'str_test_only'})
 
 
 if __name__ == '__main__':

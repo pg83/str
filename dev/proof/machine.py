@@ -206,15 +206,28 @@ class Image:
 
     def __init__(self, path):
         import elf
+        from opt import mangle
         e = elf.read(path, executable=True)
         self.sections = [s for s in e.sections if s.addr and s.type in ('SHT_PROGBITS', 'SHT_NOBITS')]
-        self.symbols = {s.name: s.value for s in e.symbols if s.name and s.type in ('STT_FUNC', 'STT_OBJECT', 'STT_NOTYPE')}
-        self.sizes = {s.name: s.size for s in e.symbols if s.name and s.type == 'STT_FUNC'}
-        self.object_sizes = {s.name: s.size for s in e.symbols if s.name and s.type == 'STT_OBJECT'}
+        self.symbols = {}
+        self.sizes = {}
+        self.object_sizes = {}
         self.names = {}
         for s in e.symbols:
-            if s.name and s.type in ('STT_FUNC', 'STT_NOTYPE') and s.value:
-                self.names.setdefault(s.value, s.name)
+            if not s.name:
+                continue
+            lname = mangle.logical_name(s.name)
+            if s.type in ('STT_FUNC', 'STT_OBJECT', 'STT_NOTYPE'):
+                self.symbols[s.name] = s.value
+                self.symbols.setdefault(lname, s.value)
+            if s.type == 'STT_FUNC':
+                self.sizes[s.name] = s.size
+                self.sizes.setdefault(lname, s.size)
+            if s.type == 'STT_OBJECT':
+                self.object_sizes[s.name] = s.size
+                self.object_sizes.setdefault(lname, s.size)
+            if s.type in ('STT_FUNC', 'STT_NOTYPE') and s.value:
+                self.names.setdefault(s.value, lname)
         self.text = next(s for s in self.sections if s.name == '.text')
         self.cache = {}
         self.overrides = {}

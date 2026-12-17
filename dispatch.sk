@@ -132,7 +132,7 @@ fn read_caches(c: *str_cpuid, leaf: u32) {
     }
 }
 
-@internal
+@export_c(str_cpuid_read, STR_TEST)
 fn str_cpuid_read(c: *str_cpuid) {
     var r: [4]u32
     cpuid(0, 0, r)
@@ -232,7 +232,7 @@ const jcc_erratum: []u32 = {
     0x906e9, 0x906ea, 0x906eb, 0x906ec, 0x906ed, 0xa0652, 0xa0653, 0xa0660,
 }
 
-@internal
+@export_c(str_host_of, STR_TEST)
 fn str_host_of(c: *const str_cpuid) -> u32 {
     var have: u32 = select(is_amd(c), u32(STR_AMD), 0u32)
 
@@ -306,7 +306,8 @@ fn str_host_of(c: *const str_cpuid) -> u32 {
 }
 
 comptime if defined(STR_TEST) {
-    pub fn str_host() -> u32 {
+    @export_c(str_host)
+    fn str_host() -> u32 {
         var c: str_cpuid
         str_cpuid_read(&c)
         return str_host_of(&c)
@@ -338,7 +339,7 @@ fn l3_share_kb_of(c: *const str_cpuid) -> u32 {
     return max(kb, c.l2_kb)
 }
 
-@internal
+@export_c(str_facts_of, STR_TEST)
 fn str_facts_of(c: *const str_cpuid, f: *str_facts) {
     var bits = str_host_of(c)
 
@@ -356,7 +357,8 @@ fn str_facts_of(c: *const str_cpuid, f: *str_facts) {
 var chosen_cfg: str_config
 var chosen_ready: u32
 
-pub fn str_dispatch() {
+@export_c(str_dispatch)
+fn str_dispatch() {
     var c: str_cpuid
     str_cpuid_read(&c)
     var f: str_facts
@@ -369,7 +371,8 @@ pub fn str_dispatch() {
     chosen_ready = 1
 }
 
-pub fn str_choose() -> *const str_config {
+@export_c(str_choose)
+fn str_choose() -> *const str_config {
     if !chosen_ready {
         str_dispatch()
     }
@@ -381,79 +384,4 @@ pub fn str_choose() -> *const str_config {
 fn select_table() {
     @tail
     str_dispatch()
-}
-
-@returns(d)
-pub fn str_memcpy(d: *void, s: *const void, n: usize) -> *void {
-    likely if n <= 32 {
-        copy_small(d, s, n)
-        return
-    }
-
-    @tail
-    return str_table.memcpy(d, s, n)
-}
-
-@returns(d)
-pub fn str_memmove(d: *void, s: *const void, n: usize) -> *void {
-    likely if n <= 32 {
-        copy_small(d, s, n)
-        return
-    }
-
-    @tail
-    return str_table.memmove(d, s, n)
-}
-
-@returns(d)
-pub fn str_memset(d: *void, c: i32, n: usize) -> *void {
-    @tail
-    return str_table.memset(d, c, n)
-}
-
-pub fn str_memcmp(a: *const void, b: *const void, n: usize) -> i32 {
-    @tail
-    return str_table.memcmp(a, b, n)
-}
-
-pub fn str_strlen(s: *const u8) -> usize {
-    @tail
-    return str_table.strlen(s)
-}
-
-@returns(d)
-pub fn str_strcpy(d: *u8, s: *const u8) -> *u8 {
-    @tail
-    return str_table.strcpy(d, s)
-}
-
-@returns(d)
-pub fn str_strcat(d: *u8, s: *const u8) -> *u8 {
-    @tail
-    return str_table.strcat(d, s)
-}
-
-pub fn str_strcmp(a: *const u8, b: *const u8) -> i32 {
-    @tail
-    return str_table.strcmp(a, b)
-}
-
-pub fn str_strspn(s: *const u8, set: *const u8) -> usize {
-    @tail
-    return str_table.strspn(s, set)
-}
-
-pub fn str_strcspn(s: *const u8, set: *const u8) -> usize {
-    @tail
-    return str_table.strcspn(s, set)
-}
-
-pub fn str_memchr(s: *const void, c: i32, n: usize) -> *void {
-    @tail
-    return str_table.memchr(s, c, n)
-}
-
-pub fn str_strnlen(s: *const u8, n: usize) -> usize {
-    @tail
-    return str_table.strnlen(s, n)
 }

@@ -1,5 +1,19 @@
 // memset and fill size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
 
+@spec(memset)
+fn spec_memset(dst: *void, c: i32, n: usize) -> dst {
+    let d: *u8 = dst
+    let b = u8(c)
+    var i: usize = 0
+
+    while i < n {
+        d[i] = b
+        i += 1
+    }
+
+    return dst
+}
+
 @inline
 fn fill_pair(comptime T: type, d: *u8, c: i32, n: usize) {
     let p = T.splat(i8(c))
@@ -31,7 +45,7 @@ fn fill_small(d: *u8, c: i32, n: usize) {
 
 @kernel(fill, 9..63)
 @returns(d)
-pub fn fill_rep(d: *u8, c: i32, n: usize) -> *void {
+fn fill_rep(d: *u8, c: i32, n: usize) -> *void {
     rep_stosb(d, c, n)
     return d
 }
@@ -72,18 +86,19 @@ fn fill_fwd(comptime nt: bool, d: *u8, c: i32, n: usize) -> *void {
 
 @kernel(fill, 9..63)
 @returns(d)
-pub fn fill_loop(d: *u8, c: i32, n: usize) -> *void {
+fn fill_loop(d: *u8, c: i32, n: usize) -> *void {
     return fill_fwd(false, d, c, n)
 }
 
 @kernel(fill, 9..63)
 @returns(d)
-pub fn fill_nt(d: *u8, c: i32, n: usize) -> *void {
+fn fill_nt(d: *u8, c: i32, n: usize) -> *void {
     return fill_fwd(true, d, c, n)
 }
 
+@kernel
 @returns(dst)
-pub fn memset(dst: *void, c: i32, n: usize) -> *void {
+fn memset(dst: *void, c: i32, n: usize) -> *void {
     let d: *u8 = dst
 
     comptime if isa == evex512 {
@@ -156,4 +171,11 @@ pub fn memset(dst: *void, c: i32, n: usize) -> *void {
     }
 
     return call_regime(*u8, i32, *void, str_table.fill, str_table.fill_cut, d, c, n)
+}
+
+@export_c(str_memset)
+@returns(d)
+fn str_memset(d: *void, c: i32, n: usize) -> *void {
+    @tail
+    return str_table.memset(d, c, n)
 }

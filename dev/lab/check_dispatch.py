@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'dev'))
 import elf
 import rules
+from opt import mangle
 from opt.lang import parse_file
 from opt.library import Config, slot_target
 
@@ -32,11 +33,16 @@ def check(obj, probe, table, src, model, bundles, picker):
         for h in hosts
     )
     data = subprocess.check_output([probe], input=facts)
-    symbols = {s.name: s.value for s in elf.read(obj).symbols if s.type == 'STT_FUNC'}
+    symbols = {}
+    for s in elf.read(obj).symbols:
+        if s.type == 'STT_FUNC':
+            symbols[s.name] = s.value
+            symbols.setdefault(mangle.logical_name(s.name), s.value)
     text = struct.unpack_from('<Q', data)[0] - symbols['str_memcpy']
     names = {}
     for name, value in symbols.items():
-        names.setdefault(text + value, []).append(name)
+        if not mangle.is_mangled(name):
+            names.setdefault(text + value, []).append(name)
     offsets = {name: off for name, _, off in table.fields}
     rows = struct.iter_unpack(f'<I{table.size // 8}Q', data[8:])
     for host, (idx, *words) in zip(hosts, rows, strict=True):

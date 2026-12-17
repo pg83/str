@@ -119,6 +119,8 @@ def inline_calls(module, fn, callers_left):
                     continue
                 if callee is None or callee is fn or callee.attrs.get('noinline') or not callee.blocks:
                     continue
+                if not callee.attrs.get('always_inline') and any(o.attrs.get('must_tail') for cb in callee.blocks for o in cb.ops):
+                    continue
                 c = cost(callee)
                 static = callee.attrs.get('static')
                 if (callee.attrs.get('always_inline')

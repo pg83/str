@@ -1,5 +1,22 @@
 // memchr, chr size-class kernels, and shared bounded byte-scan helper across all ISAs.
 
+@spec(memchr)
+fn spec_memchr(p: *const void, c: i32, n: usize) -> *void {
+    let s: *const u8 = p
+    let target = u8(c)
+    var i: usize = 0
+
+    while i < n {
+        if s[i] == target {
+            return s + i
+        }
+
+        i += 1
+    }
+
+    return null
+}
+
 @inline
 fn simd_found_before(r: *const u8, end: *const u8) -> *void {
     return select(r < end, r, null)
@@ -33,7 +50,7 @@ fn scan_eq(x: vec, v: vec, comptime is_chr: bool) -> mask {
 }
 
 @inline
-pub fn find_byte_bounded(comptime R: type, comptime is_chr: bool, s: *const u8, c: u8, n: usize) -> R {
+fn find_byte_bounded(comptime R: type, comptime is_chr: bool, s: *const u8, c: u8, n: usize) -> R {
     if !n {
         return scan_miss(R, is_chr, 0)
     }
@@ -197,7 +214,7 @@ pub fn find_byte_bounded(comptime R: type, comptime is_chr: bool, s: *const u8, 
 
 comptime if isa < avx2 {
     @kernel(chr, 4..63)
-    pub fn chr_loop(s: *const u8, c: u8, n_in: usize) -> *void {
+    fn chr_loop(s: *const u8, c: u8, n_in: usize) -> *void {
         let n = min(n_in, PTRDIFF_MAX)
         let v = v16.splat(i8(c))
         let end = s + n
@@ -251,7 +268,7 @@ comptime if isa < avx2 {
     }
 } else {
     @kernel(chr, 4..63)
-    pub fn chr_loop(s: *const u8, c: u8, n_in: usize) -> *void {
+    fn chr_loop(s: *const u8, c: u8, n_in: usize) -> *void {
         let n = min(n_in, PTRDIFF_MAX)
         let v = vec.splat(i8(c))
         let end = s + n
@@ -311,6 +328,13 @@ comptime if isa < avx2 {
     }
 }
 
-pub fn memchr(p: *const void, c: i32, n: usize) -> *void {
+@kernel
+fn memchr(p: *const void, c: i32, n: usize) -> *void {
     return find_byte_bounded(*void, true, p, u8(c), n)
+}
+
+@export_c(str_memchr)
+fn str_memchr(s: *const void, c: i32, n: usize) -> *void {
+    @tail
+    return str_table.memchr(s, c, n)
 }

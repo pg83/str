@@ -63,7 +63,7 @@ struct str_table {
 }
 
 @inline
-pub fn call_regime(comptime A: type, comptime B: type, comptime R: type,
+fn call_regime(comptime A: type, comptime B: type, comptime R: type,
                    fns: *const fn(A, B, usize) -> R, cuts: *const usize,
                    a: A, b: B, n: usize) -> R {
     likely if n <= cuts[0] {
@@ -81,37 +81,37 @@ pub fn call_regime(comptime A: type, comptime B: type, comptime R: type,
 }
 
 @inline
-pub fn page_left(p: *const void) -> usize {
+fn page_left(p: *const void) -> usize {
     return PAGE_SIZE - (usize(p) & PAGE_MASK)
 }
 
 @inline
-pub fn in_page(p: *const void, bytes: usize) -> bool {
+fn in_page(p: *const void, bytes: usize) -> bool {
     return (u32(usize(p)) & 4095u32) <= u32(PAGE_SIZE - bytes)
 }
 
 @inline
-pub fn align_down(p: *const void, a: usize) -> *const u8 {
+fn align_down(p: *const void, a: usize) -> *const u8 {
     return (*const u8)(usize(p) & ~(a - 1))
 }
 
 @inline
-pub fn both_in_page(a: *const void, b: *const void, bytes: usize) -> bool {
+fn both_in_page(a: *const void, b: *const void, bytes: usize) -> bool {
     return ((u32(usize(a)) | u32(usize(b))) & 4095u32) <= u32(PAGE_SIZE - bytes)
 }
 
 @inline
-pub fn zero_mask16(v: v16) -> u32 {
+fn zero_mask16(v: v16) -> u32 {
     return v.eq(0).movemask()
 }
 
 @inline
-pub fn byte_diff(a: *const u8, b: *const u8, i: usize) -> i32 {
+fn byte_diff(a: *const u8, b: *const u8, i: usize) -> i32 {
     return i32(a[i]) - i32(b[i])
 }
 
 @inline
-pub fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
+fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
     let head = T.load(s)
     let tail = T.load(s + n - T.BYTES)
     store(d, head)
@@ -119,7 +119,7 @@ pub fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
 }
 
 @inline
-pub fn copy_small(d: *u8, s: *const u8, n: usize) {
+fn copy_small(d: *u8, s: *const u8, n: usize) {
     if n >= 8 {
         likely if n >= 16 {
             copy_pair(v16, d, s, n)
@@ -139,7 +139,7 @@ pub fn copy_small(d: *u8, s: *const u8, n: usize) {
 }
 
 @inline
-pub fn copy_cstr_mask(d: *u8, s: *const u8, v: v16, m: u32, comptime wide: bool) {
+fn copy_cstr_mask(d: *u8, s: *const u8, v: v16, m: u32, comptime wide: bool) {
     let len = usize(ctz(m))
 
     comptime if wide {
@@ -172,13 +172,13 @@ pub fn copy_cstr_mask(d: *u8, s: *const u8, v: v16, m: u32, comptime wide: bool)
 }
 
 @inline
-pub fn low_mask(comptime T: type, n: usize) -> mask<T.BYTES> {
+fn low_mask(comptime T: type, n: usize) -> mask<T.BYTES> {
     let all: mask<T.BYTES> = T.MASK_ALL
     return all.keep_low(n)
 }
 
 @inline
-pub fn store_cstr_head(d: *u8, s: *const u8, v: vec, m: mask) {
+fn store_cstr_head(d: *u8, s: *const u8, v: vec, m: mask) {
     let k = m.through_first()
 
     likely if in_page(d, vec.BYTES) {

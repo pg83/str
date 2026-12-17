@@ -87,6 +87,10 @@ def text_symbols(obj):
     """Every function of the object by its offset in the one .text the library
     is. The kernels are local symbols: nothing outside names them, so the bench
     cannot link against them, and this is how it has their names."""
+    dev_dir = str(ROOT / 'dev')
+    if dev_dir not in sys.path:
+        sys.path.insert(0, dev_dir)
+    from opt import mangle
     out = subprocess.run([clang_tool('llvm-readelf'), '--symbols', str(obj)], capture_output=True, text=True, check=True).stdout
     symbols = {}
     for idx, line in enumerate(out.splitlines()):
@@ -97,11 +101,14 @@ def text_symbols(obj):
 
     def sym_key(item):
         bind, idx, n = item
+        dm = mangle.demangle(n)
+        if dm is not None:
+            return (int(bind != 'GLOBAL'), int(not dm.kernel), int(dm.bundle is not None), int(dm.jcc), idx)
         jcc = n.startswith('jcc.') or n.endswith('_jcc')
         dotted = '.' in n
-        return (int(bind != 'GLOBAL'), int(dotted), int(jcc), idx)
+        return (int(bind != 'GLOBAL'), 0, int(dotted), int(jcc), idx)
 
-    return {at: min(names, key=sym_key)[2] for at, names in symbols.items()}
+    return {at: mangle.logical_name(min(names, key=sym_key)[2]) for at, names in symbols.items()}
 
 
 def write_names(path, obj):

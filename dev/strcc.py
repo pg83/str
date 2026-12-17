@@ -60,7 +60,7 @@ def main():
         result = compile_library(args.source, args.output, args.out, defines, phases=phases, abi=args.abi, variants=variants, includes=args.includes)
         print('%s: %d objects' % (result['archive'], len(result['objects'])))
         return
-    from opt import mir
+    from opt import mangle, mir
     from opt.module import Module
     from opt.pipeline import optimize
     mir.use_abi(args.abi)
@@ -74,7 +74,15 @@ def main():
     module = Module(args.source, isa, defines, includes=args.includes)
     if not args.no_opt:
         optimize(module)
-    functions = module.emitted() if not args.function else [module.functions[args.function]]
+    if not args.function:
+        functions = module.emitted()
+    elif args.function in module.functions:
+        functions = [module.functions[args.function]]
+    else:
+        matched = [f for f in module.functions.values() if mangle.logical_name(f.name) == args.function or mangle.base_name(f.name) == args.function]
+        if not matched:
+            raise ValueError('unknown function %r' % args.function)
+        functions = matched
     for fn in functions:
         if args.dump == 'mir' or args.dump == 'asm':
             from opt.codegen import compile_function

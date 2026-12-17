@@ -3,7 +3,7 @@ import re
 import struct
 from pathlib import Path
 
-from . import asm, mir
+from . import asm, mangle, mir
 from .codegen import compile_function, prepare_function, finish_function
 from .cvp import SIGNED, bound, learn_cond
 from .elfout import write_archive, write_object
@@ -16,23 +16,20 @@ from .pipeline import cleanup, optimize
 from .profile import Profiles, load_profiles, normalize as normalize_profile
 from .simplify import dead_code
 
-UNITS = [('sse2', 'sse2'), ('sse42', 'sse42'), ('avx2', 'avx2'), ('evex', 'evex'), ('evex512', 'evex512'), ('dispatch', 'sse2'), ('derived', 'sse2')]
+UNITS = [('sse2', 'sse2'), ('sse42', 'sse42'), ('avx2', 'avx2'), ('evex', 'evex'), ('evex512', 'evex512'), ('root', 'sse2')]
 ISA_UNITS = ('sse2', 'sse42', 'avx2', 'evex', 'evex512')
-ISA_RANK = {'sse2': 0, 'sse42': 1, 'avx2': 2, 'evex': 3, 'evex512': 4, 'dispatch': 0, 'derived': 0}
+ISA_RANK = {'sse2': 0, 'sse42': 1, 'avx2': 2, 'evex': 3, 'evex512': 4, 'root': 0}
 
 
 def unit_source(source, unit):
-    p = Path(source) / (unit + '.sk')
-    return p if p.is_file() else Path(source)
+    return Path(source)
 
 
-def unmangle_isa(name, unit):
-    """Strip an ISA mangling suffix from a function name for cross-ISA ICF matching."""
-    if name.endswith('_' + unit + '_flags'):
-        return name[:-len('_' + unit + '_flags')] + '_flags'
-    if name.endswith('_' + unit):
-        return name[:-len('_' + unit)]
-    return name
+def _find_data_section(mod, logical_name):
+    for sym in mod.data.symbols:
+        if sym.type == 'STT_OBJECT' and mangle.logical_name(sym.name) == logical_name:
+            return mod.data.sections.get(sym.section)
+    return None
 
 
 def _icf_dedup(items, modules, group_isolated=False):
@@ -96,7 +93,7 @@ def _icf_dedup(items, modules, group_isolated=False):
             rep = min(members, key=lambda k: (
                 ISA_RANK.get(k[0], 9),
                 int(pre[k][2]),
-                int('.' in k[1]),
+                int(mangle.is_bundle_clone(k[1])),
                 int(bool(modules[k[0]].functions.get(k[1]) and modules[k[0]].functions[k[1]].attrs.get('static'))),
                 len(k[1]),
                 k[1],
@@ -160,13 +157,14 @@ def dedup_isa_modules(source, defines=None, includes=None, existing=None):
 
     canon = _icf_dedup(items, modules, group_isolated=False)
 
-    # Track exported (non-static) base names across the 5 ISA units.
+    # Track polymorphic @kernel roots across the 5 ISA units.
     base_to_units = {}
     for unit in ISA_UNITS:
         for fn in list(modules[unit].functions.values()):
             if fn.attrs.get('static') or fn.attrs.get('spec'):
                 continue
-            base = unmangle_isa(fn.name, unit)
+            dm = mangle.demangle(fn.name)
+            base = (dm.module, dm.name, dm.raw_params) if dm is not None else fn.name
             base_to_units.setdefault(base, []).append((unit, fn.name))
 
     dropped = {}
@@ -184,17 +182,19 @@ def dedup_isa_modules(source, defines=None, includes=None, existing=None):
                     modules[unit].functions.pop(fname, None)
                     modules[unit].ast.definitions = [d for d in modules[unit].ast.definitions if d.name != fname]
 
-    # If a base function existed in all 5 ISA units and all 5 folded to the single sse2 copy,
-    # unmangle it back to its clean universal name (e.g. copy_of_rep, fill_rep).
+    # If a kernel existed in all 5 ISA units and all 5 folded to the single sse2 copy,
+    # promote it to the ISA-independent universal mangled symbol (e.g. copy_of_rep, fill_rep).
     universal = {}
     for base, entries in base_to_units.items():
         if len(entries) == len(ISA_UNITS):
             reps = {canon.get(e, e) for e in entries}
             if len(reps) == 1:
                 sse2_name = next((fname for u, fname in entries if u == 'sse2'), None)
-                if sse2_name and sse2_name != base and sse2_name in modules['sse2'].functions and base not in modules['sse2'].functions:
-                    _rename_module_fn(modules['sse2'], sse2_name, base)
-                    universal[sse2_name] = base
+                if sse2_name and mangle.is_mangled(sse2_name):
+                    univ = mangle.with_variant(sse2_name, isa=None)
+                    if univ != sse2_name and sse2_name in modules['sse2'].functions and univ not in modules['sse2'].functions:
+                        _rename_module_fn(modules['sse2'], sse2_name, univ)
+                        universal[sse2_name] = univ
 
     return modules, {'dropped': dropped, 'universal': universal}
 
@@ -203,7 +203,7 @@ _DISCOVER_CACHE = {}
 
 
 def discover_isa_exports(source, defines=None, includes=None):
-    """Cached read-only summary of post-ICF exported functions per ISA unit for rules.py."""
+    """Cached read-only summary of post-ICF logical kernel names per ISA unit for rules.py."""
     source = Path(source).resolve()
     sk_fp = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in sorted(source.glob('*.sk')))
     key = (str(source), tuple(sorted((defines or {}).items())), tuple(str(x) for x in (includes or ())), sk_fp)
@@ -220,7 +220,7 @@ def discover_isa_exports(source, defines=None, includes=None):
                 continue
             if d.name not in m.functions:
                 continue
-            entries.append((d.name, dict(d.attrs)))
+            entries.append((mangle.logical_name(d.name), dict(d.attrs)))
         out[unit] = tuple(entries)
     _DISCOVER_CACHE[key] = (out, info)
     return out, info
@@ -238,6 +238,8 @@ class Config:
 
 
 def unpadded(name):
+    if mangle.is_mangled(name):
+        return mangle.with_variant(name, jcc=False)
     return name[:-len(JCC)] if name.endswith(JCC) else name
 
 
@@ -298,19 +300,19 @@ def copy_function(fn, name, rename):
     return new
 
 
-def read_configs(dispatch):
-    record = dispatch.ast.records['str_table']
+def read_configs(root):
+    record = root.ast.records['str_table']
     slot_names = []
     for f in record.fields:
         count = f[1].size // 8
         slot_names += [f[0]] if count == 1 else ['%s[%d]' % (f[0], i) for i in range(count)]
     assert 8 * len(slot_names) == record.size, 'str_table is not pointers alone'
-    bundle_record = dispatch.ast.records['str_bundle']
+    bundle_record = root.ast.records['str_bundle']
     size = bundle_record.size
     bundle_fields = [(fname, foff) for fname, _, foff in bundle_record.fields if fname not in ('name', 'needs')]
-    section = dispatch.data.sections.get('.data.rel.ro.str_bundles') or dispatch.data.sections['.rodata.str_bundles']
+    section = _find_data_section(root, 'str_bundles')
     relocs = {r.offset: r for r in section.relocs}
-    strings = dispatch.data.sections.get('.rodata.str1.1')
+    strings = root.data.sections.get('.rodata.str1.1')
     out = []
     for i in range(len(section.data) // size):
         base = i * size
@@ -328,7 +330,7 @@ def read_configs(dispatch):
                 values[fname] = int.from_bytes(section.data[at:at + 8], 'little')
         out.append(Config(name, needs, slots, values))
     initial = {}
-    table = dispatch.data.sections['.data.str_table']
+    table = _find_data_section(root, 'str_table')
     for r in table.relocs:
         initial[slot_names[r.offset // 8]] = r.symbol
     return out, initial, slot_names
@@ -336,16 +338,18 @@ def read_configs(dispatch):
 
 def slot_target(config, slot):
     sym = config.slots[slot]
+    if mangle.is_mangled(sym):
+        return mangle.with_variant(sym, bundle=config.name) if slot in PUBLIC else sym
     if slot in PUBLIC:
         return '%s.%s' % (config.name, sym)
     return 'jcc.' + unpadded(sym) if sym.endswith(JCC) else sym
 
 
-def retarget_tables(dispatch, configs, initial, slot_names):
-    bundle_record = dispatch.ast.records['str_bundle']
+def retarget_tables(root, configs, initial, slot_names):
+    bundle_record = root.ast.records['str_bundle']
     size = bundle_record.size
     bundle_fields = {fname: foff for fname, _, foff in bundle_record.fields if fname not in ('name', 'needs')}
-    section = dispatch.data.sections.get('.data.rel.ro.str_bundles') or dispatch.data.sections['.rodata.str_bundles']
+    section = _find_data_section(root, 'str_bundles')
     relocs = {r.offset: r for r in section.relocs}
     for ci, config in enumerate(configs):
         for fname, foff in bundle_fields.items():
@@ -355,14 +359,14 @@ def retarget_tables(dispatch, configs, initial, slot_names):
             r.symbol, r.symbol_is_section = slot_target(config, fname), False
     matching = next((c for c in configs if all(c.slots.get(s) == initial.get(s) for s in PUBLIC)), None)
     if matching is not None:
-        for r in dispatch.data.sections['.data.str_table'].relocs:
+        for r in _find_data_section(root, 'str_table').relocs:
             sname = slot_names[r.offset // 8]
             if sname in matching.slots:
                 r.symbol, r.symbol_is_section = slot_target(matching, sname), False
 
 
 def statics_of(modules, unit, fn):
-    return [t for t in referenced(fn) if t in modules[unit].functions and not t.startswith('str_')]
+    return [t for t in referenced(fn) if t in modules[unit].functions and mangle.is_mangled(t)]
 
 
 class Places(dict):
@@ -383,14 +387,14 @@ class Places(dict):
 
 
 def profile_of(profiles, name, configs, jcc):
-    key = ('jcc.' if jcc else '') + name
-    if key in profiles:
-        return normalize_profile(profiles[key])
+    lname = mangle.logical_name(mangle.with_variant(name, jcc=jcc) if mangle.is_mangled(name) else (('jcc.' if jcc else '') + name))
+    if lname in profiles:
+        return normalize_profile(profiles[lname])
     known = isinstance(profiles, (Places, Profiles))
-    want = name + JCC if jcc else name
+    want = mangle.with_variant(name, jcc=True) if (jcc and mangle.is_mangled(name)) else (name + JCC if jcc else name)
     seen = {}
     for c in configs:
-        cname = '%s.%s' % (c.name, name)
+        cname = mangle.logical_name(mangle.with_variant(name, bundle=c.name, jcc=False)) if mangle.is_mangled(name) else '%s.%s' % (c.name, name)
         if want in c.slots.values() and (known or cname in profiles):
             p = profiles.get(cname) if known else profiles[cname]
             if p is not None:
@@ -539,19 +543,20 @@ def collect_slot_targets(dispatch, configs, table_fields, data_names=()):
             target = fname[:-6] if fname.endswith('_fixed') else fname
             if target in slot_targets:
                 slot_targets[target].add(slot_target(c, fname))
-    table_sec = dispatch.data.sections.get('.data.str_table')
+    table_sec = _find_data_section(dispatch, 'str_table')
     if table_sec is not None:
         for r in table_sec.relocs:
             if not r.symbol_is_section and r.offset in table_slots:
                 slot_targets[table_slots[r.offset]].add(r.symbol)
     families = ('copy_no', 'copy_of', 'copy_ob', 'fill', 'cmp', 'chr')
     for fn in dispatch.functions.values():
+        lname = mangle.logical_name(fn.name)
         for fam in families:
-            if fn.name == 'pick_' + fam or fn.name.startswith('pick_' + fam + '_'):
+            if lname == 'pick_' + fam or lname.startswith('pick_' + fam + '_'):
                 for sym in referenced(fn):
                     if sym not in data_names:
                         slot_targets[fam].add(sym)
-    cand_sec = dispatch.data.sections.get('.data.rel.ro.str_candidates') or dispatch.data.sections.get('.rodata.str_candidates')
+    cand_sec = _find_data_section(dispatch, 'str_candidates')
     if cand_sec is not None and 'str_config' in dispatch.ast.records:
         cfg_rec = dispatch.ast.records['str_config']
         table_off = next(foff for fn_, _, foff in cfg_rec.fields if fn_ == 'table')
@@ -560,7 +565,7 @@ def collect_slot_targets(dispatch, configs, table_fields, data_names=()):
                 in_cfg = r.offset % cfg_rec.size
                 if in_cfg >= table_off and (in_cfg - table_off) in table_slots:
                     slot_targets[table_slots[in_cfg - table_off]].add(r.symbol)
-    kern_sec = dispatch.data.sections.get('.data.rel.ro.str_kernels') or dispatch.data.sections.get('.rodata.str_kernels')
+    kern_sec = _find_data_section(dispatch, 'str_kernels')
     if kern_sec is not None and 'str_kernel' in dispatch.ast.records:
         k_rec = dispatch.ast.records['str_kernel']
         fam_off = next(foff for fn_, _, foff in k_rec.fields if fn_ == 'family')
@@ -667,64 +672,58 @@ def build_library(source, archive, out, defines, phases, abi, variants=None, inc
     for unit, m in modules.items():
         for name in m.functions:
             owner.setdefault(name, unit)
-    configs, initial, slot_names = read_configs(modules['dispatch'])
-    table_fields = modules['dispatch'].ast.records['str_table'].fields
+    root_mod = modules['root']
+    configs, initial, slot_names = read_configs(root_mod)
+    table_fields = root_mod.ast.records['str_table'].fields
     devirt = not (defines and 'STR_TEST' in defines)
     entries = {'str_' + s: s for s in PUBLIC}
-    retarget_tables(modules['dispatch'], configs, initial, slot_names)
+    retarget_tables(root_mod, configs, initial, slot_names)
     report = []
     isa_of = dict(units)
     kernels = [s for s in slot_names if s not in PUBLIC]
     hot, cold = [], []
     for config in configs:
-        rename = {'str_' + s: '%s.%s' % (config.name, config.slots[s]) for s in PUBLIC}
+        rename = {'str_' + s: slot_target(config, s) for s in PUBLIC}
         group = 'entries of ' + config.name
         names = list(dict.fromkeys(config.slots[s] for s in HOT))
         copied = set(names)
         todo = [(owner[unpadded(name)], name, True) for name in names]
         while todo:
             unit, name, entry = todo.pop(0)
-            jcc = name.endswith(JCC)
+            jcc = mangle.is_jcc(name)
             fn = modules[unit].functions[unpadded(name)]
             local = {}
             for target in statics_of(modules, unit, fn):
-                mine = target + JCC if jcc else target
-                local[target] = '%s.%s' % (config.name, mine)
+                mine = mangle.with_variant(target, jcc=True) if jcc else target
+                local[target] = mangle.with_variant(mine, bundle=config.name)
                 if mine not in copied:
                     copied.add(mine)
                     todo.append((unit, mine, False))
-            copy = copy_function(fn, '%s.%s' % (config.name, name), {**rename, **local})
+            copy_name = mangle.with_variant(name, bundle=config.name)
+            copy = copy_function(fn, copy_name, {**rename, **local})
             if devirt:
                 devirtualize_table(copy, config, table_fields)
-            prof = resolve_phase(profiles.get('%s.%s' % (config.name, unpadded(name))), config.name)
+            prof = resolve_phase(profiles.get(mangle.logical_name(unpadded(copy_name))), config.name)
             item = (unit, isa_of[unit], copy, prof, jcc, group if entry else None)
             (hot if entry else cold).append(item)
         report.append('%s: %d entries, %d of them padded for the JCC erratum, %d functions of theirs' % (
-            config.name, len(names), sum(name.endswith(JCC) for name in names), len(copied) - len(names)))
+            config.name, len(names), sum(mangle.is_jcc(name) for name in names), len(copied) - len(names)))
     taken = {config.slots[s] for config in configs for s in config.slots if s not in PUBLIC}
-    wanted = {unpadded(name) for name in taken if name.endswith(JCC)}
-    for fn in modules['dispatch'].functions.values():
-        new_consts = {}
+    wanted = {unpadded(name) for name in taken if mangle.is_jcc(name)}
+    for fn in root_mod.functions.values():
         for ckey, v in fn.consts.items():
             if len(ckey) >= 2 and ckey[1] == 'sym' and v.uses:
                 sname = v.op.attrs['name']
-                if sname.endswith(JCC) and unpadded(sname) in owner:
-                    base = unpadded(sname)
-                    wanted.add(base)
-                    jname = 'jcc.' + base
-                    v.op.attrs['name'] = jname
-                    ckey = (ckey[0], 'sym', jname)
-                elif sname in owner and owner[sname] not in ('dispatch', 'derived'):
+                if mangle.is_jcc(sname) and unpadded(sname) in owner:
+                    wanted.add(unpadded(sname))
+                elif sname in owner and owner[sname] != 'root':
                     taken.add(sname)
-            new_consts[ckey] = v
-        fn.consts = new_consts
     for m in modules.values():
         for section in m.data.sections.values():
             for r in section.relocs:
-                if not r.symbol_is_section and r.symbol.endswith(JCC) and unpadded(r.symbol) in owner:
+                if not r.symbol_is_section and mangle.is_jcc(r.symbol) and unpadded(r.symbol) in owner:
                     wanted.add(unpadded(r.symbol))
-                    r.symbol = 'jcc.' + unpadded(r.symbol)
-    taken = {name for name in taken if not name.endswith(JCC)}
+    taken = {name for name in taken if not mangle.is_jcc(name)}
     twins, todo = [], [(owner[name], name) for name in sorted(wanted)]
     done = set()
     while todo:
@@ -733,12 +732,13 @@ def build_library(source, archive, out, defines, phases, abi, variants=None, inc
             continue
         done.add((unit, name))
         fn = modules[unit].functions[name]
-        local = {t: 'jcc.' + t for t in statics_of(modules, unit, fn)}
+        local = {t: mangle.with_variant(t, jcc=True) for t in statics_of(modules, unit, fn)}
         todo += [(unit, t) for t in local]
-        twins.append((unit, isa_of[unit], copy_function(fn, 'jcc.' + name, local), resolve_phase(profile_of(profiles, name, configs, True)), True, None))
+        twins.append((unit, isa_of[unit], copy_function(fn, mangle.with_variant(name, jcc=True), local),
+                      resolve_phase(profile_of(profiles, name, configs, True)), True, None))
     report.append('kernels: %d taken unpadded by the configurations, %d padded twins' % (len(taken), len(twins)))
     plain = [(unit, isa, fn) for unit, isa in units for fn in modules[unit].emitted()]
-    trampolines = [x for x in plain if x[0] == 'dispatch' and x[2].name in entries]
+    trampolines = [x for x in plain if x[0] == 'root' and x[2].name in entries]
     calls_first = sorted(trampolines, key=lambda x: slot_names.index(entries[x[2].name]))
     first = [(unit, isa, fn, resolve_phase(normalize_profile(0)), True, 'entry points') for unit, isa, fn in calls_first]
     used, near = [], set()
@@ -752,9 +752,9 @@ def build_library(source, archive, out, defines, phases, abi, variants=None, inc
             x = by_name.get((unit, todo.pop(0)))
             if x is not None and x[2].name not in taken and x not in near:
                 near.add(x)
-                used.append((*x, resolve_phase(profiles.get(x[2].name)), False, None))
+                used.append((*x, resolve_phase(profiles.get(mangle.logical_name(x[2].name))), False, None))
                 todo += statics_of(modules, unit, x[2])
-    rest = [(unit, isa, fn, resolve_phase(profiles.get(fn.name)), False, None) for unit, isa, fn in plain
+    rest = [(unit, isa, fn, resolve_phase(profiles.get(mangle.logical_name(fn.name))), False, None) for unit, isa, fn in plain
             if fn.name not in taken and (unit, isa, fn) not in trampolines and (unit, isa, fn) not in near]
     functions = first + hot + used + twins + cold + rest
     at = {(f[0], f[2].name): f for f in functions}
@@ -775,7 +775,7 @@ def build_library(source, archive, out, defines, phases, abi, variants=None, inc
     for unit, _ in units:
         report.append('%s: %d functions' % (unit, sum(1 for f in functions if f[0] == unit)))
     data_names = {x.name for m in modules.values() for x in m.data.symbols if x.type == 'STT_OBJECT'}
-    table_slots, slot_targets = collect_slot_targets(modules['dispatch'], configs, table_fields, data_names=data_names)
+    table_slots, slot_targets = collect_slot_targets(root_mod, configs, table_fields, data_names=data_names)
     data, exported, groups, lint, icf_report = build_object(
         modules, functions, api_names(modules), abi, variants=variants,
         table_slots=table_slots, slot_targets=slot_targets,
@@ -801,10 +801,8 @@ def referenced(fn):
 
 def api_names(modules):
     out = set()
-    for unit in ('dispatch', 'derived'):
-        m = modules.get(unit)
-        if m is None:
-            continue
+    m = modules.get('root')
+    if m is not None:
         out |= {f.name for f in m.functions.values() if not f.attrs.get('static')}
         out |= {x.name for x in m.data.symbols if x.type == 'STT_OBJECT' and x.bind == 'STB_GLOBAL'}
     return out
@@ -939,7 +937,7 @@ def verify_codegen(compiled_placed, table_slots=None, slot_targets=None, icf_ali
         if not targets:
             unknown_out.add(tnode)
         for t in targets:
-            rn = resolve_key('dispatch', t)
+            rn = resolve_key('root', t)
             if rn is None:
                 unknown_out.add(tnode)
             else:
@@ -1053,7 +1051,7 @@ def build_object(modules, functions, api, abi='sysv', variants=None, table_slots
         for f, targets in slot_targets.items():
             es = set()
             for t in targets:
-                rn = resolve_ir_key('dispatch', t)
+                rn = resolve_ir_key('root', t)
                 if rn is not None:
                     es.add(rn)
             cg[('table', f)] = es
@@ -1078,7 +1076,7 @@ def build_object(modules, functions, api, abi='sysv', variants=None, table_slots
                         u = set()
                         a16 = False
                         for t in targets:
-                            rn = resolve_ir_key('dispatch', t)
+                            rn = resolve_ir_key('root', t)
                             u.update(node_clobbers.get(rn, caller_saved) if rn is not None else caller_saved)
                             if rn is None or node_align16.get(rn, True):
                                 a16 = True
@@ -1125,13 +1123,15 @@ def build_object(modules, functions, api, abi='sysv', variants=None, table_slots
     if variants:
         extra = []
         for (unit, isa, fn, prof, jcc, group, _), (_, _, _, _, _, _, base_code, base_relocs) in zip(prepared, compiled):
-            vlist = variants.get(fn.name)
+            vlist = variants.get(fn.name) or variants.get(mangle.logical_name(fn.name))
             if not vlist:
                 continue
             seen = {(base_code, tuple(base_relocs))}
+            dm = mangle.demangle(fn.name)
+            bundle = (dm.bundle or '') if dm is not None else fn.name.partition('.')[0]
             for v in vlist:
-                vname = '%s__v__%s' % (fn.name, v['name'])
-                vprof = resolve_phase(normalize_profile(v), fn.name.partition('.')[0])
+                vname = mangle.with_variant(fn.name, variant=v['name']) if mangle.is_mangled(fn.name) else '%s__v__%s' % (fn.name, v['name'])
+                vprof = resolve_phase(normalize_profile(v), bundle)
                 vfn = copy_function(fn, vname, {})
                 vmf = prepare_function(vfn, isa, profile=vprof, table_slots=table_slots)
                 vmf, vcode, vrelocs = finish_function(vmf, jcc_align=jcc, clean_tails=clean_tails, profile=vprof)
@@ -1243,9 +1243,22 @@ def build_object(modules, functions, api, abi='sysv', variants=None, table_slots
     obj.sections['.note.GNU-stack'] = Section('.note.GNU-stack', 'SHT_PROGBITS', 0, 1, b'')
     names, func_symbols = {}, []
     for unit, fn, entry, size in code_symbols:
-        name = fn.name if fn.name not in names else '%s.c.%s' % (unit, fn.name)
+        name = fn.name
+        if name in names:
+            raise ValueError('duplicate emitted function symbol %s (%s and %s)' % (name, names[name], unit))
         names[name] = unit
-        func_symbols.append(Symbol(name, entry, size, 'STT_FUNC', 'STB_GLOBAL' if name in api else 'STB_LOCAL', '.text'))
+        bind = 'STB_GLOBAL' if name in api else 'STB_LOCAL'
+        if bind == 'STB_LOCAL' and (not mangle.is_mangled(name) or mangle.demangle(name) is None):
+            raise ValueError('unmangled local function symbol %s' % name)
+        if bind == 'STB_GLOBAL' and mangle.is_mangled(name):
+            raise ValueError('mangled global function symbol %s' % name)
+        func_symbols.append(Symbol(name, entry, size, 'STT_FUNC', bind, '.text'))
+    for sym in obj.symbols:
+        if sym.type == 'STT_OBJECT':
+            if sym.bind == 'STB_LOCAL' and (not mangle.is_mangled(sym.name) or mangle.demangle(sym.name) is None):
+                raise ValueError('unmangled local data symbol %s' % sym.name)
+            if sym.bind == 'STB_GLOBAL' and mangle.is_mangled(sym.name):
+                raise ValueError('mangled global data symbol %s' % sym.name)
     data_locals = [x for x in obj.symbols if x.bind == 'STB_LOCAL']
     data_globals = [x for x in obj.symbols if x.bind != 'STB_LOCAL']
     file_symbol = Symbol('libstr', 0, 0, 'STT_FILE', 'STB_LOCAL', 'ABS')

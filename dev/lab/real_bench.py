@@ -83,7 +83,7 @@ def build_so(archive=None, out_so=None, direct_cfg=None, sysroot=None, configs_s
             incs = [ROOT / '.build' / 'configs.sk']
         else:
             incs = ()
-        m = Module(ROOT / 'dispatch.sk', 'sse2', None, includes=incs)
+        m = Module(ROOT, 'sse2', None, includes=incs, unit='root')
         configs, _, _ = read_configs(m)
         cfg = next((c for c in configs if c.name == direct_cfg), None)
         if cfg is None:

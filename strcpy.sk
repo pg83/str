@@ -1,5 +1,21 @@
 // strcpy across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+@spec(strcpy)
+fn spec_strcpy(dst: *noalias u8, src: *const noalias u8) -> dst {
+    var i: usize = 0
+
+    loop {
+        let b = src[i]
+        dst[i] = b
+
+        if !b {
+            return dst
+        }
+
+        i += 1
+    }
+}
+
 @inline
 fn strcpy_page16(d: *u8, s: *const u8) -> *u8 {
     let a = align_down(s, 16)
@@ -28,8 +44,9 @@ comptime if isa.EVEX {
 }
 
 comptime if isa < avx2 {
+    @kernel
     @returns(d)
-    pub fn strcpy_long(d: *u8, s: *const u8, pa: *const u8) -> *void {
+    fn strcpy_long(d: *u8, s: *const u8, pa: *const u8) -> *void {
         var a = align_down(s, 16) + 16
         var next = v16.loada(a)
         var m = zero_mask16(next)
@@ -65,8 +82,9 @@ comptime if isa < avx2 {
         return (x == 0).bits()
     }
 
+    @kernel
     @returns(d)
-    pub fn strcpy_long(d: *u8, s: *const u8, pa: *const u8) -> *void {
+    fn strcpy_long(d: *u8, s: *const u8, pa: *const u8) -> *void {
         var a = pa
 
         if usize(a) & 31 {
@@ -199,8 +217,9 @@ comptime if isa < avx2 {
         }
     }
 
+    @kernel
     @returns(d)
-    pub fn strcpy_long(d: *u8, s: *const u8, known: *const u8) -> *void {
+    fn strcpy_long(d: *u8, s: *const u8, known: *const u8) -> *void {
         var a = align_down(known, 64)
         var x = v64.loada(a)
         var m: m64 = x.zero_mask() >> (known - a)
@@ -284,8 +303,9 @@ comptime if isa < avx2 {
 }
 
 comptime if isa < avx2 {
+    @kernel
     @returns(dst)
-    pub fn strcpy(dst: *u8, src: *const u8) -> *u8 {
+    fn strcpy(dst: *u8, src: *const u8) -> *u8 {
         return strcpy_page16(dst, src)
     }
 } else if isa == avx2 {
@@ -373,8 +393,9 @@ comptime if isa < avx2 {
         return false
     }
 
+    @kernel
     @returns(dst)
-    pub fn strcpy(dst: *u8, src: *const u8) -> *u8 {
+    fn strcpy(dst: *u8, src: *const u8) -> *u8 {
         likely if strcpy_tiny(dst, src) {
             return dst
         }
@@ -389,8 +410,9 @@ comptime if isa < avx2 {
         return strcpy_page16(d, s)
     }
 
+    @kernel
     @returns(dst)
-    pub fn strcpy(dst: *u8, src: *const u8) -> *u8 {
+    fn strcpy(dst: *u8, src: *const u8) -> *u8 {
         let s = src
         let d = dst
         let left = page_left(s)
@@ -445,4 +467,11 @@ comptime if isa < avx2 {
         @tail
         return simd_strcpy_long_tail(d, s)
     }
+}
+
+@export_c(str_strcpy)
+@returns(d)
+fn str_strcpy(d: *u8, s: *const u8) -> *u8 {
+    @tail
+    return str_table.strcpy(d, s)
 }

@@ -4,7 +4,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import ctype as T
+from . import ctype as T, mangle
 from .builtins import BUILTINS
 from .ast import Decl, Expr, Init, Stmt, Unit, cast, const, decay
 from .source import Error, Token, literal
@@ -55,23 +55,12 @@ ISA_CONF = {
     'evex': (T.V256, 32, True),
     'evex512': (T.V512, 64, True),
 }
-UNIT_STEMS = {'sse2', 'sse42', 'avx2', 'evex', 'evex512', 'dispatch', 'derived'}
 ISA_UNITS = ('sse2', 'sse42', 'avx2', 'evex', 'evex512')
 ISA_RANK = {name: idx for idx, name in enumerate(ISA_UNITS)}
-NON_KERNEL_STEMS = {'common', 'dispatch', 'derived', 'configs', 'spec'}
 
 
 class _IsaRank(int):
     """Sentinel int subtype for ISA tier comparisons (isa < avx2, isa == evex512)."""
-
-
-def mangle_isa(name, isa):
-    """Mangle a polymorphic kernel root name for a target ISA (preserving _flags suffix)."""
-    if name.endswith('_' + isa) or ('_' + isa + '_') in name:
-        return name
-    if name.endswith('_flags'):
-        return name[:-6] + '_' + isa + '_flags'
-    return name + '_' + isa
 
 
 def lex_sk(text, path='<string>'):
@@ -143,10 +132,11 @@ class SKParser:
         self.declarations = []
         self.definitions = []
         self.scopes = [{}]
-        self.file_scopes = {}
+        self.spec_scope = {}
         self.comptime_env = []
         self.comptime_specs = {}
         self.lazy_bodies = {}
+        self.lazy_globals = {}
         self.parsed_bodies = set()
         self.work_bodies = []
         self.func = None
@@ -205,6 +195,24 @@ class SKParser:
             fpath, toks, body_idx, req_tok_groups = self.lazy_bodies[decl]
             self.parsed_bodies.add(decl)
             self.work_bodies.append((fpath, toks, body_idx, decl, self.unit_isa, None, req_tok_groups, None, None))
+        elif decl in self.lazy_globals:
+            fpath, toks, start, storage, attrs, readonly, sym_name = self.lazy_globals.pop(decl)
+            saved = (self.current_file, self.tokens, self.i, self.scopes)
+            try:
+                self.current_file, self.tokens, self.i = fpath, toks, start
+                self.scopes = [self.scopes[0]]
+                self.parse_global(storage, attrs, readonly, scope=self.scopes[0], sym_name=sym_name)
+            finally:
+                self.current_file, self.tokens, self.i, self.scopes = saved
+
+    def _export_c_name(self, decl_name, attrs):
+        spec = attrs.get('export_c')
+        if spec is None:
+            return None
+        cname, guard = spec
+        if guard is not None and guard not in self.defines:
+            return None
+        return decl_name if cname is True else cname
 
     def lookup_comptime(self, name):
         for env in reversed(self.comptime_env):
@@ -354,31 +362,28 @@ class SKParser:
         for s in reversed(self.scopes[1:]):
             if name in s:
                 return s[name]
-        fscope = self.file_scopes.get(self.current_file)
-        if fscope is not None and name in fscope:
-            d = fscope[name]
-            self._demand(d)
-            return d
         d = self.scopes[0].get(name)
         if d is not None:
             self._demand(d)
             return d
         if name.endswith('_jcc'):
             base = self.scopes[0].get(name[:-4])
-            if base is not None and base.type.kind == 'function' and 'static' not in base.storage:
-                d = Decl(name, base.type, base.token, frozenset({'extern'}), dict(base.attrs), base.params)
+            if base is not None and base.type.kind == 'function' and mangle.is_mangled(base.name):
+                jname = mangle.with_variant(base.name, jcc=True)
+                d = Decl(jname, base.type, base.token, frozenset({'extern'}), dict(base.attrs), base.params)
                 self.scopes[0][name] = d
                 self.declarations.append(d)
                 return d
         return None
 
-    def bind(self, d, replace_ok=False, scope=None):
+    def bind(self, d, replace_ok=False, scope=None, key=None):
         scope = self.scopes[-1] if scope is None else scope
-        old = scope.get(d.name)
+        k = d.name if key is None else key
+        old = scope.get(k)
         if old is not None:
             in_local = (scope is self.scopes[-1] and len(self.scopes) != 1)
             if in_local or not T.compatible(old.type, d.type) or (old.body is not None and d.body is not None and not replace_ok):
-                d.token.error('conflicting declaration of ' + d.name)
+                d.token.error('conflicting declaration of ' + k)
             if d.type.kind == 'array' and d.type.count is not None:
                 old.type = d.type
             if 'static' not in d.storage and 'static' in old.storage:
@@ -387,11 +392,11 @@ class SKParser:
                 old.storage = old.storage - {'extern'}
             if d.init is not None:
                 if old.init is not None:
-                    d.token.error('redefinition of ' + d.name)
+                    d.token.error('redefinition of ' + k)
                 old.init = d.init
             old.attrs.update(d.attrs)
             return old
-        scope[d.name] = d
+        scope[k] = d
         return d
 
     def _collect_package(self):
@@ -418,15 +423,13 @@ class SKParser:
         if not self.is_pkg:
             add(self.path)
 
-        # Shared/function files before compilation units, configs.sk last.
+        # common.sk first, configs.sk last, everything else alphabetically.
         def rank(p):
-            if p.stem == 'configs':
-                return (3, p.name)
             if p.stem == 'common':
                 return (0, p.name)
-            if p.stem not in UNIT_STEMS:
-                return (1, p.name)
-            return (2, p.name)
+            if p.stem == 'configs':
+                return (2, p.name)
+            return (1, p.name)
 
         paths.sort(key=rank)
         for p in paths:
@@ -436,37 +439,24 @@ class SKParser:
             src_text = p.read_text() if text is None else text
             return [*lex_sk(src_text, path=str(p)), Token('eof', '', str(p))]
 
-        sources = []
-        extern_kernel_sources = []
-        for p in paths:
-            is_kernel_file = p.stem not in NON_KERNEL_STEMS and p.stem not in UNIT_STEMS
-            if is_kernel_file and self.unit_name in ('dispatch', 'derived'):
-                toks = load_tokens(p)
-                for u in ISA_UNITS:
-                    extern_kernel_sources.append((p, u, toks))
-            else:
-                sources.append((p, load_tokens(p)))
+        sources = [(p, load_tokens(p)) for p in paths]
         has_configs = any(p.stem == 'configs' for p, _ in sources)
         owned = set() if self.is_pkg else {self.path}
-        if self.is_pkg and self.unit_name in ('dispatch', 'derived'):
-            for p, _ in sources:
-                if p.stem == self.unit_name:
-                    owned.add(p)
-        if self.unit_name == 'dispatch':
-            if has_configs:
-                for p, _ in sources:
-                    if p.stem == 'configs':
-                        owned.add(p)
-            elif any(p.stem == 'common' for p, _ in sources):
-                dev_dir = str(Path(__file__).resolve().parent.parent)
-                if dev_dir not in sys.path:
-                    sys.path.insert(0, dev_dir)
-                import rules
-                cfg_path = (pkg_dir / 'configs.sk').resolve()
-                text = rules.make(pkg_dir)
-                sources.append((cfg_path, load_tokens(cfg_path, text)))
-                owned.add(cfg_path)
-                has_configs = True
+        if self.unit_name == 'root' and not has_configs and any(p.stem == 'common' for p, _ in sources):
+            dev_dir = str(Path(__file__).resolve().parent.parent)
+            if dev_dir not in sys.path:
+                sys.path.insert(0, dev_dir)
+            import rules
+            cfg_path = (pkg_dir / 'configs.sk').resolve()
+            text = rules.make(pkg_dir)
+            sources.append((cfg_path, load_tokens(cfg_path, text)))
+            has_configs = True
+        extern_kernel_sources = []
+        if self.unit_name == 'root':
+            for p, toks in sources:
+                if p.stem != 'configs':
+                    for u in ISA_UNITS:
+                        extern_kernel_sources.append((p, u, toks))
         self._extern_kernel_sources = extern_kernel_sources
         return sources, owned, has_configs
 
@@ -507,15 +497,13 @@ class SKParser:
                     self._scan_comptime_if(walk)
                     continue
                 attrs = self.parse_attrs()
-                is_pub = bool(self.take('pub'))
                 is_ext = bool(self.take('extern'))
-                is_internal = attrs.pop('internal', False)
                 if self.token.text not in ('struct', 'enum', 'type', 'fn', 'const', 'var'):
                     self.token.error('unexpected token %r at top level' % self.token.text)
                 kind = self.token.text
                 self.i += 1
                 start = self.i
-                items.append((fpath, toks, attrs, is_pub, is_ext, is_internal, kind, start))
+                items.append((fpath, toks, attrs, is_ext, kind, start))
                 self.skip_item()
 
         walk()
@@ -531,14 +519,14 @@ class SKParser:
         # Pass 1A: forward struct names, enums, type aliases, compile-time scalar consts, and struct layouts.
         pending_structs = []
         pending_consts = []
-        for idx, (fpath, toks, attrs, is_pub, is_ext, is_internal, kind, start) in enumerate(items):
+        for idx, (fpath, toks, attrs, is_ext, kind, start) in enumerate(items):
             if kind == 'struct':
                 self.current_file, self.tokens, self.i = fpath, toks, start
                 sname = self.ident()
                 self.records.setdefault(sname.text, T.Record(sname.text))
                 if self.token.text == '{':
                     pending_structs.append((fpath, toks, start))
-        for idx, (fpath, toks, attrs, is_pub, is_ext, is_internal, kind, start) in enumerate(items):
+        for idx, (fpath, toks, attrs, is_ext, kind, start) in enumerate(items):
             self.current_file, self.tokens, self.i = fpath, toks, start
             if kind == 'enum':
                 self.parse_enum()
@@ -547,7 +535,7 @@ class SKParser:
                 self.expect('=')
                 self.types[name.text] = self.parse_type()
                 self.take(';')
-            elif kind == 'const' and not is_pub and not is_ext and not is_internal:
+            elif kind == 'const' and not is_ext and self._export_c_name('', attrs) is None:
                 pending_consts.append((idx, fpath, toks, start))
 
         handled_consts = set()
@@ -593,71 +581,85 @@ class SKParser:
                 raise last_err
             pending_structs = remaining
 
-        # Pass 1B: function signatures & non-owned public/internal global declarations.
+        # Pass 1B: function signatures & global declarations.
         pending_globals = []
         self.set_active_isa(self.unit_isa)
-        # Register extern prototypes for polymorphic kernel roots across all ISA units (for dispatch/derived).
+        # Register extern prototypes for polymorphic @kernel roots across all ISA units (for root/configs).
         for fpath, target_isa, toks in extern_kernel_sources:
             self.set_active_isa(target_isa)
-            for _, _, attrs, is_pub, is_ext, is_internal, kind, start in self._scan_file(fpath, toks):
-                if kind != 'fn' or not (is_pub or is_internal) or attrs.get('always_inline') or attrs.get('spec'):
+            for _, _, attrs, is_ext, kind, start in self._scan_file(fpath, toks):
+                if kind != 'fn' or not attrs.get('kernel_root') or attrs.get('always_inline') or attrs.get('spec'):
                     continue
                 self.current_file, self.tokens, self.i = fpath, toks, start
                 fn_name, fn_ty, name, params, fn_attrs, _, _ = self._parse_fn_sig(attrs)
                 if any(p.attrs.get('comptime') for p in params):
                     continue
-                mangled = mangle_isa(fn_name, target_isa)
-                d = self.bind(Decl(mangled, fn_ty, name, frozenset({'extern'}), fn_attrs, params))
+                sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params], kernel=True, isa=target_isa)
+                alias = mangle.logical_isa_name(fn_name, target_isa)
+                d = self.bind(Decl(sym, fn_ty, name, frozenset({'extern'}), fn_attrs, params), scope=self.scopes[0], key=alias)
                 if d not in self.declarations:
                     self.declarations.append(d)
-                # Also expose unmangled extern alias for universal ICF-deduped kernels (e.g. copy_of_rep, fill_rep).
-                if fn_name != mangled and fn_name not in self.scopes[0]:
-                    du = self.bind(Decl(fn_name, fn_ty, name, frozenset({'extern'}), fn_attrs, params))
+                # Also expose universal alias for 5-ISA ICF-deduped kernels (e.g. copy_of_rep, fill_rep).
+                if fn_name not in self.scopes[0]:
+                    usym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params], kernel=True, isa=None)
+                    du = self.bind(Decl(usym, fn_ty, name, frozenset({'extern'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
                     if du not in self.declarations:
                         self.declarations.append(du)
         self.set_active_isa(self.unit_isa)
-        for idx, (fpath, toks, attrs, is_pub, is_ext, is_internal, kind, start) in enumerate(items):
+        for idx, (fpath, toks, attrs, is_ext, kind, start) in enumerate(items):
             if idx in handled_consts or kind in ('enum', 'type', 'struct'):
                 continue
             self.current_file, self.tokens, self.i = fpath, toks, start
             is_owned = fpath in owned
-            eff_pub = is_pub or (is_internal and 'STR_TEST' in self.defines)
-            storage = set()
-            if not eff_pub and not is_ext:
-                storage.add('static')
-            if is_ext:
-                storage.add('extern')
-            if attrs.get('always_inline'):
-                storage.add('static')
-                storage.add('inline')
             if kind == 'fn':
-                self._pass1_fn(fpath, toks, start, dict(attrs), frozenset(storage), is_pub, is_internal, is_owned)
+                self._pass1_fn(fpath, toks, start, dict(attrs), is_ext, is_owned)
             elif kind in ('const', 'var'):
                 readonly = (kind == 'const')
-                if is_owned:
-                    pending_globals.append((fpath, toks, start, frozenset(storage), dict(attrs), readonly))
-                elif is_pub or is_internal:
-                    gname = self.ident()
+                gname = self.ident()
+                cname = self._export_c_name(gname.text, attrs)
+                if cname is not None:
+                    g_attrs = {**attrs, 'export_c_active': cname}
+                    if self.unit_name == 'root' or is_owned:
+                        pending_globals.append((fpath, toks, start, frozenset(), g_attrs, readonly, cname))
+                    else:
+                        if self.take(':'):
+                            ty = self.parse_type()
+                            if readonly:
+                                ty = self.qualify_const(ty)
+                            d = self.bind(Decl(cname, ty, gname, frozenset({'extern'}), g_attrs), scope=self.scopes[0], key=gname.text)
+                            if d not in self.declarations:
+                                self.declarations.append(d)
+                elif is_ext:
                     if self.take(':'):
                         ty = self.parse_type()
                         if readonly:
                             ty = self.qualify_const(ty)
-                        d = self.bind(Decl(gname.text, ty, gname, frozenset({'extern'}), dict(attrs)))
+                        d = self.bind(Decl(gname.text, ty, gname, frozenset({'extern'}), dict(attrs)), scope=self.scopes[0], key=gname.text)
                         if d not in self.declarations:
                             self.declarations.append(d)
+                else:
+                    sym_name = mangle.mangle_data(fpath.stem, gname.text)
+                    if is_owned and self.unit_name not in ISA_UNITS and self.unit_name != 'root':
+                        pending_globals.append((fpath, toks, start, frozenset({'static'}), dict(attrs), readonly, sym_name))
+                    elif self.take(':'):
+                        ty = self.parse_type()
+                        if readonly:
+                            ty = self.qualify_const(ty)
+                        d = self.bind(Decl(sym_name, ty, gname, frozenset({'static'}), dict(attrs)), scope=self.scopes[0], key=gname.text)
+                        self.lazy_globals[d] = (fpath, toks, start, frozenset({'static'}), dict(attrs), readonly, sym_name)
 
         # Standalone compilation / dev/rules.py before configs.sk exists.
-        if not has_configs and self.unit_name != 'dispatch' and 'str_table' in self.records and 'str_table' not in self.scopes[0]:
+        if not has_configs and self.unit_name != 'root' and 'str_table' in self.records and 'str_table' not in self.scopes[0]:
             ty = T.Type('struct', base=self.records['str_table'])
-            d = self.bind(Decl('str_table', ty, Token('ident', 'str_table', str(self.path)), frozenset({'extern'})))
+            d = self.bind(Decl('str_table', ty, Token('ident', 'str_table', str(self.path)), frozenset({'extern'})), scope=self.scopes[0], key='str_table')
             if d not in self.declarations:
                 self.declarations.append(d)
 
-        # Pass 2A: owned global initializers (configs.sk first when owned by dispatch so section order is preserved).
+        # Pass 2A: owned exported global initializers (configs.sk first so section order is deterministic).
         pending_globals.sort(key=lambda g: (0 if g[0].stem == 'configs' else 1))
-        for fpath, toks, start, storage, attrs, readonly in pending_globals:
+        for fpath, toks, start, storage, attrs, readonly, sym_name in pending_globals:
             self.current_file, self.tokens, self.i = fpath, toks, start
-            self.parse_global(storage, attrs, readonly)
+            self.parse_global(storage, attrs, readonly, scope=self.scopes[0], sym_name=sym_name)
 
         # Pass 2B: owned function bodies + demand-loaded shared helpers + comptime specializations.
         while self.work_bodies:
@@ -695,8 +697,19 @@ class SKParser:
                 attrs['noinline'] = True
             elif name.text == 'ctor':
                 attrs['constructor'] = True
-            elif name.text == 'internal':
-                attrs['internal'] = True
+            elif name.text == 'export_c':
+                cname = True
+                guard = None
+                if self.take('('):
+                    if self.token.kind == 'string':
+                        cname = literal(self.token.text, self.token).decode()
+                        self.i += 1
+                    else:
+                        cname = self.ident().text
+                    if self.take(','):
+                        guard = self.ident().text
+                    self.expect(')')
+                attrs['export_c'] = (cname, guard)
             elif name.text == 'cold':
                 attrs['cold'] = True
             elif name.text == 'aligned':
@@ -714,14 +727,16 @@ class SKParser:
                 self.expect(')')
                 attrs['nounroll'] = (v == 1)
             elif name.text == 'kernel':
-                self.expect('(')
-                fam = self.ident().text
-                self.expect(',')
-                lo = const(self.expr())
-                self.expect('..')
-                hi = const(self.expr())
-                self.expect(')')
-                attrs['kernel'] = (fam, lo, hi)
+                attrs['kernel_root'] = True
+                if self.take('('):
+                    fam = self.ident().text
+                    if self.take(','):
+                        lo = const(self.expr())
+                        self.expect('..')
+                        hi = const(self.expr())
+                        attrs['kernel'] = (fam, lo, hi)
+                    attrs['kernel_root'] = fam
+                    self.expect(')')
             elif name.text == 'requires':
                 self.expect('(')
                 start = self.i
@@ -794,7 +809,7 @@ class SKParser:
                 continue
             if self.take(';'):
                 return
-            if self.i > start_i and t in ('fn', 'pub', 'extern', 'var', 'const', 'struct', 'enum', 'type', 'comptime', '@') and self.token.line != self.prev().line:
+            if self.i > start_i and t in ('fn', 'extern', 'var', 'const', 'struct', 'enum', 'type', 'comptime', '@') and self.token.line != self.prev().line:
                 return
             self.i += 1
 
@@ -931,21 +946,19 @@ class SKParser:
             conds.append(e)
         return conds, disjoint, param_aligns
 
-    def _pass1_fn(self, fpath, toks, start, attrs, storage, is_pub, is_internal, is_owned):
+    def _pass1_fn(self, fpath, toks, start, attrs, is_ext, is_owned):
         if attrs.get('spec'):
             if self.unit_name != 'sse2' and not is_owned:
                 return
             fn_name, fn_ty, name, params, fn_attrs, req_tok_groups, has_body = self._parse_fn_sig(attrs)
             if has_body:
-                d = self.bind(Decl(fn_name, fn_ty, name, storage, fn_attrs, params), scope=self.file_scopes.setdefault(fpath, {}))
+                sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params])
+                d = self.bind(Decl(sym, fn_ty, name, frozenset({'static'}), fn_attrs, params), scope=self.spec_scope, key=fn_name)
                 if d not in self.declarations:
                     self.declarations.append(d)
                 d.params = params
                 self.parsed_bodies.add(d)
                 self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
-            return
-
-        if not is_owned and not is_pub and not is_internal and fpath.stem in UNIT_STEMS:
             return
 
         sig_idx = self.i
@@ -956,58 +969,72 @@ class SKParser:
             if not fn_attrs.get('always_inline'):
                 name.error('comptime function %s must be @inline' % fn_name)
             fn_attrs['comptime_template'] = (fpath, toks, sig_idx, self.i, params, fn_ty.base, dict(fn_attrs), req_tok_groups)
-            scope = self.scopes[0] if is_pub else self.file_scopes.setdefault(fpath, {})
-            self.bind(Decl(fn_name, fn_ty, name, frozenset({'static', 'inline'}), fn_attrs, params), scope=scope)
+            self.bind(Decl(fn_name, fn_ty, name, frozenset({'static', 'inline'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
             return
 
-        if not has_body:
-            d = self.bind(Decl(fn_name, fn_ty, name, storage | {'extern'}, fn_attrs, params))
+        if not has_body or is_ext:
+            cname = self._export_c_name(fn_name, fn_attrs) or fn_name
+            d = self.bind(Decl(cname, fn_ty, name, frozenset({'extern'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
             if d not in self.declarations:
                 self.declarations.append(d)
             return
 
-        if attrs.get('always_inline') and is_pub:
-            d = self.bind(Decl(fn_name, fn_ty, name, storage, fn_attrs, params))
+        if fn_attrs.get('always_inline'):
+            sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params],
+                                   isa=self.unit_isa if self.unit_name in ISA_UNITS else None)
+            d = self.bind(Decl(sym, fn_ty, name, frozenset({'static', 'inline'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
             if d not in self.declarations:
                 self.declarations.append(d)
             d.params = params
             self.lazy_bodies[d] = (fpath, toks, self.i, req_tok_groups)
             return
 
-        if is_pub or is_internal:
-            is_kernel_file = fpath.stem not in NON_KERNEL_STEMS and fpath.stem not in UNIT_STEMS
-            if is_kernel_file and self.unit_name in ISA_UNITS:
-                mangled = mangle_isa(fn_name, self.unit_isa)
-                d = self.bind(Decl(mangled, fn_ty, name, storage, fn_attrs, params))
-                if d not in self.declarations:
-                    self.declarations.append(d)
-                if fn_name != mangled:
-                    self.file_scopes.setdefault(fpath, {})[fn_name] = d
-                    self.scopes[0].setdefault(fn_name, d)
-                d.params = params
-                self.parsed_bodies.add(d)
-                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
-                return
-            if is_owned:
-                d = self.bind(Decl(fn_name, fn_ty, name, storage, fn_attrs, params))
+        cname = self._export_c_name(fn_name, fn_attrs)
+        if cname is not None:
+            fn_attrs['export_c_active'] = cname
+            if self.unit_name == 'root' or is_owned:
+                d = self.bind(Decl(cname, fn_ty, name, frozenset(), fn_attrs, params), scope=self.scopes[0], key=fn_name)
                 if d not in self.declarations:
                     self.declarations.append(d)
                 d.params = params
                 self.parsed_bodies.add(d)
                 self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
             else:
-                ext_storage = (storage - {'static', 'inline'}) | {'extern'}
-                d = self.bind(Decl(fn_name, fn_ty, name, frozenset(ext_storage), fn_attrs, params))
+                d = self.bind(Decl(cname, fn_ty, name, frozenset({'extern'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
                 if d not in self.declarations:
                     self.declarations.append(d)
             return
 
-        # File-private function (owned file or functional kernel file).
-        d = self.bind(Decl(fn_name, fn_ty, name, storage, fn_attrs, params), scope=self.file_scopes.setdefault(fpath, {}))
+        if fn_attrs.get('constructor'):
+            sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params])
+            if self.unit_name == 'root' or is_owned:
+                d = self.bind(Decl(sym, fn_ty, name, frozenset({'static'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
+                if d not in self.declarations:
+                    self.declarations.append(d)
+                d.params = params
+                self.parsed_bodies.add(d)
+                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+            return
+
+        if fn_attrs.get('kernel_root'):
+            if self.unit_name in ISA_UNITS or is_owned:
+                sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params], kernel=True, isa=self.unit_isa)
+                d = self.bind(Decl(sym, fn_ty, name, frozenset(), fn_attrs, params), scope=self.scopes[0], key=fn_name)
+                if d not in self.declarations:
+                    self.declarations.append(d)
+                d.params = params
+                self.parsed_bodies.add(d)
+                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+            return
+
+        # Internal module-visible function: _SK-mangled, demand-loaded in caller's ISA.
+        sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params],
+                               isa=self.unit_isa if self.unit_name in ISA_UNITS else None)
+        d = self.bind(Decl(sym, fn_ty, name, frozenset({'static'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
         if d not in self.declarations:
             self.declarations.append(d)
         d.params = params
-        if is_owned:
+        if is_owned and self.unit_name not in ISA_UNITS and self.unit_name != 'root':
             self.parsed_bodies.add(d)
             self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
         else:
@@ -1133,7 +1160,7 @@ class SKParser:
             return T.array(self.qualify_const(ty.base), ty.count)
         return ty.qualify('const')
 
-    def parse_global(self, storage, attrs, readonly):
+    def parse_global(self, storage, attrs, readonly, scope=None, sym_name=None):
         name = self.ident()
         ty = self.parse_type() if self.take(':') else None
         init = None
@@ -1145,7 +1172,7 @@ class SKParser:
                 if val is not None:
                     cty = ty if ty is not None else init.expr.type
                     val = T.convert_integer(val, cty) if cty.kind == 'int' else val
-                    self.bind(Decl(name.text, cty, name, frozenset({'const_val'}), init=val))
+                    self.bind(Decl(name.text, cty, name, frozenset({'const_val'}), init=val), scope=scope, key=name.text)
                     self.take(';')
                     return
         if ty is None:
@@ -1156,7 +1183,7 @@ class SKParser:
             ty = self.qualify_const(ty)
         if init is not None:
             ty = self.check_init(ty, init)
-        d = self.bind(Decl(name.text, ty, name, storage, attrs, init=init))
+        d = self.bind(Decl(sym_name or name.text, ty, name, storage, attrs, init=init), scope=scope, key=name.text)
         if d not in self.declarations:
             self.declarations.append(d)
         if 'extern' not in storage and d not in self.definitions:
@@ -1595,7 +1622,8 @@ class SKParser:
                 if old_rp not in old_to_new:
                     op.error('@returns cannot refer to a comptime parameter')
                 spec_attrs['returns_param'] = old_to_new[old_rp]
-            spec_name = '%s__ct_%d' % (tmpl_decl.name, len(self.comptime_specs))
+            spec_name = mangle.mangle_fn(tfpath.stem, '%s_ct%d' % (tmpl_decl.name, len(self.comptime_specs)),
+                                         [p.type for p in rt_params], isa=self.active_isa)
             spec_ty = T.function(inst_ret_ty, [p.type for p in rt_params])
             spec_decl = Decl(spec_name, spec_ty, tmpl_decl.token, frozenset({'static', 'inline'}), spec_attrs, rt_params)
             self.declarations.append(spec_decl)

@@ -941,7 +941,7 @@ def generate(seed=1, records=RECORDS, include_real=True):
             bblock = build_gt32_boost(op)
         trace += add('boost.' + op, bblock[:BOOST_RECORDS], passes=4)
 
-    # Per-function acceptance traces for derived.sk wrappers (appended after
+    # Per-function acceptance traces for derived str_* wrappers (appended after
     # existing segments so full, real, and prim.* RNG streams stay bit-identical).
     for op in DERIVED_PRIMS:
         dblock = [body(op) for _ in range(DERIVED_RECORDS)]

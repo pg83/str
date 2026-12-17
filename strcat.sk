@@ -1,8 +1,9 @@
-// strcat across SSE2, AVX2, EVEX-256, and EVEX-512.
+// strcat / strncat across SSE2, AVX2, EVEX-256, and EVEX-512.
 
 comptime if isa < avx2 {
+    @kernel
     @returns(dst)
-    pub fn strcat(dst: *u8, src: *const u8) -> *u8 {
+    fn strcat(dst: *u8, src: *const u8) -> *u8 {
         str_strcpy(dst + str_strlen(dst), src)
         return dst
     }
@@ -55,8 +56,9 @@ comptime if isa < avx2 {
         return dst
     }
 
+    @kernel
     @returns(dst)
-    pub fn strcat(dst: *u8, src: *const u8) -> *u8 {
+    fn strcat(dst: *u8, src: *const u8) -> *u8 {
         let d: *const u8 = dst
         let s = src
 
@@ -125,8 +127,9 @@ comptime if isa < avx2 {
         return dst
     }
 
+    @kernel
     @returns(dst)
-    pub fn strcat(dst: *u8, src: *const u8) -> *u8 {
+    fn strcat(dst: *u8, src: *const u8) -> *u8 {
         let d: *const u8 = dst
         let s = src
 
@@ -147,4 +150,19 @@ comptime if isa < avx2 {
         @tail
         return simd_strcat_long(dst, src)
     }
+}
+
+@export_c(str_strcat)
+@returns(d)
+fn str_strcat(d: *u8, s: *const u8) -> *u8 {
+    @tail
+    return str_table.strcat(d, s)
+}
+
+@export_c(str_strncat)
+@returns(d)
+fn str_strncat(d: *u8, s: *const u8, n: usize) -> *u8 {
+    let e = d + str_strlen(d)
+    copy_cstr_tail(e, s, str_strnlen(s, n))
+    return d
 }

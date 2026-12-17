@@ -1,0 +1,12 @@
+// strsep.
+
+@export_c(str_strsep)
+fn str_strsep(sp: **u8, sep: *const u8) -> *u8 {
+    let s = *sp
+
+    if !s {
+        return null
+    }
+
+    return split_token(s, sep, sp)
+}

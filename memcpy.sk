@@ -1,5 +1,19 @@
 // memcpy / memmove and copy size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
 
+@spec(memcpy)
+fn spec_memcpy(dst: *noalias void, src: *const noalias void, n: usize) -> dst {
+    let d: *u8 = dst
+    let s: *const u8 = src
+    var i: usize = 0
+
+    while i < n {
+        d[i] = s[i]
+        i += 1
+    }
+
+    return dst
+}
+
 @inline
 fn overlap_back(d: *const void, s: *const void, n: usize) -> bool {
     return usize(d) - usize(s) < n
@@ -17,7 +31,7 @@ fn call_copy(fns: *const copy_fn, cuts: *const usize, d: *u8, s: *const u8, n: u
 
 @kernel(copy_no, 9..63)
 @returns(d)
-pub fn copy_no_rep(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_no_rep(d: *u8, s: *const u8, n: usize) -> *void {
     if n >= 2048 {
         let h = v16.load4(s)
         var skew: usize
@@ -39,7 +53,7 @@ pub fn copy_no_rep(d: *u8, s: *const u8, n: usize) -> *void {
 
 @kernel(copy_of, 9..63)
 @returns(d)
-pub fn copy_of_rep(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_of_rep(d: *u8, s: *const u8, n: usize) -> *void {
     unlikely if usize(s - d) < 64 {
         @tail
         return copy_of_loop(d, s, n)
@@ -222,44 +236,70 @@ fn copy_entry(dst: *void, src: *const void, n: usize, comptime is_move: bool) ->
     return call_copy(str_table.copy_no, str_table.copy_no_cut, d, s, n)
 }
 
+@kernel
 @returns(dst)
-pub fn memcpy(dst: *void, src: *const void, n: usize) -> *void {
+fn memcpy(dst: *void, src: *const void, n: usize) -> *void {
     return copy_entry(dst, src, n, false)
 }
 
+@kernel
 @returns(dst)
-pub fn memmove(dst: *void, src: *const void, n: usize) -> *void {
+fn memmove(dst: *void, src: *const void, n: usize) -> *void {
     return copy_entry(dst, src, n, true)
 }
 
 @kernel(copy_no, 9..63)
 @returns(d)
-pub fn copy_no_loop(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_no_loop(d: *u8, s: *const u8, n: usize) -> *void {
     return copy_fwd(vec, false, false, d, s, n)
 }
 
 @kernel(copy_of, 9..63)
 @returns(d)
-pub fn copy_of_loop(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_of_loop(d: *u8, s: *const u8, n: usize) -> *void {
     return copy_fwd(vec, false, false, d, s, n)
 }
 
 @kernel(copy_ob, 9..63)
 @returns(d)
-pub fn copy_ob_loop(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_ob_loop(d: *u8, s: *const u8, n: usize) -> *void {
     return copy_backward(d, s, n)
 }
 
 @kernel(copy_no, 9..63)
 @returns(d)
-pub fn copy_no_nt(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_no_nt(d: *u8, s: *const u8, n: usize) -> *void {
     return copy_fwd(H64, true, false, d, s, n)
 }
 
 comptime if isa >= avx2 {
     @kernel(copy_no, 9..63)
     @returns(d)
-    pub fn copy_no_nt2(d: *u8, s: *const u8, n: usize) -> *void {
+    fn copy_no_nt2(d: *u8, s: *const u8, n: usize) -> *void {
         return copy_fwd(H64, true, true, d, s, n)
     }
+}
+
+@export_c(str_memcpy)
+@returns(d)
+fn str_memcpy(d: *void, s: *const void, n: usize) -> *void {
+    likely if n <= 32 {
+        copy_small(d, s, n)
+        return
+    }
+
+    @tail
+    return str_table.memcpy(d, s, n)
+}
+
+@export_c(str_memmove)
+@returns(d)
+fn str_memmove(d: *void, s: *const void, n: usize) -> *void {
+    likely if n <= 32 {
+        copy_small(d, s, n)
+        return
+    }
+
+    @tail
+    return str_table.memmove(d, s, n)
 }

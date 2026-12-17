@@ -1,5 +1,16 @@
 // strcmp across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+@spec(strcmp)
+fn spec_strcmp(a: *const u8, b: *const u8) -> i32 {
+    var i: usize = 0
+
+    while a[i] && a[i] == b[i] {
+        i += 1
+    }
+
+    return i32(a[i]) - i32(b[i])
+}
+
 comptime if isa <= avx2 {
     @inline
     fn diff_or_zero_mask16(a: v16, b: v16) -> u32 {
@@ -113,7 +124,8 @@ comptime if isa.EVEX {
 }
 
 comptime if isa < avx2 {
-    pub fn strcmp(left: *const u8, right: *const u8) -> i32 {
+    @kernel
+    fn strcmp(left: *const u8, right: *const u8) -> i32 {
         var a = left
         var b = right
         var result: i32
@@ -126,7 +138,8 @@ comptime if isa < avx2 {
         return str_table.strcmp_tail(a, b)
     }
 } else {
-    pub fn strcmp(left: *const u8, right: *const u8) -> i32 {
+    @kernel
+    fn strcmp(left: *const u8, right: *const u8) -> i32 {
         var a = left
         var b = right
 
@@ -198,7 +211,8 @@ comptime if isa < avx2 {
 }
 
 comptime if isa < avx2 {
-    pub fn strcmp_tail(a_in: *const u8, b_in: *const u8) -> i32 {
+    @kernel
+    fn strcmp_tail(a_in: *const u8, b_in: *const u8) -> i32 {
         var a = a_in
         var b = b_in
         var result: i32
@@ -219,7 +233,8 @@ comptime if isa < avx2 {
         }
     }
 } else if isa == avx2 {
-    pub fn strcmp_tail(pa: *const u8, pb: *const u8) -> i32 {
+    @kernel
+    fn strcmp_tail(pa: *const u8, pb: *const u8) -> i32 {
         var a = pa
         var b = pb
         var result: i32
@@ -266,7 +281,8 @@ comptime if isa < avx2 {
         }
     }
 } else {
-    pub fn strcmp_tail(a_in: *const u8, b_in: *const u8) -> i32 {
+    @kernel
+    fn strcmp_tail(a_in: *const u8, b_in: *const u8) -> i32 {
         var a = a_in
         var b = b_in
 
@@ -334,4 +350,10 @@ comptime if isa < avx2 {
             b += n
         }
     }
+}
+
+@export_c(str_strcmp)
+fn str_strcmp(a: *const u8, b: *const u8) -> i32 {
+    @tail
+    return str_table.strcmp(a, b)
 }

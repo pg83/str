@@ -395,7 +395,7 @@ store to the stack and every push below the return address (the caller's
 frame is not the function's to write: a frame that reached it was
 refuted there).
 
-The wrappers in `derived.sk` call the entry points through the table. A call is taken by its slot's
+The derived `str_*` wrappers across the function files call the entry points through the table. A call is taken by its slot's
 contract, the slot's spec, which every configuration's implementation there
 is proved by: node.py checks that the entry is the jump through its slot and
 that each bundle in `str_bundles` points to a proved implementation (before the constructor runs the table is the plain sse2

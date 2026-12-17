@@ -1873,12 +1873,13 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
         return '\n'.join(out)
 
     text = [
+        '@export_c(str_table)',
         '@aligned(64)',
-        'pub var str_table: str_table = {',
+        'var str_table: str_table = {',
         fmt_initial_table('    '),
         '}',
         '',
-        '@internal',
+        '@export_c(str_bundles, STR_TEST)',
         'const str_bundles: []str_bundle = {',
     ]
     for b in bundles:
@@ -1890,7 +1891,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
     text += ['}', '']
 
     text += [
-        '@internal',
+        '@export_c(str_pick_bundle, STR_TEST)',
         'fn str_pick_bundle(f: *const str_facts) -> u32 {',
         picker.emit_sk('    ', fmt_val=lambda v: '%su32' % v),
         '}',
@@ -1915,7 +1916,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
         ]
 
     text += [
-        '@internal',
+        '@export_c(str_build_table, STR_TEST)',
         'fn str_build_table(t: *str_table, f: *const str_facts, b: *const str_bundle) {',
     ]
     for slot in src.slots:
@@ -1974,7 +1975,8 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
 
     text += [
         'comptime if defined(STR_TEST) {',
-        '    pub const str_candidates: []str_config = {',
+        '    @export_c(str_candidates)',
+        '    const str_candidates: []str_config = {',
     ]
     for unit, facts in UNITS.items():
         mine = {slot: [fn for fn in fns if src.unit[fn] == unit] for slot, fns in src.candidates.items()}
@@ -1985,9 +1987,11 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
     text += [
         '    }',
         '',
-        '    pub const str_ncandidates: u32 = u32(len(str_candidates))',
+        '    @export_c(str_ncandidates)',
+        '    const str_ncandidates: u32 = u32(len(str_candidates))',
         '',
-        '    pub const str_kernels: []str_kernel = {',
+        '    @export_c(str_kernels)',
+        '    const str_kernels: []str_kernel = {',
     ]
     for i, fam in enumerate(FAMILIES):
         for name, lo, hi in src.kernels[fam]:
@@ -1996,7 +2000,8 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
     text += [
         '    }',
         '',
-        '    pub const str_nkernels: u32 = u32(len(str_kernels))',
+        '    @export_c(str_nkernels)',
+        '    const str_nkernels: u32 = u32(len(str_kernels))',
         '}',
     ]
     return '\n'.join(text + [''])

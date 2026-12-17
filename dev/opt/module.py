@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from . import mangle
 from .data import emit_data
 from .lang import parse_file
 from .lower import lower_function
@@ -23,7 +24,7 @@ class Module:
         referenced = {r.symbol for s in self.data.sections.values() for r in s.relocs}
         for fn in self.functions.values():
             fn.attrs['isa'] = isa
-            if fn.name.endswith('_flags'):
+            if mangle.base_name(fn.name).endswith('_flags'):
                 fn.attrs['string_flags'] = True
             if fn.name in referenced or '.text.' + fn.name in referenced:
                 fn.attrs['address_taken'] = True

@@ -26,6 +26,7 @@ import time
 
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 32768))
 
+from . import mangle
 from .ir import Dominators, I1, I8, I16, I32, I64, PTR, VOID, find_loops, int_ty
 from .library import ISA_UNITS, UNITS, copy_function, dedup_isa_modules, unit_source
 from .module import Module
@@ -2020,8 +2021,11 @@ def _build_isa_resolver(opt_modules, table_fields, isa):
     by_name = {}
     for unit, m in opt_modules.items():
         for name, fn in m.functions.items():
+            lname = mangle.logical_name(name)
             by_name.setdefault(name, fn)
             by_name[(unit, name)] = fn
+            by_name.setdefault(lname, fn)
+            by_name[(unit, lname)] = fn
 
     scalar_slots = {}
     array_slots = []
@@ -2234,18 +2238,26 @@ def _prove_page_safety(solver, opt_modules, table_fields, dump_dir=None):
     return proved
 
 
+def _find_unit_fn(mod, fname):
+    if fname in mod.functions:
+        return mod.functions[fname]
+    for name, fn in mod.functions.items():
+        if mangle.logical_name(name) == fname:
+            return fn
+    raise KeyError(fname)
+
+
 def _prove_translation_validation(solver, unopt_fns, unopt_modules, opt_modules, table_fields, dump_dir=None):
     proved = []
 
     # 1. Validate pure vector/algebraic kernels (auto-vpternlogd, EVEX mask flips, truffle, BMI1).
     pure_targets = [
-        ('evex', 'simd_stop_mask'),
-        ('evex512', 'simd_stop_mask'),
         ('avx2', 'truffle_members'),
+        ('evex', 'truffle_members'),
     ]
     for unit, fname in pure_targets:
         before = unopt_fns[(unit, fname)]
-        after = opt_modules[unit].functions[fname]
+        after = _find_unit_fn(opt_modules[unit], fname)
         resolver_b, _ = _build_isa_resolver(unopt_modules, table_fields, unit)
         resolver_a, _ = _build_isa_resolver(opt_modules, table_fields, unit)
         ctx = SMTCtx()
@@ -2292,7 +2304,7 @@ def _prove_translation_validation(solver, unopt_fns, unopt_modules, opt_modules,
     ]
     for unit, fname, kind, buf_len in mem_targets:
         before = unopt_fns[(unit, fname)]
-        after = opt_modules[unit].functions[fname]
+        after = _find_unit_fn(opt_modules[unit], fname)
         resolver_a, _ = _build_isa_resolver(opt_modules, table_fields, unit)
         resolver_b, _ = _build_isa_resolver(unopt_modules, table_fields, unit)
         ctx = SMTCtx()
@@ -2564,6 +2576,7 @@ def prove_library(source, includes=None, defines=None, solver_kind='auto', emit_
             sroa(snap)
             mem2reg(snap)
             unopt_fns[(unit, fn.name)] = snap
+            unopt_fns[(unit, mangle.logical_name(fn.name))] = snap
             um.functions[fn.name] = snap
         unopt_modules[unit] = um
         optimize(m)
@@ -2573,7 +2586,7 @@ def prove_library(source, includes=None, defines=None, solver_kind='auto', emit_
                 specs.setdefault(fn.attrs['spec'], fn)
     dedup_isa_modules(root, defines=defines, includes=includes, existing=opt_modules)
 
-    table_fields = opt_modules['dispatch'].ast.records['str_table'].fields
+    table_fields = opt_modules['root'].ast.records['str_table'].fields
     solver = make_solver(root, kind=solver_kind)
     try:
         page_ok = _prove_page_safety(solver, opt_modules, table_fields, dump_dir)
