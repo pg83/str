@@ -143,16 +143,13 @@ fn memset(dst: *void, c: i32, n: usize) -> *void {
                 return fill_fwd(false, d, c, n)
             }
         } else {
+            if n <= 64 {
+                fill_pair(v32, d, c, n)
+                return dst
+            }
+
             if n <= 128 {
-                let v = v32.splat(i8(c))
-                store(d, v)
-                store(d + n - 32, v)
-
-                if n > 64 {
-                    store(d + 32, v)
-                    store(d + n - 64, v)
-                }
-
+                fill_pair(H64, d, c, n)
                 return dst
             }
         }
@@ -165,8 +162,12 @@ fn memset(dst: *void, c: i32, n: usize) -> *void {
         }
 
         if n <= 512 {
-            fill_pair(H256, d, c, n)
-            return dst
+            comptime if isa == evex512 {
+                fill_pair(H256, d, c, n)
+                return dst
+            } else {
+                return fill_fwd(false, d, c, n)
+            }
         }
     }
 

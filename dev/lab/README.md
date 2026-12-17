@@ -54,7 +54,7 @@ are the ones glibc's own startup dispatched on this CPU, and ours are
 `libstr.a` built with `-D STR_TEST`, which keeps every candidate and twin and
 names them all in `str_candidates` and `str_kernels`. The kernels are local
 symbols, so `lab.py` writes their names and their places in the one `.text`
-into `names.inc` and the bench resolves an address through it.
+into `names.c` and the bench resolves an address through it.
 
 ## What a slot is
 

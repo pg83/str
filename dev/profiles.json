@@ -1,1 +1,26 @@
-{}
+{
+  "avx2.memchr_avx2": {
+    "jcc64": true,
+    "phase": 48
+  },
+  "avx2.strnlen_avx2": {
+    "zero_lca": true
+  },
+  "avx2_jcc.memchr_avx2": {},
+  "avx2_jcc.strnlen_avx2": {},
+  "evex_jcc.memmove_evex": {
+    "phase": 32
+  },
+  "evex_jcc.memset_evex": {
+    "phase": 32
+  },
+  "evex_jcc.strcmp_evex512": {
+    "phase": 0
+  },
+  "evex_jcc.strnlen_evex512": {
+    "phase": 16
+  },
+  "evex_jcc.strspn_evex": {
+    "phase": 16
+  }
+}

@@ -84,10 +84,10 @@ lab = command(
     deps=[configs, lab_sysroot],
     inputs=[
         *SOURCES, "$(B)/configs.sk", "$(B)/lab/sysroot",
-        "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/stubs.c",
+        "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
         "$(S)/dev/lab/lab.py", "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz",
     ],
-    outputs=["$(B)/lab/bench", "$(B)/lab/workload.bin"],
+    outputs=["$(B)/lab/bench", "$(B)/lab/workload.bin", "$(B)/lab/libstr.a", "$(B)/lab/names.c"],
     cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--sysroot", "$(B)/lab/sysroot", "-I", "$(B)/configs.sk", "--out", "$(B)/lab"],
     descr="LB",
     color="magenta",

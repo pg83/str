@@ -152,17 +152,18 @@ fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
 
     @unroll(1)
     while dp > stop {
-        dp -= pack4.BYTES
-        sp -= pack4.BYTES
-        let x3 = vec.load(sp + 3 * isa.BYTES)
-        let x2 = vec.load(sp + 2 * isa.BYTES)
-        let x1 = vec.load(sp + isa.BYTES)
-        let x0 = vec.load(sp)
+        let x3 = vec.load(sp - isa.BYTES)
+        let x2 = vec.load(sp - 2 * isa.BYTES)
+        let x1 = vec.load(sp - 3 * isa.BYTES)
+        let x0 = vec.load(sp - 4 * isa.BYTES)
         let p = pack4(x0, x1, x2, x3)
 
         comptime for j in (3, 2, 1, 0) {
-            storea(dp + j * isa.BYTES, p[j])
+            storea(dp - (4 - j) * isa.BYTES, p[j])
         }
+
+        dp -= pack4.BYTES
+        sp -= pack4.BYTES
     }
 
     store(d + n - vec.BYTES, tail)

@@ -144,7 +144,9 @@ struct named {
     unsigned long at;
 };
 
-#include "names.inc"
+extern const unsigned long names_anchor;
+extern const struct named names[];
+extern const unsigned names_count;
 
 enum { WORK_TRACE, WORK_CLASS, WORK_STAND };
 enum { SLOT_NONE, SLOT_SCALAR, SLOT_CLASS, SLOT_VALUE };
@@ -2941,11 +2943,11 @@ static const char *const core_prims[] = {"memcpy", "memmove", "memset", "memcmp"
 static const char *const derived_prims[] = {"strstr", "memmem", "strpbrk", "strlcpy", "mempcpy", "strlcat", "strncat",
                                             "strsep", "strtok", "strtok_r", "bcmp", "bzero", "bcopy"};
 
-static const char *name_of(const void *fn) {
+static __attribute__((noinline)) const char *name_of(const void *fn) {
     const char *base = (const char *)(const void *)str_memcpy - names_anchor;
     unsigned long at = (unsigned long)((const char *)fn - base);
 
-    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
+    for (unsigned i = 0; i < names_count; i++) {
         if (names[i].at == at) {
             return names[i].name;
         }
@@ -3509,7 +3511,7 @@ static void phase_tune(unsigned host, char **only, int nonly) {
         int n = 0;
         n = add_cand(cands, n, base_name, base_fn);
 
-        for (unsigned k = 0; k < sizeof names / sizeof names[0]; k++) {
+        for (unsigned k = 0; k < names_count; k++) {
             if (!strncmp(names[k].name, prefix, plen)) {
                 void *vfn = (void *)(base_addr + names[k].at);
                 n = add_cand(cands, n, names[k].name, vfn);
@@ -4333,7 +4335,7 @@ static void run_diag_one(void *ctx, int idx) {
     memset(&sg, 0, sizeof sg);
     size_t count = t->a.count ? t->a.count : wl.calls;
 
-    for (int rep = 0; rep < 3; rep++) {
+    for (int rep = 0; rep < 4; rep++) {
         trace_mem_reset_colored(&tm, t->a.big, &rng);
         trace_run_arm(&tm, &t->b, 1);
         dispatch_table();

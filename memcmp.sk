@@ -106,21 +106,23 @@ fn load_pack4(p: *const u8, comptime aligned: bool) -> pack4 {
 
 comptime if isa == avx2 {
     @inline
-    fn cmp_pack4_ptrs(pa: *const u8, pb: *const u8, comptime aligned: bool, out: *i32) -> bool {
+    fn cmp_pack4_ptrs(a: *const u8, b: *const u8, pa: *const u8, pb: *const u8, comptime aligned: bool, out: *i32) -> bool {
         let e = load_pack4(pa, aligned).eq(pack4.load(pb))
         let m = e.and_reduce().movemask() + 1
 
         if m {
+            let base = usize(pa - a)
+
             comptime for j in 0..3 {
                 let mj = e[j].movemask() + 1
 
                 if mj {
-                    *out = byte_diff(pa, pb, j * 32 + usize(ctz(mj)))
+                    *out = byte_diff(a, b, base + j * 32 + usize(ctz(mj)))
                     return true
                 }
             }
 
-            *out = byte_diff(pa, pb, 96 + usize(ctz(m)))
+            *out = byte_diff(a, b, base + 96 + usize(ctz(m)))
             return true
         }
 
@@ -207,7 +209,7 @@ fn cmp_loop(a: *const u8, b: *const u8, n: usize) -> i32 {
 
                 @iv(separate)
                 while pa < end {
-                    if cmp_pack4_ptrs(pa, pb, true, &diff) {
+                    if cmp_pack4_ptrs(a, b, pa, pb, true, &diff) {
                         return diff
                     }
 

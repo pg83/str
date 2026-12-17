@@ -22,6 +22,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / 'dev'))
 sys.path.insert(0, str(HERE))
 
+from opt import mangle
 from opt.library import PUBLIC, read_configs, slot_target, unpadded
 from opt.module import Module
 from opt.profile import diff_default, load_profiles, normalize
@@ -69,13 +70,12 @@ def load_config_map():
 
 
 def profile_key(config_name, sym_name):
-    from opt import mangle
     base = mangle.logical_name(unpadded(sym_name))
     return '%s.%s' % (config_name, base)
 
 
 def active_entries(configs, hosts, slots):
-    """Map host -> list of (slot, full_sym, prof_key, is_jcc)."""
+    """Map host -> list of (slot, full_sym, bench_name, prof_key, is_jcc)."""
     out = {}
     for h in hosts:
         cname = hosts[h]
@@ -84,8 +84,9 @@ def active_entries(configs, hosts, slots):
         for slot in slots:
             sym = cfg.slots[slot]
             full = slot_target(cfg, slot)
-            pkey = profile_key(cname, sym) if slot in PUBLIC else full
-            items.append((slot, full, pkey, sym.endswith('_jcc')))
+            bench_name = mangle.logical_name(full)
+            pkey = profile_key(cname, sym) if slot in PUBLIC else bench_name
+            items.append((slot, full, bench_name, pkey, bench_name.endswith('_jcc')))
         out[h] = items
     return out
 
@@ -286,11 +287,11 @@ def main():
         variants = {}
         lookup = {h: {} for h in hosts}
         for h in hosts:
-            for slot, full, key, jcc in entries[h]:
+            for slot, full, bench_name, key, jcc in entries[h]:
                 base = profiles.get(key)
-                choices = knob_portfolio(base, jcc, 'evex' in full) if stage == 'knobs' else phase_portfolio(base, jcc)
+                choices = knob_portfolio(base, jcc, 'evex' in bench_name) if stage == 'knobs' else phase_portfolio(base, jcc)
                 variants[full] = choices
-                lookup[h][slot] = {full + '__v__' + v['name']: normalize(v) for v in choices}
+                lookup[h][slot] = {bench_name + '__v__' + v['name']: normalize(v) for v in choices}
         runs = run_variants(tag, hosts, slots, variants, proposed, args)
         by_cfg = {}
         for h in hosts:
@@ -301,7 +302,7 @@ def main():
             pooled_runs = [r for h in chosts for r in runs[h]]
             res = choose_winners(pooled_runs, lookup[chosts[0]], min_gain_ppm=args.min_gain_ppm)
             print(f'Bundle {cname} ({",".join(chosts)}):')
-            for slot, full, key, jcc in entries[chosts[0]]:
+            for slot, full, bench_name, key, jcc in entries[chosts[0]]:
                 chosen = res.get(slot, {}).get('chosen')
                 if chosen:
                     name, med, ds, prof = chosen

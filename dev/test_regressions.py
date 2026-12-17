@@ -443,6 +443,26 @@ class LabTest(unittest.TestCase):
             self.assertEqual(json.loads(proposal.read_text()), {base: {'inc_dec': False}})
             self.assertEqual(path.read_text(), '{}')
 
+    def test_tuner_demangles_sk_variant_names(self):
+        mangled_jcc = '_SKN6memcpy6memcpyIKA4evexJEEPvPKvm'
+        mangled_avx2 = '_SKN6memcpy6memcpyIKA4avx2EEPvPKvm'
+        configs = {
+            'evex_jcc': Config('evex_jcc', (), {'memcpy': mangled_jcc}),
+            'avx2': Config('avx2', (), {'memcpy': mangled_avx2}),
+        }
+        entries = tune.active_entries(configs, {'lab2': 'evex_jcc', 'lab1': 'avx2'}, ['memcpy'])
+        slot, full, bench_name, pkey, is_jcc = entries['lab2'][0]
+        self.assertEqual(slot, 'memcpy')
+        self.assertEqual(full, '_SKN6memcpy6memcpyIKA4evexB8evex_jccJEEPvPKvm')
+        self.assertEqual(bench_name, 'evex_jcc.memcpy_evex_jcc')
+        self.assertEqual(pkey, 'evex_jcc.memcpy_evex')
+        self.assertTrue(is_jcc)
+
+        _, _, bench_avx2, pkey_avx2, is_jcc_avx2 = entries['lab1'][0]
+        self.assertEqual(bench_avx2, 'avx2.memcpy_avx2')
+        self.assertEqual(pkey_avx2, 'avx2.memcpy_avx2')
+        self.assertFalse(is_jcc_avx2)
+
     def test_compare_local_and_multi_host(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(lab, 'RUNS', Path(tmp)):
             for name in ('before', 'after/local/r0', 'after/local/r1'):
@@ -1369,6 +1389,81 @@ fn str_tok_demo(x: usize) -> usize {
             pipeline.optimize(m_test)
             exported_test = {f.name for f in m_test.functions.values() if not f.attrs.get('static')}
             self.assertEqual(exported_test, {'str_base', 'str_wrap', 'str_tok_demo', 'str_test_only'})
+
+
+class BenchBinaryTest(unittest.TestCase):
+    def test_bench_binary_layout_and_jcc_invariants(self):
+        bench = DEV.parent / '.build/lab/bench'
+        if not bench.exists():
+            self.skipTest('lab bench not built yet')
+        info = lab.verify_bench_binary(bench)
+        secs, syms = info['sections'], info['symbols']
+        # .text.libc must be pinned ahead of .text on a 4 KiB page.
+        self.assertEqual(secs['.text.libc'][0] % 4096, 0)
+        self.assertLessEqual(secs['.text.libc'][0] + secs['.text.libc'][2], secs['.text'][0])
+        self.assertEqual(syms['str_memcpy'][0] % 4096, 0)
+        self.assertEqual(syms['str_table'][0] % 64, 0)
+        for name in lab.BENCH_HOT_FNS:
+            self.assertEqual(syms[name][0] % 64, 0)
+        for name in lab.GLIBC_HOT_FNS:
+            self.assertEqual(syms[name][0] % 64, 0)
+
+    def test_bench_binary_shift_invariance(self):
+        root = DEV.parent
+        sysroot = root / '.build/lab/sysroot'
+        archive = root / '.build/lab/libstr.a'
+        names_src = root / '.build/lab/names.c'
+        if not (sysroot.exists() and archive.exists() and names_src.exists()):
+            self.skipTest('lab sysroot/archive/names.c not built yet')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            flags = ['-I', root, '-I', root / '.build/lab', '-D', 'STR_TEST']
+            bench_c = DEV / 'lab/bench.c'
+
+            # 1. Baseline link.
+            b_orig = tdir / 'bench_orig'
+            lab.link_static(sysroot, b_orig, bench_c, archive, flags, extra_sources=(names_src,))
+            orig = lab.verify_bench_binary(b_orig)['symbols']
+
+            # 2. Add 2 dummy entries to names.c (reproduces the 376 -> 378 unroll shift bug).
+            names_txt = names_src.read_text()
+            n_cur = int(names_txt.split('names_count = ')[1].split(';')[0])
+            names_plus2 = tdir / 'names_plus2.c'
+            names_plus2.write_text(
+                names_txt.replace(
+                    '};\n\nconst unsigned names_count = %d;' % n_cur,
+                    '    {"dummy_shift_a", 0x10},\n    {"dummy_shift_b", 0x20},\n};\n\n'
+                    'const unsigned names_count = %d;' % (n_cur + 2),
+                )
+            )
+            b_names = tdir / 'bench_plus2_names'
+            lab.link_static(sysroot, b_names, bench_c, archive, flags, extra_sources=(names_plus2,))
+            plus2 = lab.verify_bench_binary(b_names)['symbols']
+
+            for name in ('main', *lab.BENCH_HOT_FNS, *lab.GLIBC_HOT_FNS):
+                self.assertEqual(plus2[name][0], orig[name][0],
+                                 '%s shifted by %+#x when names_count changed' % (name, plus2[name][0] - orig[name][0]))
+            self.assertEqual(plus2['str_memcpy'][0] % 4096, 0)
+            self.assertEqual(plus2['str_table'][0] % 64, 0)
+
+            # 3. Grow bench.c itself by +256B before replay(): glibc addresses must stay bit-for-bit identical.
+            bench_txt = bench_c.read_text()
+            marker = 'static uint64_t class_run_arm_body('
+            self.assertIn(marker, bench_txt)
+            pad_fn = ('__attribute__((noinline, used)) static void __test_bench_pad(void) '
+                      '{ __asm__ volatile(".rept 256\\n\\tnop\\n\\t.endr" ::: "memory"); }\n\n')
+            grown_c = tdir / 'bench_grown.c'
+            grown_c.write_text(bench_txt.replace(marker, pad_fn + marker, 1))
+            b_grown = tdir / 'bench_grown'
+            lab.link_static(sysroot, b_grown, grown_c, archive, flags, extra_sources=(names_src,))
+            grown = lab.verify_bench_binary(b_grown)['symbols']
+
+            for name in lab.GLIBC_HOT_FNS:
+                self.assertEqual(grown[name][0], orig[name][0],
+                                 'glibc %s shifted by %+#x when bench.c grew' % (name, grown[name][0] - orig[name][0]))
+            self.assertEqual(grown['str_memcpy'][0] % 4096, 0)
+            self.assertEqual(grown['str_table'][0] % 64, 0)
 
 
 if __name__ == '__main__':

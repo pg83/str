@@ -760,7 +760,10 @@ def resolve_mode_isa_map(fam, gcands, cand_needs, hosts, wls, train_machines, ge
             check_bits = tbits | extra_bits
             legal = [c for c in mcands if cand_needs.get(c, frozenset()) <= check_bits]
             if not legal:
-                legal = [c for c in gcands if cand_needs.get(c, frozenset()) <= check_bits]
+                if mode == 'nt2' and 'nt' in by_mode:
+                    legal = [c for c in by_mode['nt'] if cand_needs.get(c, frozenset()) <= check_bits]
+                if not legal:
+                    legal = [c for c in gcands if cand_needs.get(c, frozenset()) <= check_bits]
             canon = min(legal, key=lambda x: canonical_rank(x, tbits))
             pick = canon
             if 'AVX512' in tbits:
