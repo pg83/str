@@ -13,7 +13,7 @@ SK_SOURCES = [*build.glob("$(S)/*.sk")]
 
 RULES_SOURCES = [
     *SK_SOURCES,
-    "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/run.py",
+    "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/bench.c",
     *build.glob("$(S)/dev/opt/*.py"), *FLEET,
 ]
 

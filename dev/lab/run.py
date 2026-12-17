@@ -120,6 +120,7 @@ def run_one_host(name, args, binary, workload, info, failed, remote_bin='bench',
 
         indices = list(range(args.runs)) if run_indices is None else list(run_indices)
         multi = args.runs > 1 or run_indices is not None
+        staged_fleet = []
         for run_idx in indices:
             rdir = (host_dir / ('r%d' % run_idx)) if multi else host_dir
             rdir.mkdir(parents=True, exist_ok=True)
@@ -201,17 +202,21 @@ def run_one_host(name, args, binary, workload, info, failed, remote_bin='bench',
                 verrs = rules.validate_run(sources or rules.Sources(ROOT), run_obj)
                 if verrs:
                     raise RuntimeError('refusing to save invalid fleet run for %s:\n  %s' % (name, '\n  '.join(verrs)))
-                FLEET.mkdir(parents=True, exist_ok=True)
-                fpath = FLEET / ('%s.txt.xz' % h['slug'])
-                tmp_path = rdir / ('%s.txt.xz.tmp' % h['slug'])
+                fname = ('%s.r%d.txt.xz' % (h['slug'], run_idx)) if multi else ('%s.txt.xz' % h['slug'])
+                tmp_path = rdir / (fname + '.tmp')
                 tmp_path.write_bytes(lzma.compress(raw_bytes, preset=6))
-                for old in list(FLEET.glob('%s.*' % h['slug'])):
-                    if old != fpath:
-                        old.unlink()
-                os.replace(tmp_path, fpath)
-                print('%s[%d/%d]: done in %.0fs -> %s (fleet: %s)' % (name, run_idx + 1, args.runs, elapsed, out_path, fpath.name), flush=True)
+                staged_fleet.append((tmp_path, FLEET / fname))
+                print('%s[%d/%d]: done in %.0fs -> %s (staged fleet: %s)' % (name, run_idx + 1, args.runs, elapsed, out_path, fname), flush=True)
             else:
                 print('%s[%d/%d]: done in %.0fs -> %s' % (name, run_idx + 1, args.runs, elapsed, out_path), flush=True)
+        if args.save_fleet and staged_fleet:
+            FLEET.mkdir(parents=True, exist_ok=True)
+            new_paths = {dst for _, dst in staged_fleet}
+            for tmp_path, dst in staged_fleet:
+                os.replace(tmp_path, dst)
+            for old in list(FLEET.glob('%s.*' % h['slug'])):
+                if old not in new_paths:
+                    old.unlink()
     except Exception as exc:
         failed[name] = repr(exc)
         print('%s: FAILED %r' % (name, exc), flush=True)
@@ -253,8 +258,6 @@ def main():
         ap.error('expected at least one run and distinct hosts')
     sources = None
     if args.save_fleet:
-        if args.runs != 1:
-            ap.error('--save-fleet requires --runs 1 (one canonical file per host)')
         if args.slots:
             ap.error('--save-fleet cannot be combined with --slots')
         sources = rules.Sources(ROOT)
@@ -270,7 +273,7 @@ def main():
     finally:
         if args.clock == 'hold' and 'local' in hosts and LOCAL_STATE.exists():
             subprocess.run(['sudo', sys.executable, str(HERE / 'freq.py'), 'restore', '--state', str(LOCAL_STATE)])
-    if args.save_fleet and not failed and set(hosts) == set(HOSTS):
+    if args.save_fleet and not failed:
         try:
             rules.decide(ROOT)
         except Exception as exc:

@@ -24,6 +24,7 @@ def check(obj, probe, table, src, model, bundles, picker):
         (15, 19, 23, 20),
         (16, 20, 24, 21),
         (16, 21, 26, 22),
+        (16, 21, 29, 26),
         (15, 22, 27, 23),
     )
     hosts = [dict(bits=b, l1_log2=l1, l2_log2=l2, l3_log2=l3, l3_share_log2=l3s)

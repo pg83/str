@@ -102,7 +102,7 @@ jobs:
           chmod +x bench
 
           MODEL=$(awk -F': *' '/^model name/{print $2; exit}' /proc/cpuinfo || echo unknown)
-          SLUG=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g; s/-(cpu|processor|with-radeon.*)//g')
+          SLUG=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed -E 's/\((r|tm)\)//g; s/[^a-z0-9]+/-/g; s/-[0-9]+-core(-|$)/\1/g; s/-(cpu|processor|with-radeon.*)//g; s/-+/-/g; s/^-|-$//g')
           [ -n "$SLUG" ] || SLUG="unknown-x86-64"
           echo "=== slot=$PROBE_SLOT os=$PROBE_OS nproc=$(nproc) model=$MODEL slug=$SLUG ==="
           lscpu | grep -E 'Model name|Vendor|Family|Model:|Stepping|CPU\(s\)|Thread|Core|L1d|L2|L3|Flags' || true
@@ -120,7 +120,7 @@ jobs:
           mkdir -p out
           printf 'slot=%s\nos=%s\nmodel=%s\nslug=%s\nmode=%s\n' \
             "$PROBE_SLOT" "$PROBE_OS" "$MODEL" "$SLUG" "$PROBE_MODE" > "out/${PROBE_SLOT}.meta"
-          xz -9e -c out.txt > "out/${SLUG}-gha-${PROBE_SLOT}.txt.xz"
+          xz -9e -c out.txt > "out/${SLUG}-gha.${PROBE_SLOT}.txt.xz"
           ls -lh out/
 
       - name: Upload probe output
@@ -144,21 +144,21 @@ jobs:
           path: probes
           merge-multiple: true
 
-      - name: Build summary table and deduplicated fleet bundle
+      - name: Build summary table and pooled fleet bundle
         run: |
           python3 - <<'PY'
-          import lzma, os, shutil
+          import collections, lzma, os, shutil
           from pathlib import Path
 
           probes = Path('probes')
-          dedup_dir = Path('fleet-dedup')
-          dedup_dir.mkdir(exist_ok=True)
+          bundle_dir = Path('fleet-probes')
+          bundle_dir.mkdir(exist_ok=True)
 
           rows = []
           for meta_path in sorted(probes.glob('*.meta')):
               meta = dict(ln.split('=', 1) for ln in meta_path.read_text().splitlines() if '=' in ln)
               slot = meta['slot']
-              xzs = sorted(probes.glob(f'*-gha-{slot}.txt.xz'))
+              xzs = sorted(probes.glob(f'*-gha.{slot}.txt.xz')) or sorted(probes.glob(f'*-gha-{slot}.txt.xz'))
               if not xzs:
                   continue
               xz = xzs[0]
@@ -190,7 +190,7 @@ jobs:
               '| Slot | OS | CPU Model | Config (`facts`) | `V bad` | `stolen` | `geomean` | `mix` | `str_long` | `copy_no` | `fill` | `cmp` | `chr` | `emu` | `real` |',
               '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
           ]
-          best_by_cpu = {}
+          by_cpu = collections.defaultdict(list)
           for meta, xz, h, v_bad, stolen, acc in rows:
               cfg = f"{h.get('config', '?')} (`{h.get('facts', '?')}`)"
               lines.append(
@@ -199,15 +199,22 @@ jobs:
                   f"| {fmt(acc, 'copy_no')} | {fmt(acc, 'fill')} | {fmt(acc, 'cmp')} | {fmt(acc, 'chr')} "
                   f"| {fmt(acc, 'emu')} | {fmt(acc, 'real')} |"
               )
-              key = (meta['slug'], h.get('facts', ''))
-              if v_bad == '0' and (key not in best_by_cpu or stolen < best_by_cpu[key][0]):
-                  best_by_cpu[key] = (stolen, meta, xz)
+              if v_bad == '0':
+                  by_cpu[(meta['slug'], h.get('facts', ''))].append((meta, xz, stolen))
 
-          lines += ['', f'Unique validated CPUs captured: **{len(best_by_cpu)}**', '']
-          for (slug, facts), (stolen, meta, xz) in sorted(best_by_cpu.items()):
-              dst = dedup_dir / f'{slug}-gha.txt.xz'
-              shutil.copy2(xz, dst)
-              lines.append(f'- `{dst.name}` — {meta["model"]} (`facts={facts}`, `stolen={stolen/1e4:.1f}%`, from `{meta["slot"]}`)')
+          lines += ['', f'Unique validated CPUs captured: **{len(by_cpu)}**', '']
+          for (slug, facts), items in sorted(by_cpu.items()):
+              slots = []
+              for meta, xz, _ in items:
+                  dst_name = f'{slug}-gha.txt.xz' if len(items) == 1 else f'{slug}-gha.{meta["slot"]}.txt.xz'
+                  shutil.copy2(xz, bundle_dir / dst_name)
+                  slots.append(meta['slot'])
+              lines.append(
+                  f'- `{slug}-gha` — {items[0][0]["model"]} (`facts={facts}`, {len(items)} run(s): {", ".join(slots)})'
+              )
+
+          run_id = os.environ.get('GITHUB_RUN_ID', 'latest')
+          lines += ['', f'Import locally: `dev/lab/fleet.py import-gha {run_id}` (add `--apply` to write `dev/lab/fleet/`).']
 
           summary = '\n'.join(lines) + '\n'
           print(summary)
@@ -216,9 +223,9 @@ jobs:
               Path(gh_sum).write_text(summary)
           PY
 
-      - name: Upload deduplicated fleet bundle
+      - name: Upload fleet probe bundle
         uses: actions/upload-artifact@v4
         with:
-          name: fleet-dedup
-          path: fleet-dedup
+          name: fleet-probes
+          path: fleet-probes
           retention-days: 30

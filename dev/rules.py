@@ -1145,6 +1145,20 @@ def fit_mode_tree(fam, samples, hosts, all_modes, lam, max_depth=4, min_hw_machi
         return False
 
     memo = {}
+    leaf_memo = {}
+
+    def eval_leaf(sub_idx, legal):
+        lkey = (sub_idx, tuple(legal))
+        got = leaf_memo.get(lkey)
+        if got is None:
+            got = _mode_leaf_best([samples[i] for i in sub_idx], legal)
+            leaf_memo[lkey] = got
+        return got
+
+    # Precompute sample attributes once to keep inner predicate loops fast.
+    s_host = [hosts[m] for m, _, _ in samples]
+    s_k = [k for _, k, _ in samples]
+    s_bits = [h['bits'] for h in s_host]
 
     def solve(sub_idx, depth, known_erms, forbidden_erms, used_bits):
         key = (sub_idx, depth, known_erms, forbidden_erms, used_bits)
@@ -1152,61 +1166,87 @@ def fit_mode_tree(fam, samples, hosts, all_modes, lam, max_depth=4, min_hw_machi
             return memo[key]
         sub = [samples[i] for i in sub_idx]
         legal = legal_for(known_erms, forbidden_erms)
-        choice, base_loss, stats = _mode_leaf_best(sub, legal)
+        choice, base_loss, stats = eval_leaf(sub_idx, legal)
         best = Node(choice=choice, loss=base_loss, stats=stats)
         if depth <= 0 or base_loss <= 1e-4 or len(sub) < 2:
             memo[key] = best
             return best
 
         cands_p = _mode_preds(sub, hosts, fam, all_modes, known_erms, forbidden_erms, used_bits, min_hw_machines)
-        # Diverse candidate selection: keep ALL hardware bits + top 2 per threshold family
-        # so shifted cache thresholds never crowd out AMD or l3_share_log2!
+        # Diverse candidate selection with partition deduplication: predicates producing
+        # the exact same (y_idx, n_idx) split only need to be explored once (lowest penalty).
         by_group = collections.defaultdict(list)
+        erms_yes_legal = legal_for(True, False)
+        erms_no_legal = legal_for(False, True)
         for p in cands_p:
             pen = _mode_pred_penalty(p, lam)
+            if pen + 1e-6 >= best.loss:
+                continue
             if p == ('bit', 'ERMS'):
-                y_idx = tuple(i for i in sub_idx if 'ERMS' in hosts[samples[i][0]]['bits'])
-                n_idx = tuple(i for i in sub_idx if 'ERMS' not in hosts[samples[i][0]]['bits'])
+                y_idx = tuple(i for i in sub_idx if 'ERMS' in s_bits[i])
+                n_idx = tuple(i for i in sub_idx if 'ERMS' not in s_bits[i])
                 if not y_idx:
                     continue
-                _, yl, _ = _mode_leaf_best([samples[i] for i in y_idx], legal_for(True, False))
-                nl = _mode_leaf_best([samples[i] for i in n_idx], legal_for(False, True))[1] if n_idx else 0.0
-                by_group[('bit', p[1])].append((yl + nl + pen, p, y_idx, n_idx))
+                _, yl, _ = eval_leaf(y_idx, erms_yes_legal)
+                nl = eval_leaf(n_idx, erms_no_legal)[1] if n_idx else 0.0
+                by_group[('bit', p[1])].append((yl + nl + pen, pen, p, y_idx, n_idx))
             else:
-                y_idx = tuple(i for i in sub_idx if eval_pred(p, hosts[samples[i][0]], samples[i][1]))
-                n_idx = tuple(i for i in sub_idx if not eval_pred(p, hosts[samples[i][0]], samples[i][1]))
+                if p[0] == 'bit':
+                    feat = p[1]
+                    y_idx = tuple(i for i in sub_idx if feat in s_bits[i])
+                    n_idx = tuple(i for i in sub_idx if feat not in s_bits[i])
+                elif p[0] == 'k_ge':
+                    thr = p[1]
+                    y_idx = tuple(i for i in sub_idx if s_k[i] >= thr)
+                    n_idx = tuple(i for i in sub_idx if s_k[i] < thr)
+                else:
+                    field, off = p[1], p[2]
+                    y_idx = tuple(i for i in sub_idx if s_k[i] >= s_host[i][field] + off)
+                    n_idx = tuple(i for i in sub_idx if s_k[i] < s_host[i][field] + off)
                 if len(y_idx) < 2 or len(n_idx) < 2:
                     continue
-                _, yl, _ = _mode_leaf_best([samples[i] for i in y_idx], legal)
-                _, nl, _ = _mode_leaf_best([samples[i] for i in n_idx], legal)
+                _, yl, _ = eval_leaf(y_idx, legal)
+                _, nl, _ = eval_leaf(n_idx, legal)
                 grp = ('bit', p[1]) if p[0] == 'bit' else (p[0], p[1] if p[0] == 'cache_ge' else 'k')
-                by_group[grp].append((yl + nl + pen, p, y_idx, n_idx))
+                by_group[grp].append((yl + nl + pen, pen, p, y_idx, n_idx))
 
         top = []
         per_grp = 1 if depth >= 4 else 2
         for grp, items in by_group.items():
-            items.sort(key=lambda x: x[0])
+            items.sort(key=lambda x: (x[0], x[1], x[2]))
             top.extend(items[:(1 if grp[0] == 'bit' else per_grp)])
-        top.sort(key=lambda x: x[0])
+        top.sort(key=lambda x: (x[0], x[1], x[2]))
 
-        for _, p, y_idx, n_idx in top:
-            pen = _mode_pred_penalty(p, lam)
+        seen_splits = set()
+        for _, pen, p, y_idx, n_idx in top:
+            if pen + 1e-6 >= best.loss:
+                continue
             if p == ('bit', 'ERMS'):
                 y_depth = depth if not n_idx else depth - 1
                 yn = solve(y_idx, y_depth, True, False, used_bits | {'ERMS'})
-                nsub_idx = n_idx if n_idx else sub_idx
-                nn = solve(nsub_idx, depth - 1, False, True, used_bits | {'ERMS'})
-                uses_rep = any(yn.predict(hosts[samples[i][0]], samples[i][1]) == 'rep' for i in y_idx)
+                if yn.loss + pen + 1e-6 >= best.loss:
+                    continue
+                uses_rep = any(yn.predict(s_host[i], s_k[i]) == 'rep' for i in y_idx)
                 if not uses_rep:
                     continue
+                nsub_idx = n_idx if n_idx else sub_idx
+                nn = solve(nsub_idx, depth - 1, False, True, used_bits | {'ERMS'})
                 tot = yn.loss + (nn.loss if n_idx else 0.0) + pen
             else:
+                # Non-ERMS hardware bits and threshold splits with identical (y_idx, n_idx)
+                # yield identical subproblems; only distinguish fast-rep monotonicity checks.
+                skey = (y_idx, n_idx, p[0] == 'bit' and p[1] in ('FSRM', 'FSRS', 'FZRM'), p[0] in ('k_ge', 'cache_ge'))
+                if skey in seen_splits:
+                    continue
+                seen_splits.add(skey)
                 nbits = used_bits | ({p[1]} if p[0] == 'bit' else frozenset())
                 yn = solve(y_idx, depth - 1, known_erms, forbidden_erms, nbits)
+                if yn.loss + pen + 1e-6 >= best.loss:
+                    continue
                 nn = solve(n_idx, depth - 1, known_erms, forbidden_erms, nbits)
-                ys = [samples[i] for i in y_idx]
-                ns = [samples[i] for i in n_idx]
-                if p[0] == 'bit' and bad_fast_rep_split(p[1], yn, nn, ys, ns):
+                if yn.loss + nn.loss + pen + 1e-6 >= best.loss:
+                    continue
+                if p[0] == 'bit' and bad_fast_rep_split(p[1], yn, nn, [samples[i] for i in y_idx], [samples[i] for i in n_idx]):
                     continue
                 if bad_size_reversal(p, yn, nn):
                     continue
@@ -1397,7 +1437,7 @@ def valid_cpu_bitsets():
                     for fsrm in fsrm_opts:
                         fsrs_opts = (False, True) if erms else (False,)
                         for fsrs in fsrs_opts:
-                            fzrm_opts = (False, True) if fsrm else (False,)
+                            fzrm_opts = (False, True) if erms else (False,)
                             for fzrm in fzrm_opts:
                                 for l3_incl in (False, True):
                                     b = set(tier)
@@ -1593,15 +1633,6 @@ def predict_host(src, model, host):
     return out
 
 
-def expected_fleet_slugs(root):
-    """Canonical host slugs registered in dev/lab/run.py HOSTS (for strict canonical fleet checks)."""
-    run_py = Path(root) / 'dev/lab/run.py'
-    if not run_py.exists():
-        return None
-    slugs = re.findall(r"slug='([^']+)'", run_py.read_text())
-    return set(slugs) if slugs else None
-
-
 def validate_run(src, run, host_wls=None):
     """Return list of schema/completeness/correctness violations for a single fleet Run."""
     errors = []
@@ -1754,7 +1785,7 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
         extra_h = sorted(got - exp)
         missing_h = sorted(exp - got)
         if extra_h:
-            errors.append('extra host file(s) not in dev/lab/run.py HOSTS: %s' % ', '.join(extra_h))
+            errors.append('extra host file(s) not in expected fleet: %s' % ', '.join(extra_h))
         if missing_h:
             errors.append('missing fleet file(s) for host(s): %s' % ', '.join(missing_h))
     for r in runs:
@@ -1763,7 +1794,7 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
         raise ValueError('fleet validation failed:\n  ' + '\n  '.join(errors))
 
 
-def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs='auto'):
+def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None):
     root = Path(root).resolve()
     src = Sources(root)
     if bootstrap:
@@ -1774,11 +1805,7 @@ def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slug
     fdir = Path(fleet_dir).resolve() if fleet_dir else canon
     runs = objective.load_fleet(fdir)
     hosts, wls = objective.machine_wls(runs, src.bits)
-    if expected_slugs == 'auto':
-        exp_slugs = expected_fleet_slugs(root) if fdir == canon else None
-    else:
-        exp_slugs = expected_slugs
-    validate_fleet(src, runs, hosts, wls, expected_slugs=exp_slugs)
+    validate_fleet(src, runs, hosts, wls, expected_slugs=expected_slugs)
     excl = set(exclude)
     unknown = excl - set(hosts)
     if unknown:

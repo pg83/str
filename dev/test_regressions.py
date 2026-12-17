@@ -2,6 +2,8 @@
 import contextlib
 import io
 import json
+import math
+import shutil
 import sys
 import tempfile
 import unittest
@@ -689,12 +691,35 @@ class LabTest(unittest.TestCase):
 
         good = render_run()
         check_ok(good)
+        # Adding a valid external host succeeds by default without expected_slugs coupling.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / 'test-host.txt').write_text(good)
+            (p / 'extra-host.txt').write_text(good)
+            _, hosts, _, _, _, _ = rules.decide(DEV.parent, p)
+            self.assertEqual(sorted(hosts), ['extra-host', 'test-host'])
+        # Multi-run files <slug>.<tag>.txt pool cleanly into one machine entry.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / 'test-host.s01.txt').write_text(good)
+            (p / 'test-host.s02.txt').write_text(good)
+            _, hosts, _, _, _, _ = rules.decide(DEV.parent, p)
+            self.assertEqual(hosts['test-host']['nruns'], 2)
         check_fail(lambda p: None, 'empty')
         check_fail(lambda p: ((p / 'test-host.txt').write_text(good), (p / 'junk.bak').write_text('x')), 'unexpected file')
-        check_fail(lambda p: (p / 'test-host.deadbeef.txt').write_text(good), 'versioned/extra')
+        check_fail(lambda p: (p / 'test-host.a.b.txt').write_text(good), 'invalid fleet filename')
         check_fail(lambda p: ((p / 'test-host.txt').write_text(good), (p / 'test-host.txt.gz').write_bytes(objective.gzip.compress(good.encode()))), 'duplicate')
+        check_fail(lambda p: ((p / 'test-host.s01.txt').write_text(good), (p / 'test-host.s01.txt.gz').write_bytes(objective.gzip.compress(good.encode()))), 'duplicate')
         check_fail(lambda p: (p / 'test-host.txt').write_text(good), 'missing fleet file', expected_slugs={'test-host', 'new-host'})
         check_fail(lambda p: ((p / 'test-host.txt').write_text(good), (p / 'extra-host.txt').write_text(good)), 'extra host', expected_slugs={'test-host'})
+        check_fail(
+            lambda p: (
+                (p / 'test-host.r0.txt').write_text(good),
+                (p / 'test-host.r1.txt').write_text(good.replace('F key=l2_kb value=256', 'F key=l2_kb value=512')),
+            ),
+            'conflicting CPU/cache metadata',
+            expected_slugs=None,
+        )
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('l1d_kb',))), 'missing required')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_val=True)), 'missing validation')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(bad_val=True)), 'failed validation')
@@ -704,6 +729,83 @@ class LabTest(unittest.TestCase):
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_cand=('memcpy', 'memcpy_avx2'))), 'missing new candidate')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_t_cand=('copy_no.12', 'copy_no_rep_sse2'))), 'disconnected/incomplete T pairs')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(bad_skip='cmp.15')), 'required slot\\(s\\) skipped')
+
+    def test_overdispersed_wls_granite_rapids_and_fleet_cli(self):
+        sys.path.insert(0, str(DEV / 'lab'))
+        import fleet as fleet_cli
+        import objective
+
+        # 1. Agreeing repeated runs shrink SE by 1/sqrt(N); disagreeing runs inflate SE via Birge ratio.
+        agree = [('a', 'b', 0.02, 0.01)] * 5
+        cost_a, var_a = objective.solve_wls(['a', 'b'], agree, overdisperse=True)
+        self.assertAlmostEqual(cost_a['b'] - cost_a['a'], 0.02, places=6)
+        self.assertAlmostEqual(math.sqrt(var_a('b', 'a')), 0.01 / math.sqrt(5), places=6)
+
+        disagree = [
+            ('a', 'b', 0.05, 0.01), ('a', 'b', 0.05, 0.01),
+            ('a', 'b', -0.05, 0.01), ('a', 'b', -0.05, 0.01), ('a', 'b', -0.05, 0.01),
+        ]
+        cost_d, var_d = objective.solve_wls(['a', 'b'], disagree, overdisperse=True)
+        self.assertAlmostEqual(cost_d['b'] - cost_d['a'], -0.01, places=6)
+        # Exact sample SE of [0.05, 0.05, -0.05, -0.05, -0.05] is sqrt(0.012 / (4 * 5)) = sqrt(0.0006)
+        self.assertAlmostEqual(math.sqrt(var_d('b', 'a')), math.sqrt(0.0006), places=6)
+
+        # Single-run mode (overdisperse=False) does not inflate variance from a 1-dof cycle.
+        _, var_no = objective.solve_wls(['a', 'b'], disagree, overdisperse=False)
+        self.assertAlmostEqual(math.sqrt(var_no('b', 'a')), 0.01 / math.sqrt(5), places=6)
+
+        # 2. Granite Rapids feature combination (ERMS + FSRS + FZRM with FSRM=0) must be covered.
+        gnr = frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRS', 'FZRM'})
+        self.assertIn(gnr, set(rules.valid_cpu_bitsets()))
+
+        # 3. fleet.py slug normalization and end-to-end dry-run + --apply import.
+        self.assertEqual(
+            fleet_cli.derive_slug_and_tag(Path('intel-r-xeon-r-6975p-c-gha-s01.txt.xz')),
+            ('intel-xeon-6975p-c-gha', 's01'),
+        )
+        self.assertEqual(
+            fleet_cli.derive_slug_and_tag(Path('amd-epyc-7763-64-core-gha.s07.txt.xz')),
+            ('amd-epyc-7763-gha', 's07'),
+        )
+
+        # Import two copies of an existing valid fleet file under a new slug into a temp fleet dir.
+        sample_xz = DEV / 'lab/fleet/intel-xeon-e5-2690-v4-lab3.txt.xz'
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            fdir = troot / 'fleet'
+            fdir.mkdir()
+            shutil.copy2(sample_xz, fdir / sample_xz.name)
+            inbox = troot / 'inbox'
+            inbox.mkdir()
+            shutil.copy2(sample_xz, inbox / 'new-bdw-gha-s01.txt.xz')
+            shutil.copy2(sample_xz, inbox / 'new-bdw-gha-s02.txt.xz')
+
+            # Dry run leaves target fleet untouched.
+            rc = fleet_cli.import_paths([inbox], fdir, apply=False)
+            self.assertEqual(rc, 0)
+            self.assertEqual([p.name for p in sorted(fdir.iterdir())], [sample_xz.name])
+
+            # Apply writes both dot-tagged runs and validates cleanly.
+            rc = fleet_cli.import_paths([inbox], fdir, apply=True)
+            self.assertEqual(rc, 0)
+            names = [p.name for p in sorted(fdir.iterdir())]
+            self.assertEqual(
+                names,
+                ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.s01.txt.xz', 'new-bdw-gha.s02.txt.xz'],
+            )
+            _, hosts, _, _, _, _ = rules.decide(DEV.parent, fdir)
+            self.assertEqual(hosts['new-bdw-gha']['nruns'], 2)
+
+            # Replacing with a single run removes the older multi-run dot-tagged files.
+            inbox1 = troot / 'inbox1'
+            inbox1.mkdir()
+            shutil.copy2(sample_xz, inbox1 / 'new-bdw-gha.txt.xz')
+            rc = fleet_cli.import_paths([inbox1], fdir, apply=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                [p.name for p in sorted(fdir.iterdir())],
+                ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.txt.xz'],
+            )
 
     def test_two_stage_dp_and_mode_isa_orthogonality(self):
         # 1. Canonical ISA prior must never downgrade AVX2 -> SSE2 or EVEX -> AVX2 on noise (LCB == 0).

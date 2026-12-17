@@ -163,34 +163,33 @@ def load_fleet(fleet_dir):
     entries = sorted(p.iterdir(), key=lambda x: x.name)
     files = []
     errors = []
+    seen_names = {}
     for entry in entries:
         if not entry.is_file():
             errors.append('unexpected non-file entry in fleet: %s' % entry.name)
             continue
         name = entry.name
         if not (name.endswith('.txt.xz') or name.endswith('.txt.gz') or name.endswith('.txt')):
-            errors.append('unexpected file in fleet: %s (expected <slug>.txt.xz)' % name)
+            errors.append('unexpected file in fleet: %s (expected <slug>[.<tag>].txt.xz)' % name)
             continue
         stem = name
         for ext in ('.xz', '.gz', '.txt'):
             if stem.endswith(ext):
                 stem = stem[:-len(ext)]
-        if '.' in stem:
-            errors.append('unexpected versioned/extra fleet filename: %s (expected canonical %s.txt.xz)' % (name, machine_of(stem)))
+        parts = stem.split('.')
+        if len(parts) > 2 or any(not part or not re.match(r'^[A-Za-z0-9_-]+$', part) for part in parts):
+            errors.append('invalid fleet filename: %s (expected <slug>[.<tag>].txt.xz)' % name)
             continue
+        if stem in seen_names:
+            errors.append('duplicate fleet run %s: %s, %s' % (stem, seen_names[stem], name))
+            continue
+        seen_names[stem] = name
         files.append(entry)
     if errors:
         raise ValueError('fleet directory invalid (%s):\n  %s' % (p, '\n  '.join(errors)))
     if not files:
         raise ValueError('fleet directory is empty: %s' % p)
-    runs = [Run(f) for f in files]
-    by_machine = collections.defaultdict(list)
-    for r in runs:
-        by_machine[r.machine].append(r.path.name)
-    dups = ['%s: %s' % (m, ', '.join(sorted(ns))) for m, ns in sorted(by_machine.items()) if len(ns) > 1]
-    if dups:
-        raise ValueError('duplicate fleet files for machine(s):\n  %s' % '\n  '.join(dups))
-    return runs
+    return [Run(f) for f in files]
 
 
 def cand_facts(v):
@@ -222,7 +221,7 @@ def rank(v, facts, order):
     return jcc != ('JCC' in facts), special, pref, num, idx
 
 
-def solve_wls(names, rows):
+def solve_wls(names, rows, overdisperse=True):
     """Weighted least squares on log-ratios: cost[ch] - cost[ref] = d, weight 1/SE^2."""
     at = {n: i for i, n in enumerate(names[1:])}
     k = len(at)
@@ -254,7 +253,14 @@ def solve_wls(names, rows):
                 a[r] = [u - f * v for u, v in zip(a[r], a[c])]
     inv = lambda i, j: a[at[i]][k + at[j]] if i in at and j in at else 0.0
     cost = {n: sum(inv(n, m) * b[at[m]] for m in at) for n in names}
-    return cost, lambda i, j: inv(i, i) + inv(j, j) - 2.0 * inv(i, j)
+    # Overdispersed WLS (Birge ratio): inflate variance by max(1, chi2 / dof)
+    # when multiple runs disagree beyond their within-run SE.
+    dof = len(rows) - k
+    scale = 1.0
+    if overdisperse and dof > 0:
+        chi2 = sum((((cost[ch] - cost[ref]) - d) / max(se, 1e-4)) ** 2 for ref, ch, d, se in rows)
+        scale = max(1.0, chi2 / dof)
+    return cost, lambda i, j: scale * (inv(i, i) + inv(j, j) - 2.0 * inv(i, j))
 
 
 class Solver:
@@ -267,16 +273,17 @@ class Solver:
         self.res = res
         self.pooled = {}  # slot -> (best, close_dict, nrows, nruns, pick)
 
-    def _estimate(self, order, machines, allowed):
+    def _estimate(self, order, machines, allowed, machine_runs=None):
         per = []
-        for rows in machines.values():
+        for m, rows in machines.items():
             names, edges = [order[0]], collections.defaultdict(set)
             for ref, ch, _, _ in rows:
                 edges[ref].add(ch)
                 edges[ch].add(ref)
             for n in names:
-                names += [m for m in order if m in edges[n] and m not in names]
-            got = solve_wls(names, [r for r in rows if r[0] in names and r[1] in names]) if len(names) > 1 else None
+                names += [m2 for m2 in order if m2 in edges[n] and m2 not in names]
+            over = bool(machine_runs and machine_runs.get(m, 0) > 1)
+            got = solve_wls(names, [r for r in rows if r[0] in names and r[1] in names], overdisperse=over) if len(names) > 1 else None
             if got:
                 per.append((set(names),) + got)
         names = [n for n in order if n in allowed and per and all(n in s for s, _, _ in per)]
@@ -306,6 +313,7 @@ class Solver:
         z = statistics.NormalDist().inv_cdf(1.0 - 0.05 / max(1, len(order) - 1) / LOOKS)
         floor = math.log1p(self.res)
         machines = collections.defaultdict(list)
+        machine_runs = collections.Counter()
         close = None
         nrows = 0
         nruns = 0
@@ -318,9 +326,10 @@ class Solver:
             if not rows:
                 continue
             machines[r.machine].extend(rows)
+            machine_runs[r.machine] += 1
             nrows += len(rows)
             nruns += 1
-            got = self._estimate(order, machines, allowed_set)
+            got = self._estimate(order, machines, allowed_set, machine_runs)
             if not got:
                 continue
             best, dist = got
@@ -366,8 +375,18 @@ def machine_wls(runs, bit_map, res=RES_BAND, z=2.0):
         mruns = sorted(mruns, key=lambda r: (r.started, r.name))
         meta = {}
         raw_bits = 0
+        hw_sig = None
+        hw_keys = ('vendor', 'eax1', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'fsrm', 'fsrs', 'fzrm', 'l3_incl')
         for r in mruns:
-            raw_bits |= r.facts
+            if raw_bits and r.facts != raw_bits:
+                raise ValueError('%s: conflicting facts across pooled runs (%#x vs %#x in %s)' % (
+                    m, raw_bits, r.facts, r.path.name,
+                ))
+            raw_bits = r.facts
+            sig = tuple(r.meta.get(k) for k in hw_keys)
+            if hw_sig is not None and sig != hw_sig:
+                raise ValueError('%s: conflicting CPU/cache metadata across pooled runs (%s)' % (m, r.path.name))
+            hw_sig = sig
             meta.update(r.meta)
         missing_meta = [k for k in REQUIRED_META if k not in meta or meta[k] == '']
         if not raw_bits or missing_meta:
@@ -459,7 +478,7 @@ def machine_wls(runs, bit_map, res=RES_BAND, z=2.0):
             if len(best_comp) < 2:
                 continue
             cset = set(best_comp)
-            got = solve_wls(best_comp, [r for r in rows if r[0] in cset and r[1] in cset])
+            got = solve_wls(best_comp, [r for r in rows if r[0] in cset and r[1] in cset], overdisperse=len(mruns) > 1)
             if not got:
                 continue
             cost, var = got
