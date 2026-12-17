@@ -23,12 +23,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / 'dev'))
 sys.path.insert(0, str(HERE))
+import fleet as fleet_cli  # noqa: E402
 import objective  # noqa: E402
 import rules  # noqa: E402
 BUILD = ROOT / '.build/lab'
-FLEET = HERE / 'fleet'
 STATE = '/root/lab/freq.state'
 LOCAL_STATE = ROOT / '.lab/freq.state'
+fleet_save_lock = threading.Lock()
 
 HOSTS = {
     'local': dict(ssh=None, cpu=2, slug='amd-ryzen-ai-9-hx-370-local', note='AMD Ryzen AI 9 HX 370 (Zen 5, 4c/8t L3)'),
@@ -205,18 +206,31 @@ def run_one_host(name, args, binary, workload, info, failed, remote_bin='bench',
                 fname = ('%s.r%d.txt.xz' % (h['slug'], run_idx)) if multi else ('%s.txt.xz' % h['slug'])
                 tmp_path = rdir / (fname + '.tmp')
                 tmp_path.write_bytes(lzma.compress(raw_bytes, preset=6))
-                staged_fleet.append((tmp_path, FLEET / fname))
+                staged_fleet.append((tmp_path, fname))
                 print('%s[%d/%d]: done in %.0fs -> %s (staged fleet: %s)' % (name, run_idx + 1, args.runs, elapsed, out_path, fname), flush=True)
             else:
                 print('%s[%d/%d]: done in %.0fs -> %s' % (name, run_idx + 1, args.runs, elapsed, out_path), flush=True)
         if args.save_fleet and staged_fleet:
-            FLEET.mkdir(parents=True, exist_ok=True)
-            new_paths = {dst for _, dst in staged_fleet}
-            for tmp_path, dst in staged_fleet:
-                os.replace(tmp_path, dst)
-            for old in list(FLEET.glob('%s.*' % h['slug'])):
-                if old not in new_paths:
-                    old.unlink()
+            with fleet_save_lock:
+                if fleet_cli.MANIFEST.exists():
+                    manifest = fleet_cli.load_manifest(fleet_cli.MANIFEST)
+                    for old_name in [k for k in manifest if objective.machine_of(fleet_cli.strip_run_ext(k)) == h['slug']]:
+                        manifest.pop(old_name, None)
+                    fleet_cli.FLEET_CACHE.mkdir(parents=True, exist_ok=True)
+                    for tmp_path, fname in staged_fleet:
+                        entry = fleet_cli.upload_to_view(tmp_path, fname)
+                        manifest[fname] = entry
+                        os.replace(tmp_path, fleet_cli.FLEET_CACHE / fname)
+                    fleet_cli.save_manifest(manifest, fleet_cli.MANIFEST)
+                else:
+                    FLEET_DIR = HERE / 'fleet'
+                    FLEET_DIR.mkdir(parents=True, exist_ok=True)
+                    new_paths = {FLEET_DIR / fname for _, fname in staged_fleet}
+                    for tmp_path, fname in staged_fleet:
+                        os.replace(tmp_path, FLEET_DIR / fname)
+                    for old in list(FLEET_DIR.glob('%s.*' % h['slug'])):
+                        if old not in new_paths:
+                            old.unlink()
     except Exception as exc:
         failed[name] = repr(exc)
         print('%s: FAILED %r' % (name, exc), flush=True)
@@ -236,7 +250,7 @@ def main():
     ap.add_argument('--diverse', action='store_true', help='spread calls across 8 staggered call-sites')
     ap.add_argument('--cold', action='store_true', help='8 call-sites + 32 KB L1I/DSB/BTB churn between calls')
     ap.add_argument('--clock', choices=('hold', 'free'), default='hold')
-    ap.add_argument('--save-fleet', action='store_true', help='save compressed outputs into dev/lab/fleet/')
+    ap.add_argument('--save-fleet', action='store_true', help='upload validated outputs to view.homelab.cam and update dev/lab/fleet.json')
     ap.add_argument('--binary', type=Path, default=BUILD / 'bench')
     ap.add_argument('--workload', type=Path, default=BUILD / 'workload.bin')
     args = ap.parse_args()

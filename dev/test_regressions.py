@@ -769,7 +769,8 @@ class LabTest(unittest.TestCase):
         )
 
         # Import two copies of an existing valid fleet file under a new slug into a temp fleet dir.
-        sample_xz = DEV / 'lab/fleet/intel-xeon-e5-2690-v4-lab3.txt.xz'
+        manifest_paths = fleet_cli.ensure_manifest_files(DEV.parent)
+        sample_xz = next(p for p in manifest_paths if p.name == 'intel-xeon-e5-2690-v4-lab3.txt.xz')
         with tempfile.TemporaryDirectory() as tmp:
             troot = Path(tmp)
             fdir = troot / 'fleet'
@@ -781,12 +782,12 @@ class LabTest(unittest.TestCase):
             shutil.copy2(sample_xz, inbox / 'new-bdw-gha-s02.txt.xz')
 
             # Dry run leaves target fleet untouched.
-            rc = fleet_cli.import_paths([inbox], fdir, apply=False)
+            rc = fleet_cli.import_paths([inbox], fleet_dir=fdir, apply=False)
             self.assertEqual(rc, 0)
             self.assertEqual([p.name for p in sorted(fdir.iterdir())], [sample_xz.name])
 
             # Apply writes both dot-tagged runs and validates cleanly.
-            rc = fleet_cli.import_paths([inbox], fdir, apply=True)
+            rc = fleet_cli.import_paths([inbox], fleet_dir=fdir, apply=True)
             self.assertEqual(rc, 0)
             names = [p.name for p in sorted(fdir.iterdir())]
             self.assertEqual(
@@ -800,11 +801,35 @@ class LabTest(unittest.TestCase):
             inbox1 = troot / 'inbox1'
             inbox1.mkdir()
             shutil.copy2(sample_xz, inbox1 / 'new-bdw-gha.txt.xz')
-            rc = fleet_cli.import_paths([inbox1], fdir, apply=True)
+            rc = fleet_cli.import_paths([inbox1], fleet_dir=fdir, apply=True)
             self.assertEqual(rc, 0)
             self.assertEqual(
                 [p.name for p in sorted(fdir.iterdir())],
                 ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.txt.xz'],
+            )
+
+            # Manifest mode dry-run + --apply with mocked upload_to_view updates manifest JSON cleanly.
+            mpath = troot / 'fleet.json'
+            cdir = troot / 'cache'
+            cdir.mkdir()
+            shutil.copy2(sample_xz, cdir / sample_xz.name)
+            sample_sha = fleet_cli.sha256_file(sample_xz)
+            fleet_cli.save_manifest({
+                sample_xz.name: {'url': 'https://example.invalid/' + sample_xz.name, 'sha256': sample_sha, 'bytes': sample_xz.stat().st_size},
+            }, mpath)
+            uploaded = []
+            def fake_upload(local_path, name, upload_url='', verify_public=True):
+                uploaded.append(name)
+                return {'url': 'https://view.homelab.cam/view/' + ('0' * 64) + '/' + name, 'sha256': fleet_cli.sha256_file(local_path), 'bytes': Path(local_path).stat().st_size}
+            with patch.object(fleet_cli, 'upload_to_view', side_effect=fake_upload):
+                self.assertEqual(fleet_cli.import_paths([inbox], manifest_path=mpath, cache_dir=cdir, apply=False), 0)
+                self.assertEqual(uploaded, [])
+                self.assertEqual(fleet_cli.import_paths([inbox], manifest_path=mpath, cache_dir=cdir, apply=True), 0)
+            self.assertEqual(sorted(uploaded), ['new-bdw-gha.s01.txt.xz', 'new-bdw-gha.s02.txt.xz'])
+            got_m = fleet_cli.load_manifest(mpath)
+            self.assertEqual(
+                sorted(got_m),
+                ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.s01.txt.xz', 'new-bdw-gha.s02.txt.xz'],
             )
 
     def test_two_stage_dp_and_mode_isa_orthogonality(self):

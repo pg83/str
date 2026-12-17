@@ -214,7 +214,7 @@ jobs:
               )
 
           run_id = os.environ.get('GITHUB_RUN_ID', 'latest')
-          lines += ['', f'Import locally: `dev/lab/fleet.py import-gha {run_id}` (add `--apply` to write `dev/lab/fleet/`).']
+          lines += ['', f'Import locally: `dev/lab/fleet.py import-gha {run_id}` (add `--apply` to upload to `view.homelab.cam` and update `dev/lab/fleet.json`).']
 
           summary = '\n'.join(lines) + '\n'
           print(summary)

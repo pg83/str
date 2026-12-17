@@ -1,0 +1,107 @@
+{
+  "amd-epyc-7763-gha.s07.txt.xz": {
+    "bytes": 29792,
+    "sha256": "adfb06a2fda224cb07bd9afd34ee8b732cc51ec2ba73f6521858c1a0cad5ccc7",
+    "url": "https://view.homelab.cam/view/01f80dc88ce06b8524f5480ae0e87b38942be86d7677143a55160b7aba94d6f0/amd-epyc-7763-gha.s07.txt.xz"
+  },
+  "amd-epyc-7763-gha.s09.txt.xz": {
+    "bytes": 28516,
+    "sha256": "395fcb66a432bc6d5bf6950ebcd6e98ebe5b0598075bfdfb03cd0ff659f5a1f1",
+    "url": "https://view.homelab.cam/view/05544c69f7ff13b54ce7a22a03d2d369d059d6022f9572c5b9c7bddcf4391931/amd-epyc-7763-gha.s09.txt.xz"
+  },
+  "amd-epyc-7763-gha.s11.txt.xz": {
+    "bytes": 30504,
+    "sha256": "2a4709e662526781a65d657fed630ca47cafffb0e514c4212061a198db748103",
+    "url": "https://view.homelab.cam/view/6d28265408638035e400827567f7f608ae16be679f6f6f627ee19700786d0e15/amd-epyc-7763-gha.s11.txt.xz"
+  },
+  "amd-epyc-7763-gha.s14.txt.xz": {
+    "bytes": 29332,
+    "sha256": "6148356f154e011e24154e87d882011e12c6e86faeb371e877d1da6ddab63462",
+    "url": "https://view.homelab.cam/view/845c709009615055e2e986f50d1fc1cd454ad2686a5a155baab01e4c529b4ea8/amd-epyc-7763-gha.s14.txt.xz"
+  },
+  "amd-epyc-7763-gha.s15.txt.xz": {
+    "bytes": 28276,
+    "sha256": "17cfdefa163cada51fa593a80c4cf8f16ea049faefbf8949731855703c7f8994",
+    "url": "https://view.homelab.cam/view/661327dab3a959c29e4aee537c51413994946d037beb4d346d5546fd20548582/amd-epyc-7763-gha.s15.txt.xz"
+  },
+  "amd-epyc-9654-kurma.txt.xz": {
+    "bytes": 51312,
+    "sha256": "f127e7d6a79ea01ee3af1cc5217c3e47ffca767a2dc0a6347283c3ddc9d39927",
+    "url": "https://view.homelab.cam/view/ffdd6fad7152ab9c7de9872810ccaca92ec564ce9e5bd34e15700fa3155fe277/amd-epyc-9654-kurma.txt.xz"
+  },
+  "amd-epyc-9v45-gha.s03.txt.xz": {
+    "bytes": 55004,
+    "sha256": "8ccd43e8f0a72d304728f0b7084372b2b13ae9fc63165fe284763202c04f2cc9",
+    "url": "https://view.homelab.cam/view/67f09cd6718a4a3e1450bd0e06f1e491df6b9330489e574df5cb64cf18f19fec/amd-epyc-9v45-gha.s03.txt.xz"
+  },
+  "amd-epyc-9v45-gha.s10.txt.xz": {
+    "bytes": 54636,
+    "sha256": "ff6184265496d80c7d49978fc4154bab2f69b31790a25761b743401806908449",
+    "url": "https://view.homelab.cam/view/f3f104e877652add249f7fbec777540d9cfc4757f2b19c186b27b758cc8c67f2/amd-epyc-9v45-gha.s10.txt.xz"
+  },
+  "amd-epyc-9v45-gha.s16.txt.xz": {
+    "bytes": 54240,
+    "sha256": "04894ceb503304eb8d0661b6fe5efdd3e6804d035f0ff8d774ecc8a783d86ea6",
+    "url": "https://view.homelab.cam/view/04781360a84414b7b97d522c7eb27d5da095944fe6af640c92582abc49f251ea/amd-epyc-9v45-gha.s16.txt.xz"
+  },
+  "amd-epyc-9v74-gha.s04.txt.xz": {
+    "bytes": 61224,
+    "sha256": "8b4d85476a0fb1c43b462c0c99a96b81c0cc5b2a994fca4b484156adfa58db93",
+    "url": "https://view.homelab.cam/view/bbf47538004830a9ca902650e693a247181f9f044a8c4828594aa591e8ef93a4/amd-epyc-9v74-gha.s04.txt.xz"
+  },
+  "amd-epyc-9v74-gha.s12.txt.xz": {
+    "bytes": 58188,
+    "sha256": "67e998d8a3c631a5d2fa44f96b0044fe61e91f049f79edf29209a2e0c884290b",
+    "url": "https://view.homelab.cam/view/2c63a2371fe7ecc608c2d69aed4c64fbe9ed7174ab1fdedbc918fbefa10c05cc/amd-epyc-9v74-gha.s12.txt.xz"
+  },
+  "amd-epyc-9v74-gha.s13.txt.xz": {
+    "bytes": 59960,
+    "sha256": "bd6cd989be8544fd17b5eaca66bd673f548d622bc04188e732175c3364ee5c73",
+    "url": "https://view.homelab.cam/view/8ef11b457c09629d923e6b7dc42e6f64fc698dd96f4956259c1a3b48cad923ce/amd-epyc-9v74-gha.s13.txt.xz"
+  },
+  "amd-ryzen-ai-9-hx-370-local.txt.xz": {
+    "bytes": 54256,
+    "sha256": "884e9cbd56b04125ca3c1a1d6c53760cf5f0322fc71632684fb29e86625c7235",
+    "url": "https://view.homelab.cam/view/af8caeb29ef893dcdb8364b7c8996a729bae6f9d23018f3c02f605720cde3f5a/amd-ryzen-ai-9-hx-370-local.txt.xz"
+  },
+  "intel-xeon-6975p-c-gha.s01.txt.xz": {
+    "bytes": 58040,
+    "sha256": "1c5e811e55106a3174255b4bdac3e7efedb35def61abc2a7b8c00d14fad7ddce",
+    "url": "https://view.homelab.cam/view/1fdcd02ed32f2555e02ce21413f03544030abb66611b040a29a3d319283e38ca/intel-xeon-6975p-c-gha.s01.txt.xz"
+  },
+  "intel-xeon-6975p-c-gha.s02.txt.xz": {
+    "bytes": 59716,
+    "sha256": "d13728454d7285adfbb3556b9b4fd03ab39b9208b9975a96974c1a48df5142ba",
+    "url": "https://view.homelab.cam/view/deaadfa387cffb923c0c819d882accf1868f5d7cc7dfd3b2a10b534f38a62e66/intel-xeon-6975p-c-gha.s02.txt.xz"
+  },
+  "intel-xeon-6975p-c-gha.s05.txt.xz": {
+    "bytes": 57624,
+    "sha256": "7401836e56dcad9cd5a6648baadc432932621a59cab1430be622ad4bca28496b",
+    "url": "https://view.homelab.cam/view/4d3842d90441dbd85ef304e63bef2424e6ae03fd2a4b2a47837d10dea9a0aa99/intel-xeon-6975p-c-gha.s05.txt.xz"
+  },
+  "intel-xeon-6975p-c-gha.s06.txt.xz": {
+    "bytes": 57492,
+    "sha256": "b63a41486c116bb885ebfc96652d7a527fb721937b25c293a761f8cbd629a090",
+    "url": "https://view.homelab.cam/view/9a978c9dc8afb105f0f8bd40b61d7c047850492d96217256e0025118bcc92814/intel-xeon-6975p-c-gha.s06.txt.xz"
+  },
+  "intel-xeon-6975p-c-gha.s08.txt.xz": {
+    "bytes": 58504,
+    "sha256": "0044b08c34d94582bb228cd545e1fbabd9076857b04ad7544f1669e7706c2cb5",
+    "url": "https://view.homelab.cam/view/2255e18159b74a38b87d3c625d4414669b24ad9b10a06ffec38cecffae033200/intel-xeon-6975p-c-gha.s08.txt.xz"
+  },
+  "intel-xeon-e5-2690-v4-lab3.txt.xz": {
+    "bytes": 16228,
+    "sha256": "e647b92ca3136f4a1648420f1b17f79b7912539c8db665bfa723f7b277c2fa34",
+    "url": "https://view.homelab.cam/view/2a92a1074b39b02ff21b206d31eb9c65e900398f1415085cbd158469f45cc5bd/intel-xeon-e5-2690-v4-lab3.txt.xz"
+  },
+  "intel-xeon-e5-2696-v4-lab1.txt.xz": {
+    "bytes": 15452,
+    "sha256": "75a39588caf37138ea6f4498b22facc49fdd517da700fe8121e5f765b1e09299",
+    "url": "https://view.homelab.cam/view/4fd4338ff4ad0df561c0127830f95f70d66d1aa4005a38835421a9169f82152e/intel-xeon-e5-2696-v4-lab1.txt.xz"
+  },
+  "intel-xeon-gold-6148-lab2.txt.xz": {
+    "bytes": 51136,
+    "sha256": "c97a933094ad2f0a82c905f63a33b2864eadfc482d9b66238fe2488cd033b1a9",
+    "url": "https://view.homelab.cam/view/41b5ababe8f4332e331ca04efe34f26efb4554557ef0b86528a80252a573ae2a/intel-xeon-gold-6148-lab2.txt.xz"
+  }
+}

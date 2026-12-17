@@ -200,7 +200,7 @@ def classify_gap(gap_pp, raw_gap, se_log, warn_pp, poor_pp, se_net=0.0, n_runs=1
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--tag', default='', help='output tag under .lab/ (required unless --offline)')
-    ap.add_argument('--fleet', default='', help='fleet directory (default dev/lab/fleet)')
+    ap.add_argument('--fleet', default='', help='fleet directory (default dev/lab/fleet.json)')
     ap.add_argument('--hosts', default='', help='subset of host names to benchmark (default: all fleet hosts in run.py)')
     ap.add_argument('--runs', type=int, default=3, help='interleaved AB/BA accept runs per config per host (default 3)')
     ap.add_argument('--only', default='accept', help='corpus phases to benchmark (default: accept)')
@@ -219,7 +219,7 @@ def main():
     ap.add_argument('--workload', type=Path, default=ROOT / '.build/lab/workload.bin')
     args = ap.parse_args()
 
-    fleet_dir = Path(args.fleet).resolve() if args.fleet else (HERE / 'fleet')
+    fleet_dir = Path(args.fleet).resolve() if args.fleet else None
     rows = offline_lomo(fleet_dir)
     print_offline(rows)
     if args.offline:

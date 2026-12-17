@@ -38,8 +38,9 @@ branch boundaries in JCC-padded copies. It chooses the entry phase using
 `auto_phase` in `dev/opt/asm.py`. Optional settings in `dev/profiles.json`
 take precedence over `dev/phases.json`.
 
-`dev/rules.py` fits decision trees to the saved measurements in
-`dev/lab/fleet/` and writes `.build/configs.sk`. At startup, `dispatch.sk`
+`dev/rules.py` fits decision trees to the saved measurements indexed in
+`dev/lab/fleet.json` (fetched as individual cached nodes from
+`view.homelab.cam` by `build.py`) and writes `.build/configs.sk`. At startup, `dispatch.sk`
 uses CPU features to choose one of seven bundles. CPUs that need the same
 functions, parameters and branch padding share a bundle. Cache sizes also
 guide the per-size kernel decisions. See [the lab](dev/lab/README.md) for

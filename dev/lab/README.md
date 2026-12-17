@@ -1,7 +1,8 @@
 # The bench
 
-`dev/rules.py` learns the dispatch decisions from saved measurements in
-`dev/lab/fleet/`. It generates `.build/configs.sk` for `dispatch.sk`. The
+`dev/rules.py` learns the dispatch decisions from saved measurements indexed in
+`dev/lab/fleet.json` (hosted on `view.homelab.cam` and fetched as individual
+build nodes by `build.py`). It generates `.build/configs.sk` for `dispatch.sk`. The
 bench measures individual functions and size classes and compares the
 resulting table with glibc. A local run writes `.lab/TAG/out.txt`.
 `run.py` can also send the same binary and workload to the configured SSH
@@ -22,8 +23,8 @@ dev/lab/tune.py --tag run1 --hosts local,lab1,lab2 --runs 3 --clock free
 dev/lab/invariance.py --hosts local,lab1,lab2 --mode cold
 dev/lab/lab.py report .lab/t1/out.txt       # the host, the validation, the acceptance
 dev/lab/lab.py solve .lab/t1/out.txt        # the slots it decided, against configs.sk
-dev/lab/fleet.py status                     # validate and summarize dev/lab/fleet/
-dev/lab/fleet.py import path/to/probes/     # dry-run import & show dispatch diff (--apply writes)
+dev/lab/fleet.py status                     # validate and summarize dev/lab/fleet.json
+dev/lab/fleet.py import path/to/probes/     # dry-run import & show dispatch diff (--apply uploads)
 dev/lab/fleet.py import-gha latest          # download GitHub Actions fleet.yml probes & dry-run import
 ```
 
@@ -403,13 +404,15 @@ slots that agree.
 The current benchmark compares the library with glibc. The older bench at
 `848152a` also measured FreeBSD, musl, LLVM libc and asmlib. Use
 `lab.py solve` to compare a run with the current model. To contribute new
-training data, save measurements into `dev/lab/fleet/` as `<slug>.txt.xz`
-(single clean run) or `<slug>.<tag>.txt.xz` (multiple raw runs of the same
-hardware, pooled automatically by `dev/lab/objective.py` via overdispersed WLS
-with hardware-metadata checks). Use `dev/lab/run.py --save-fleet` (supports
-`--runs 1` or `--runs N`), `dev/lab/fleet.py import`, or
-`dev/lab/fleet.py import-gha` to validate, preview the dispatch diff, and
-update `dev/lab/fleet/`. The next build regenerates `.build/configs.sk`.
+training data, measurements are stored as `<slug>.txt.xz` (single clean run)
+or `<slug>.<tag>.txt.xz` (multiple raw runs of the same hardware, pooled
+automatically by `dev/lab/objective.py` via overdispersed WLS with
+hardware-metadata checks), hosted on `view.homelab.cam`, and indexed in
+`dev/lab/fleet.json` (fetched as individual cached nodes in `build.py`). Use
+`dev/lab/run.py --save-fleet` (supports `--runs 1` or `--runs N`),
+`dev/lab/fleet.py import`, or `dev/lab/fleet.py import-gha` to validate,
+preview the dispatch diff, upload to `view.homelab.cam`, and update
+`dev/lab/fleet.json`. The next build regenerates `.build/configs.sk`.
 
 The trace's records are 32 bytes and there are 259 561 of them, 8.3 MB that
 every replay streams through a 16 MiB L3 beside the calls' own data and beside

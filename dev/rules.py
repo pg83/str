@@ -1794,16 +1794,29 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
         raise ValueError('fleet validation failed:\n  ' + '\n  '.join(errors))
 
 
-def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None):
+def load_runs(root=ROOT, fleet_dir=None, fleet_files=None):
+    """Load fleet Runs from explicit files, explicit directory, manifest (dev/lab/fleet.json), or dev/lab/fleet/."""
+    root = Path(root).resolve()
+    if fleet_files is not None:
+        return objective.load_fleet_files(fleet_files, label='fleet-files')
+    if fleet_dir is not None:
+        return objective.load_fleet(Path(fleet_dir).resolve())
+    manifest = root / 'dev/lab/fleet.json'
+    if manifest.exists():
+        import fleet as fleet_cli  # noqa: E402
+        paths = fleet_cli.ensure_manifest_files(root, manifest_path=manifest)
+        return objective.load_fleet_files(paths, label=str(manifest))
+    return objective.load_fleet((root / 'dev/lab/fleet').resolve())
+
+
+def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None, fleet_files=None):
     root = Path(root).resolve()
     src = Sources(root)
     if bootstrap:
         model = fit_model(src, {}, {}, [])
         bundles, picker = extract_bundles(src, model)
         return src, {}, {}, model, bundles, picker
-    canon = (root / 'dev/lab/fleet').resolve()
-    fdir = Path(fleet_dir).resolve() if fleet_dir else canon
-    runs = objective.load_fleet(fdir)
+    runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
     hosts, wls = objective.machine_wls(runs, src.bits)
     validate_fleet(src, runs, hosts, wls, expected_slugs=expected_slugs)
     excl = set(exclude)
@@ -1845,8 +1858,10 @@ def diff_predictions(pred_a, pred_b):
     return diffs
 
 
-def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False):
-    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir, exclude=exclude, bootstrap=bootstrap)
+def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=None):
+    src, hosts, wls, model, bundles, picker = decide(
+        root, fleet_dir, exclude=exclude, bootstrap=bootstrap, fleet_files=fleet_files,
+    )
     mask = lambda needs: ' | '.join('STR_' + f for f in needs) if needs else '0'
 
     # Verify every reachable CPU x cache configuration compresses into <= STR_REGIMES regimes.
@@ -2080,11 +2095,10 @@ def _char_of_kernel(name):
     return isa, {'sse2': 'S', 'sse42': '4', 'avx2': 'A', 'evex': 'E', 'evex512': 'Z'}.get(isa, '?')
 
 
-def raw_view(root=ROOT, fleet_dir=None, color=True):
+def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None):
     """ANSI 1-char-per-bucket map of raw fleet winners (color = ISA, char = mode)."""
     src = Sources(root)
-    fdir = Path(fleet_dir) if fleet_dir else Path(root) / 'dev/lab/fleet'
-    runs = objective.load_fleet(fdir)
+    runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
     hosts, wls = objective.machine_wls(runs, src.bits)
     by_m = {r.machine: r for r in runs}
     paint = lambda isa, ch: ('%s%s%s' % (ANSI_COLORS[isa], ch, ANSI_RESET)) if color else ch
@@ -2114,9 +2128,9 @@ def raw_view(root=ROOT, fleet_dir=None, color=True):
     return '\n'.join(lines) + '\n'
 
 
-def smooth_view(root=ROOT, fleet_dir=None):
+def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None):
     """Display Stage-1 DP smoothed runs per host & family alongside raw/LCB regret."""
-    src, hosts, wls, model, _, _ = decide(root, fleet_dir)
+    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files)
     lines = []
     for fam in FAMILIES:
         lines.append('\n=== %s (Stage-1 DP smoothed) ===' % fam)
@@ -2148,9 +2162,9 @@ def smooth_view(root=ROOT, fleet_dir=None):
     return '\n'.join(lines) + '\n'
 
 
-def audit_view(root=ROOT, fleet_dir=None):
+def audit_view(root=ROOT, fleet_dir=None, fleet_files=None):
     """Compare induced model vs Stage-1 DP oracle & flag scalar anomalies vs canonical ISA."""
-    src, hosts, wls, model, _, _ = decide(root, fleet_dir)
+    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files)
     lines = ['=== CLASS MODEL AUDIT (induced model vs raw WLS LCB) ===']
     for m in sorted(hosts):
         h = hosts[m]
@@ -2193,8 +2207,8 @@ def audit_view(root=ROOT, fleet_dir=None):
     return '\n'.join(lines) + '\n'
 
 
-def why(root=ROOT, fleet_dir=None):
-    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir)
+def why(root=ROOT, fleet_dir=None, fleet_files=None):
+    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir, fleet_files=fleet_files)
     lines = []
     say = lines.append
     say('machines (%d): %s' % (
@@ -2268,32 +2282,36 @@ def why(root=ROOT, fleet_dir=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out', nargs='?', help='output path (default stdout)')
+    ap.add_argument('-o', '--out', dest='out_opt', default='', help='output path (alternative to positional out)')
     ap.add_argument('--why', action='store_true')
     ap.add_argument('--raw', action='store_true', help='ANSI 1-char-per-bucket map of raw fleet winners')
     ap.add_argument('--smooth', action='store_true', help='Stage-1 DP smoothed runs per host & family')
     ap.add_argument('--audit', action='store_true', help='audit model vs DP oracle and flag scalar anomalies')
     ap.add_argument('--no-color', action='store_true', help='disable ANSI color in --raw')
     ap.add_argument('--bootstrap', action='store_true', help='emit capability-prior configs.sk without reading fleet')
-    ap.add_argument('--fleet', default='', help='fleet directory (default dev/lab/fleet)')
+    ap.add_argument('--fleet', default='', help='fleet directory (default dev/lab/fleet.json)')
+    ap.add_argument('--fleet-files', nargs='+', default=None, help='explicit list of fleet run files')
     ap.add_argument('--exclude', default='', help='comma-separated machine slugs to hold out from training')
     args = ap.parse_args()
     fdir = args.fleet or None
+    ffiles = args.fleet_files
     excl = tuple(x.strip() for x in args.exclude.split(',') if x.strip())
     if args.raw:
-        sys.stdout.write(raw_view(ROOT, fdir, color=not args.no_color))
+        sys.stdout.write(raw_view(ROOT, fdir, color=not args.no_color, fleet_files=ffiles))
         return
     if args.smooth:
-        sys.stdout.write(smooth_view(ROOT, fdir))
+        sys.stdout.write(smooth_view(ROOT, fdir, fleet_files=ffiles))
         return
     if args.audit:
-        sys.stdout.write(audit_view(ROOT, fdir))
+        sys.stdout.write(audit_view(ROOT, fdir, fleet_files=ffiles))
         return
     if args.why:
-        sys.stdout.write(why(ROOT, fdir))
+        sys.stdout.write(why(ROOT, fdir, fleet_files=ffiles))
         return
-    text = make(ROOT, fdir, exclude=excl, bootstrap=args.bootstrap)
-    if args.out:
-        Path(args.out).write_text(text)
+    text = make(ROOT, fdir, exclude=excl, bootstrap=args.bootstrap, fleet_files=ffiles)
+    out_path = args.out_opt or args.out
+    if out_path:
+        Path(out_path).write_text(text)
     else:
         sys.stdout.write(text)
 

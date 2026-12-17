@@ -156,11 +156,8 @@ class Run:
             self.pairs[slot].append((leader, cand, ratio, se, runs, verdict, stage))
 
 
-def load_fleet(fleet_dir):
-    p = Path(fleet_dir)
-    if not p.exists() or not p.is_dir():
-        raise ValueError('fleet directory does not exist: %s' % p)
-    entries = sorted(p.iterdir(), key=lambda x: x.name)
+def load_fleet_files(paths, label='fleet'):
+    entries = sorted((Path(x) for x in paths), key=lambda x: x.name)
     files = []
     errors = []
     seen_names = {}
@@ -186,10 +183,17 @@ def load_fleet(fleet_dir):
         seen_names[stem] = name
         files.append(entry)
     if errors:
-        raise ValueError('fleet directory invalid (%s):\n  %s' % (p, '\n  '.join(errors)))
+        raise ValueError('fleet directory invalid (%s):\n  %s' % (label, '\n  '.join(errors)))
     if not files:
-        raise ValueError('fleet directory is empty: %s' % p)
+        raise ValueError('fleet directory is empty: %s' % label)
     return [Run(f) for f in files]
+
+
+def load_fleet(fleet_dir):
+    p = Path(fleet_dir)
+    if not p.exists() or not p.is_dir():
+        raise ValueError('fleet directory does not exist: %s' % p)
+    return load_fleet_files(p.iterdir(), label=str(p))
 
 
 def cand_facts(v):

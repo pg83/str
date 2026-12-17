@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import sys
 
 import build
@@ -7,14 +9,35 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev
 from lab import arch as lab_arch
 from proof import targets as proof_targets
 
-FLEET = [*build.glob("$(S)/dev/lab/fleet/*")]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev/lab/fleet.json")) as _f:
+    FLEET_MANIFEST = json.load(_f)
+
+fleet_files = {
+    name: command(
+        name="fleet_" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_"),
+        local=True,
+        inputs=["$(S)/dev/lab/fleet.py"],
+        outputs=[f"$(B)/lab/fleet/{name}"],
+        cmd=[
+            "python3", "$(S)/dev/lab/fleet.py", "fetch",
+            "--url", entry["url"],
+            "--sha256", entry["sha256"],
+            f"$(B)/lab/fleet/{name}",
+        ],
+        descr="FE",
+        color="blue",
+    )
+    for name, entry in sorted(FLEET_MANIFEST.items())
+}
+group("fleet", *fleet_files.values())
 
 SK_SOURCES = [*build.glob("$(S)/*.sk")]
 
 RULES_SOURCES = [
     *SK_SOURCES,
     "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/bench.c",
-    *build.glob("$(S)/dev/opt/*.py"), *FLEET,
+    *build.glob("$(S)/dev/opt/*.py"),
+    *(node.outputs[0] for node in fleet_files.values()),
 ]
 
 SOURCES = [*SK_SOURCES, "$(S)/dev/phases.json", "$(S)/dev/profiles.json", "$(S)/dev/strcc.py",
@@ -22,9 +45,14 @@ SOURCES = [*SK_SOURCES, "$(S)/dev/phases.json", "$(S)/dev/profiles.json", "$(S)/
 
 configs = command(
     name="configs",
+    deps=[*fleet_files.values()],
     inputs=RULES_SOURCES,
     outputs=["$(B)/configs.sk"],
-    cmd=["python3", "$(S)/dev/rules.py", "$(B)/configs.sk"],
+    cmd=[
+        "python3", "$(S)/dev/rules.py",
+        "-o", "$(B)/configs.sk",
+        "--fleet-files", *(node.outputs[0] for node in fleet_files.values()),
+    ],
     descr="GN",
     color="yellow",
 )

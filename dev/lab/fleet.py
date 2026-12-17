@@ -1,38 +1,217 @@
 #!/usr/bin/env python3
-"""Manage fleet training measurements in dev/lab/fleet/.
+"""Manage fleet training measurements in dev/lab/fleet.json + view.homelab.cam.
 
 Examples:
     dev/lab/fleet.py status
+    dev/lab/fleet.py fetch --url URL --sha256 SHA OUT
     dev/lab/fleet.py import path/to/run.txt.xz --slug amd-epyc-9654-cfarm
     dev/lab/fleet.py import path/to/probes/ --apply
-    dev/lab/fleet.py import-gha latest
-    dev/lab/fleet.py import-gha 50177816831 --apply
+    dev/lab/fleet.py import-gha latest --apply
 """
 import argparse
 import collections
+import concurrent.futures
+import hashlib
+import io
 import json
 import lzma
 import os
 import re
 import shutil
+import ssl
 import statistics
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-FLEET = HERE / 'fleet'
-sys.path.insert(0, str(ROOT / 'dev'))
-sys.path.insert(0, str(HERE))
-import objective  # noqa: E402
-import rules  # noqa: E402
+MANIFEST = HERE / 'fleet.json'
+FLEET_CACHE = ROOT / '.build/fleet_cache'
+LEGACY_FLEET_DIR = HERE / 'fleet'
+DEFAULT_UPLOAD_URL = os.environ.get('STR_VIEW_UPLOAD_URL', 'https://upload.view.lab.mesh/api/artifacts')
 
 SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 TAG_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 HW_KEYS = ('vendor', 'eax1', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'fsrm', 'fsrs', 'fzrm', 'l3_incl')
 SHOW_BITS = ('AMD', 'AVX2', 'AVX512', 'ZMM', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
+
+
+def _imports():
+    if str(ROOT / 'dev') not in sys.path:
+        sys.path.insert(0, str(ROOT / 'dev'))
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import objective  # noqa: E402
+    import rules  # noqa: E402
+    return objective, rules
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_manifest(manifest_path=MANIFEST):
+    p = Path(manifest_path)
+    if not p.exists():
+        raise ValueError('fleet manifest does not exist: %s' % p)
+    data = json.loads(p.read_text())
+    if not isinstance(data, dict):
+        raise ValueError('invalid fleet manifest (expected JSON object): %s' % p)
+    return data
+
+
+def save_manifest(manifest, manifest_path=MANIFEST):
+    p = Path(manifest_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name('.%s.%d.tmp' % (p.name, os.getpid()))
+    tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+    os.replace(tmp, p)
+
+
+def _local_candidates(name, extra_dirs=()):
+    cands = []
+    if os.environ.get('STR_FLEET_CACHE'):
+        cands.append(Path(os.environ['STR_FLEET_CACHE']) / name)
+    for d in extra_dirs:
+        cands.append(Path(d) / name)
+    cands.append(FLEET_CACHE / name)
+    cands.append(LEGACY_FLEET_DIR / name)
+    return cands
+
+
+def _mirror_to_cache(src_path, name, want_sha, cache_dir=FLEET_CACHE):
+    if not cache_dir:
+        return
+    try:
+        dst = Path(cache_dir) / name
+        if dst.resolve() == Path(src_path).resolve():
+            return
+        if dst.is_file() and sha256_file(dst) == want_sha:
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name('.%s.%d.tmp' % (dst.name, os.getpid()))
+        shutil.copyfile(src_path, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        pass
+
+
+def fetch_file(url, want_sha, out_path, local_dirs=(), cache_dir=FLEET_CACHE):
+    """Fetch one immutable fleet file by URL and verify its SHA-256."""
+    out_path = Path(out_path)
+    if out_path.is_file() and sha256_file(out_path) == want_sha:
+        _mirror_to_cache(out_path, out_path.name, want_sha, cache_dir=cache_dir)
+        return out_path
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name('.%s.%d.tmp' % (out_path.name, os.getpid()))
+
+    for cand in _local_candidates(out_path.name, extra_dirs=local_dirs):
+        if cand.is_file() and sha256_file(cand) == want_sha:
+            shutil.copyfile(cand, tmp)
+            os.replace(tmp, out_path)
+            _mirror_to_cache(out_path, out_path.name, want_sha, cache_dir=cache_dir)
+            return out_path
+
+    errors = []
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'str-lab/1.0'})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read()
+            got_sha = hashlib.sha256(data).hexdigest()
+            if got_sha != want_sha:
+                errors.append('%s: sha256 %s != %s' % (url, got_sha, want_sha))
+            else:
+                tmp.write_bytes(data)
+                os.replace(tmp, out_path)
+                _mirror_to_cache(out_path, out_path.name, want_sha, cache_dir=cache_dir)
+                return out_path
+        except OSError as exc:
+            errors.append('%s: %s' % (url, exc))
+        time.sleep(2 * (attempt + 1))
+    tmp.unlink(missing_ok=True)
+    raise SystemExit('cannot fetch %s (%s):\n  %s' % (out_path.name, want_sha, '\n  '.join(errors)))
+
+
+def ensure_manifest_files(root=ROOT, manifest_path=None, cache_dir=None):
+    """Materialize all files declared in dev/lab/fleet.json into local cache and return sorted Paths."""
+    root = Path(root).resolve()
+    mpath = Path(manifest_path).resolve() if manifest_path else (root / 'dev/lab/fleet.json')
+    cdir = Path(cache_dir).resolve() if cache_dir else (root / '.build/fleet_cache')
+    manifest = load_manifest(mpath)
+    if not manifest:
+        raise ValueError('fleet manifest is empty: %s' % mpath)
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    missing = []
+    out_paths = []
+    for name in sorted(manifest):
+        entry = manifest[name]
+        dst = cdir / name
+        out_paths.append(dst)
+        if not (dst.is_file() and sha256_file(dst) == entry['sha256']):
+            missing.append((entry['url'], entry['sha256'], dst))
+
+    if missing:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as ex:
+            futs = [
+                ex.submit(fetch_file, url, sha, dst, local_dirs=(root / 'dev/lab/fleet',), cache_dir=None)
+                for url, sha, dst in missing
+            ]
+            for fut in futs:
+                fut.result()
+    return out_paths
+
+
+def upload_to_view(src_path, name, upload_url=DEFAULT_UPLOAD_URL, verify_public=True):
+    """Wrap one .txt.xz file in a deterministic ZIP and publish it to view.homelab.cam CAS."""
+    raw = Path(src_path).read_bytes()
+    raw_sha = hashlib.sha256(raw).hexdigest()
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_STORED) as zf:
+        zi_idx = zipfile.ZipInfo('index.html', date_time=(1980, 1, 1, 0, 0, 0))
+        zf.writestr(zi_idx, '<!doctype html><meta charset=utf-8><a href="%s">%s</a>\n' % (name, name))
+        zi_dat = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        zf.writestr(zi_dat, raw)
+    zdata = buf.getvalue()
+
+    ctx = ssl._create_unverified_context() if upload_url.startswith('https://') and '.mesh' in upload_url else None
+    req = urllib.request.Request(
+        upload_url,
+        data=zdata,
+        headers={
+            'X-Artifact-Upload': '1',
+            'Content-Type': 'application/zip',
+            'Content-Length': str(len(zdata)),
+        },
+        method='POST',
+    )
+    with urllib.request.urlopen(req, timeout=60, context=ctx) as resp:
+        info = json.loads(resp.read().decode())
+    pub_url = info['url'].rstrip('/') + '/' + name
+
+    if verify_public:
+        with urllib.request.urlopen(urllib.request.Request(pub_url, headers={'User-Agent': 'str-lab/1.0'}), timeout=60) as resp:
+            got = resp.read()
+        got_sha = hashlib.sha256(got).hexdigest()
+        if got_sha != raw_sha:
+            raise RuntimeError('public verify failed for %s: %s != %s' % (pub_url, got_sha, raw_sha))
+
+    return {'url': pub_url, 'sha256': raw_sha, 'bytes': len(raw)}
 
 
 def clean_slug(raw):
@@ -133,6 +312,7 @@ def derive_slug_and_tag(path, forced_slug=None):
 
 
 def read_raw_bytes(path):
+    objective, _ = _imports()
     if path.name.endswith('.xz'):
         return lzma.decompress(path.read_bytes())
     if path.name.endswith('.gz'):
@@ -151,14 +331,14 @@ def hw_signature(run):
     return (run.facts,) + tuple(run.meta.get(k) for k in HW_KEYS)
 
 
-def format_status(src, runs, hosts, wls, fleet_dir):
+def format_status(runs, hosts, label):
     by_m = collections.defaultdict(list)
     for r in runs:
         by_m[r.machine].append(r)
 
     lines = [
         'Fleet: %s (%d machines, %d files, %.1f KiB)' % (
-            fleet_dir, len(hosts), len(runs),
+            label, len(hosts), len(runs),
             sum(r.path.stat().st_size for r in runs) / 1024.0,
         ),
         '',
@@ -186,18 +366,46 @@ def format_status(src, runs, hosts, wls, fleet_dir):
     return '\n'.join(lines) + '\n'
 
 
-def cmd_status(args):
-    fdir = Path(args.fleet).resolve()
-    src = rules.Sources(ROOT)
-    runs = objective.load_fleet(fdir)
-    hosts, wls = objective.machine_wls(runs, src.bits)
-    rules.validate_fleet(src, runs, hosts, wls)
-    sys.stdout.write(format_status(src, runs, hosts, wls, fdir))
+def cmd_fetch(args):
+    if args.url and args.sha256:
+        url, sha = args.url, args.sha256
+    else:
+        manifest = load_manifest(args.manifest)
+        key = args.name or Path(args.out).name
+        if key not in manifest:
+            raise SystemExit('unknown fleet entry %r in %s' % (key, args.manifest))
+        url, sha = manifest[key]['url'], manifest[key]['sha256']
+    fetch_file(url, sha, args.out)
     return 0
 
 
-def import_paths(input_paths, fleet_dir, forced_slug=None, apply=False):
-    fdir = Path(fleet_dir).resolve()
+def cmd_status(args):
+    objective, rules = _imports()
+    src = rules.Sources(ROOT)
+    if args.fleet:
+        fdir = Path(args.fleet).resolve()
+        runs = objective.load_fleet(fdir)
+        label = str(fdir)
+    else:
+        mpath = Path(args.manifest).resolve()
+        paths = ensure_manifest_files(ROOT, manifest_path=mpath)
+        runs = objective.load_fleet_files(paths, label=str(mpath))
+        label = str(mpath)
+    hosts, wls = objective.machine_wls(runs, src.bits)
+    rules.validate_fleet(src, runs, hosts, wls)
+    sys.stdout.write(format_status(runs, hosts, label))
+    return 0
+
+
+def import_paths(input_paths, fleet_dir=None, forced_slug=None, apply=False,
+                 manifest_path=None, upload_url=DEFAULT_UPLOAD_URL, cache_dir=None,
+                 verify_public=True):
+    objective, rules = _imports()
+    dir_mode = fleet_dir is not None
+    fdir = Path(fleet_dir).resolve() if dir_mode else None
+    mpath = Path(manifest_path).resolve() if manifest_path else MANIFEST
+    cdir = Path(cache_dir).resolve() if cache_dir else FLEET_CACHE
+
     files = discover_inputs(input_paths)
     src = rules.Sources(ROOT)
 
@@ -215,7 +423,6 @@ def import_paths(input_paths, fleet_dir, forced_slug=None, apply=False):
     if errors:
         raise SystemExit('validation failed for imported run(s):\n  ' + '\n  '.join(errors))
 
-    # Check hardware consistency within each imported machine slug and plan target filenames.
     planned = {}  # slug -> [(src_path, dst_name)]
     for slug, items in sorted(grouped.items()):
         sig0 = hw_signature(items[0][2])
@@ -247,34 +454,42 @@ def import_paths(input_paths, fleet_dir, forced_slug=None, apply=False):
                 out_items.append((f, '%s.%s.txt.xz' % (slug, t)))
             planned[slug] = out_items
 
-    # Load existing fleet (if non-empty) to compute before/after prediction diffs.
+    # Load existing fleet files to stage merged fleet and compute dispatch diff.
     old_state = None
-    if fdir.exists() and any(fdir.iterdir()):
-        old_state = rules.decide(ROOT, fdir)
+    existing_files = []
+    old_manifest = {}
+    if dir_mode:
+        if fdir.exists() and any(fdir.iterdir()):
+            existing_files = [p for p in sorted(fdir.iterdir()) if p.is_file()]
+            old_state = rules.decide(ROOT, fleet_dir=fdir)
+    else:
+        if mpath.exists():
+            old_manifest = load_manifest(mpath)
+            if old_manifest:
+                existing_files = ensure_manifest_files(ROOT, manifest_path=mpath, cache_dir=cdir)
+                old_state = rules.decide(ROOT, fleet_files=existing_files)
 
     replaced = collections.defaultdict(list)
+    target_label = str(fdir if dir_mode else mpath)
     with tempfile.TemporaryDirectory(prefix='str-fleet-stage-') as tmp:
         stage = Path(tmp)
-        if fdir.exists():
-            for existing in sorted(fdir.iterdir()):
-                if not existing.is_file():
-                    continue
-                em = objective.machine_of(strip_run_ext(existing.name))
-                if em in planned:
-                    replaced[em].append(existing.name)
-                    continue
-                shutil.copy2(existing, stage / existing.name)
+        for existing in existing_files:
+            em = objective.machine_of(strip_run_ext(existing.name))
+            if em in planned:
+                replaced[em].append(existing.name)
+                continue
+            shutil.copy2(existing, stage / existing.name)
 
         for slug, items in sorted(planned.items()):
             for src_path, dst_name in items:
                 write_fleet_xz(src_path, stage / dst_name)
 
-        new_src, new_hosts, new_wls, new_model, new_bundles, _ = rules.decide(ROOT, stage)
-        for m, h in sorted(new_hosts.items()):
+        new_src, new_hosts, new_wls, new_model, new_bundles, _ = rules.decide(ROOT, fleet_dir=stage)
+        for _, h in sorted(new_hosts.items()):
             rules.predict_regimes(new_src, new_model, h)
         staged_runs = objective.load_fleet(stage)
 
-        print('Planned import into %s:' % fdir)
+        print('Planned import into %s:' % target_label)
         for slug, items in sorted(planned.items()):
             h = new_hosts[slug]
             action = 'replace %d file(s)' % len(replaced[slug]) if replaced[slug] else 'add'
@@ -309,31 +524,60 @@ def import_paths(input_paths, fleet_dir, forced_slug=None, apply=False):
 
         if not apply:
             print('')
-            print('Dry run OK. Re-run with --apply to write into %s.' % fdir)
+            print('Dry run OK. Re-run with --apply to %s %s.' % (
+                'write into' if dir_mode else 'upload to view.homelab.cam and update',
+                target_label,
+            ))
             return 0
 
-        fdir.mkdir(parents=True, exist_ok=True)
-        for slug, items in sorted(planned.items()):
-            new_names = {dst for _, dst in items}
-            for src_path, dst_name in items:
-                tmp_dst = fdir / ('.%s.tmp.%d' % (dst_name, os.getpid()))
-                shutil.copy2(stage / dst_name, tmp_dst)
-                os.replace(tmp_dst, fdir / dst_name)
-            for old_name in replaced.get(slug, ()):
-                if old_name not in new_names:
-                    old_path = fdir / old_name
-                    if old_path.exists():
-                        old_path.unlink()
+        if dir_mode:
+            fdir.mkdir(parents=True, exist_ok=True)
+            for slug, items in sorted(planned.items()):
+                new_names = {dst for _, dst in items}
+                for _, dst_name in items:
+                    tmp_dst = fdir / ('.%s.tmp.%d' % (dst_name, os.getpid()))
+                    shutil.copy2(stage / dst_name, tmp_dst)
+                    os.replace(tmp_dst, fdir / dst_name)
+                for old_name in replaced.get(slug, ()):
+                    if old_name not in new_names:
+                        old_path = fdir / old_name
+                        if old_path.exists():
+                            old_path.unlink()
+            rules.decide(ROOT, fleet_dir=fdir)
+        else:
+            new_manifest = dict(old_manifest)
+            for slug in planned:
+                for old_name in replaced.get(slug, ()):
+                    new_manifest.pop(old_name, None)
 
-    # Final strict validation against the live fleet directory.
-    rules.decide(ROOT, fdir)
+            to_upload = [(stage / dst_name, dst_name) for items in planned.values() for _, dst_name in items]
+            print('')
+            print('Uploading %d file(s) to %s...' % (len(to_upload), upload_url), flush=True)
+            cdir.mkdir(parents=True, exist_ok=True)
+            for local_path, dst_name in to_upload:
+                entry = upload_to_view(local_path, dst_name, upload_url=upload_url, verify_public=verify_public)
+                new_manifest[dst_name] = entry
+                shutil.copy2(local_path, cdir / dst_name)
+                print('  uploaded %-36s -> %s' % (dst_name, entry['url']), flush=True)
+
+            save_manifest(new_manifest, mpath)
+            live_paths = ensure_manifest_files(ROOT, manifest_path=mpath, cache_dir=cdir)
+            rules.decide(ROOT, fleet_files=live_paths)
+
     print('')
-    print('Applied and validated %s.' % fdir)
+    print('Applied and validated %s.' % target_label)
     return 0
 
 
 def cmd_import(args):
-    return import_paths(args.paths, args.fleet, forced_slug=args.slug or None, apply=args.apply)
+    return import_paths(
+        args.paths,
+        fleet_dir=args.fleet or None,
+        forced_slug=args.slug or None,
+        apply=args.apply,
+        manifest_path=args.manifest,
+        upload_url=args.upload_url,
+    )
 
 
 def resolve_gha_run_id(run_id, workflow):
@@ -357,30 +601,50 @@ def cmd_import_gha(args):
             ['gh', 'run', 'download', rid, '-p', 'probe-*', '-D', tmp],
             cwd=ROOT, check=True,
         )
-        return import_paths([tmp], args.fleet, forced_slug=args.slug or None, apply=args.apply)
+        return import_paths(
+            [tmp],
+            fleet_dir=args.fleet or None,
+            forced_slug=args.slug or None,
+            apply=args.apply,
+            manifest_path=args.manifest,
+            upload_url=args.upload_url,
+        )
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
 
+    sp_fe = sub.add_parser('fetch', help='fetch one fleet file from view.homelab.cam and verify SHA-256')
+    sp_fe.add_argument('--url', default='', help='direct URL to fetch')
+    sp_fe.add_argument('--sha256', default='', help='expected SHA-256 hex digest')
+    sp_fe.add_argument('--name', default='', help='manifest key (when --url/--sha256 omitted)')
+    sp_fe.add_argument('--manifest', default=str(MANIFEST), help='fleet manifest JSON (default dev/lab/fleet.json)')
+    sp_fe.add_argument('out', help='output file path')
+    sp_fe.set_defaults(func=cmd_fetch)
+
     sp_st = sub.add_parser('status', help='validate and summarize fleet measurements')
-    sp_st.add_argument('--fleet', default=str(FLEET), help='fleet directory (default dev/lab/fleet)')
+    sp_st.add_argument('--manifest', default=str(MANIFEST), help='fleet manifest JSON (default dev/lab/fleet.json)')
+    sp_st.add_argument('--fleet', default='', help='read from a local fleet directory instead of manifest')
     sp_st.set_defaults(func=cmd_status)
 
     sp_im = sub.add_parser('import', help='validate and import local bench output file(s) or directory')
     sp_im.add_argument('paths', nargs='+', help='bench output file(s) or directory containing them')
     sp_im.add_argument('--slug', default='', help='override machine slug (only for a single hardware type)')
-    sp_im.add_argument('--fleet', default=str(FLEET), help='target fleet directory (default dev/lab/fleet)')
-    sp_im.add_argument('--apply', action='store_true', help='write files into fleet directory (default dry-run)')
+    sp_im.add_argument('--manifest', default=str(MANIFEST), help='fleet manifest JSON (default dev/lab/fleet.json)')
+    sp_im.add_argument('--fleet', default='', help='write into a local fleet directory instead of view.homelab.cam + manifest')
+    sp_im.add_argument('--upload-url', default=DEFAULT_UPLOAD_URL, help='artifact CAS upload endpoint')
+    sp_im.add_argument('--apply', action='store_true', help='upload and update manifest (default dry-run)')
     sp_im.set_defaults(func=cmd_import)
 
     sp_gh = sub.add_parser('import-gha', help='download and import GitHub Actions fleet probe artifacts via gh')
     sp_gh.add_argument('run_id', nargs='?', default='latest', help='workflow run ID or "latest" (default)')
     sp_gh.add_argument('--workflow', default='fleet.yml', help='workflow filename (default fleet.yml)')
     sp_gh.add_argument('--slug', default='', help='override machine slug')
-    sp_gh.add_argument('--fleet', default=str(FLEET), help='target fleet directory (default dev/lab/fleet)')
-    sp_gh.add_argument('--apply', action='store_true', help='write files into fleet directory (default dry-run)')
+    sp_gh.add_argument('--manifest', default=str(MANIFEST), help='fleet manifest JSON (default dev/lab/fleet.json)')
+    sp_gh.add_argument('--fleet', default='', help='write into a local fleet directory instead of view.homelab.cam + manifest')
+    sp_gh.add_argument('--upload-url', default=DEFAULT_UPLOAD_URL, help='artifact CAS upload endpoint')
+    sp_gh.add_argument('--apply', action='store_true', help='upload and update manifest (default dry-run)')
     sp_gh.set_defaults(func=cmd_import_gha)
 
     args = ap.parse_args()
