@@ -4,7 +4,7 @@
 spec memcpy(dst: *mut noalias void, src: *noalias void, n: usize) -> dst:
     d: *mut u8 = dst
     s: *u8 = src
-    i: usize = 0
+    i = 0
 
     while i < n:
         d[i] = s[i]
@@ -30,7 +30,7 @@ inline call_copy(fns: *copy_fn, cuts: *usize, d: *mut u8, s: *u8, n: usize) -> *
 fn copy_no_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     if n >= 2048:
         h = load<pack<4, v16>>(s)
-        skew: usize
+        var skew
 
         unlikely if not ((usize(d) - usize(s)) & 0xe00):
             skew = 64 - (usize(s) & 63)
@@ -65,7 +65,7 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
             store(d, load<H>(s))
 
             when nt2 and isa >= avx2:
-                page_step = 4096usize / pack4.BYTES
+                page_step = 4096 / pack4.BYTES
 
                 if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
                     end2 = end - 8192

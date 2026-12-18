@@ -156,8 +156,7 @@ inline copy_cstr_mask<const wide: bool>(d: *mut u8, s: *u8, v: v16, m: u32):
 
 
 inline low_mask<T>(n: usize) -> mask<T.BYTES>:
-    all: mask<T.BYTES> = T.MASK_ALL
-    return all.keep_low(n)
+    return T.MASK_ALL.keep_low(n)
 
 
 inline store_cstr_head(d: *mut u8, s: cstr, v: vec, m: mask):

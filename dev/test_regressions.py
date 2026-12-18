@@ -1081,7 +1081,7 @@ fn bad_expr(x: i32) -> i32:
     tail x + 1
 """)
 
-        with self.assertRaisesRegex(opt_source.Error, 'cannot convert void to'):
+        with self.assertRaisesRegex(opt_source.Error, 'cannot (?:convert void to|unify i32 with void)'):
             compile_sk("""
 @noinline
 fn sink(x: i32):
@@ -1319,8 +1319,7 @@ inline load_p4<const aligned: bool>(p: *u8) -> pack4:
             return load<pack4>(p)
 
 inline low_m<T>(n: usize) -> mask<T.BYTES>:
-    all: mask<T.BYTES> = T.MASK_ALL
-    return all.keep_low(n)
+    return T.MASK_ALL.keep_low(n)
 
 inline type_tag<T>() -> usize:
     when T == v32:
@@ -1559,6 +1558,97 @@ fn ptr_diff_signed(a: *u8, b: *u8) -> bool:
             ('tabs_rejected', 'fn f() -> i32:\n\treturn 0\n', 'tabs are not allowed'),
         ]
         for case, src, pat in neg_cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / (case + '.sk')
+                p.write_text(src)
+                with self.assertRaisesRegex(opt_source.Error, pat):
+                    opt_lang.parse_file(p, isa='avx2')
+
+    def test_hindley_milner_inference(self):
+        from opt import lang as opt_lang, module as opt_module, pipeline, source as opt_source
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / 'hm.sk').write_text("""inline id(x):
+    return x
+
+inline pick_min(a, b):
+    return select(a < b, a, b)
+
+@noinline
+fn write_i64(out: *mut i64, v: i64):
+    *out = v
+
+@export_c(hm_pair_ret)
+fn hm_pair_ret(flag: bool) -> (usize, usize):
+    a = 0
+    b = 1
+    if a < b and flag:
+        a += 2
+    return (a, b)
+
+@export_c(hm_addr_infer)
+fn hm_addr_infer(n: u32) -> i64:
+    acc = 0
+    for i in 0..n:
+        tmp = 0
+        write_i64(&tmp, i64(i))
+        acc += tmp
+    return acc
+
+@export_c(hm_swapped_var)
+fn hm_swapped_var(p: *u8, flag: bool) -> u32:
+    where in_page(p, 16):
+        var x
+        if flag:
+            x = zero()
+        else:
+            x = load<v16>(p)
+        return x.movemask()
+
+@export_c(hm_bidir_mask)
+fn hm_bidir_mask(p: *u8) -> mask<16>:
+    where in_page(p, 16):
+        return load(p) == 0
+
+@export_c(hm_ret_tuple_load)
+fn hm_ret_tuple_load(p: *u8) -> (v16, usize):
+    where in_page(p, 16):
+        return (load(p), 16)
+
+@export_c(hm_poly_inline)
+fn hm_poly_inline(a: u32, b: u32, x: usize, y: usize, p: *u8) -> usize:
+    u = pick_min(a, b)
+    v = pick_min(x, y)
+    q = id(p)
+    return usize(u) + id(v) + usize(q[0])
+
+@export_c(hm_shift64)
+fn hm_shift64(m: u64, k: usize) -> u64:
+    return m | (1 << k) | (1 << 63)
+""")
+            m_root = opt_module.Module(tdir, 'avx2', {}, unit='root')
+            pipeline.optimize(m_root)
+            # 1. `a = 0; b = 1; a < b; return (a, b)` must infer 64-bit unsigned `ult` (NOT 32-bit `slt`).
+            pair_fn = next(f for f in m_root.functions.values() if f.name == 'hm_pair_ret')
+            self.assertEqual(pair_fn.ret_ty.bits, 64)
+            # 2. `load(p) == 0` returning `mask<16>` under avx2 (W=32) must infer a 16-byte vector load!
+            bm_fn = next(f for f in m_root.functions.values() if f.name == 'hm_bidir_mask')
+            load_widths = [o.ty.bits for b in bm_fn.blocks for o in b.ops if o.kind == 'load']
+            self.assertEqual(load_widths, [128])
+            # 3. `var x; if flag: x = zero() else: x = load<v16>(p)` under avx2 must infer 128-bit load & movemask!
+            sw_fn = next(f for f in m_root.functions.values() if f.name == 'hm_swapped_var')
+            sw_loads = [o.ty.bits for b in sw_fn.blocks for o in b.ops if o.kind == 'load']
+            self.assertEqual(sw_loads, [128])
+
+        neg_hm = [
+            ('unconstrained_var', 'fn f() -> i32:\n    var x\n    return 0\n', 'cannot infer type of variable'),
+            ('branch_mismatch', 'fn f(p: *u8, c: bool) -> u32:\n    where in_page(p, 32):\n        var x\n        if c:\n            x = load<v16>(p)\n        else:\n            x = load<v32>(p)\n        return x.movemask()\n', 'cannot unify v128 with v256'),
+            ('invariant_ptr_mismatch', 'fn g1(p: *mut i64):\n    *p = 1\nfn g2(p: *mut u32):\n    *p = 1\nfn f():\n    x = 0\n    g1(&x)\n    g2(&x)\n', 'cannot unify i64 with u32'),
+            ('occurs_check', 'fn f():\n    var p\n    p = &p\n', 'infinite recursive type'),
+            ('const_to_mut_ptr', 'fn g(p: *mut u8):\n    *p = 0\nfn f(p: *u8):\n    g(p)\n', 'read-only pointer'),
+        ]
+        for case, src, pat in neg_hm:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 p = Path(tmp) / (case + '.sk')
                 p.write_text(src)

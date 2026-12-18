@@ -25,10 +25,10 @@ elif isa == avx2:
     @noinline
     @returns(dst)
     fn strcat_page(dst: *mut u8, src: cstr) -> *mut u8:
-        d: *u8 = dst
+        d = dst
         a = align_down(d, 32)
-        m = load_aligned<v32>(a).eq(0).movemask() >> (usize(d) & 31)
-        e: *mut u8
+        m = load_aligned(a).eq(0).movemask() >> (usize(d) & 31)
+        var e
 
         if m:
             e = dst + ctz(m)
@@ -52,15 +52,15 @@ elif isa == avx2:
 
     @returns(dst)
     kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
-        d: *u8 = dst
+        d = dst
         s = src
 
         likely if both_in_page(d, s, W):
-            z = zero<v32>()
-            md = load<v32>(d).eq(z).movemask()
-            x0 = load<v32>(s)
+            z = zero()
+            md = load(d).eq(z).movemask()
+            x0 = load(s)
             ms = x0.eq(z).movemask()
-            e: *mut u8
+            var e
 
             likely if md:
                 e = dst + ctz(md)
@@ -69,7 +69,7 @@ elif isa == avx2:
 
                 unroll for _ in 0..4:
                     step a += 32:
-                        m = load_aligned<v32>(a).eq(z).movemask()
+                        m = load_aligned(a).eq(z).movemask()
 
                         if m:
                             e = (*mut u8)(a) + ctz(m)
@@ -113,7 +113,7 @@ else:
 
     @returns(dst)
     kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
-        d: *u8 = dst
+        d = dst
         s = src
 
         likely if both_in_page(d, s, W):

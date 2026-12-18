@@ -235,6 +235,7 @@ class FactEnv:
     page_limits: dict = field(default_factory=dict)     # ptr var -> (base ptr name, safe_bytes)
     expr_pages: dict = field(default_factory=dict)      # (base, off) -> safe_bytes
     expr_aligns: dict = field(default_factory=dict)     # (base, off) -> align_bytes
+    scalar_steps: dict = field(default_factory=dict)    # scalar var -> positive step multiple
     frozen: frozenset = field(default_factory=frozenset)
     reachable: bool = True
 
@@ -252,6 +253,7 @@ class FactEnv:
             page_limits=dict(self.page_limits),
             expr_pages=dict(self.expr_pages),
             expr_aligns=dict(self.expr_aligns),
+            scalar_steps=dict(self.scalar_steps),
             frozen=self.frozen,
             reachable=self.reachable,
         )
@@ -931,6 +933,11 @@ class CapabilityChecker:
             # Linear comparison between scalars or same-base pointers.
             la, lb = self._lin_expr(a, env), self._lin_expr(b, env)
             if la is not None and lb is not None:
+                if op == '<' and ua.kind == 'var' and const(b) is not None:
+                    st = env.scalar_steps.get(ua.value.name)
+                    kb = const(b)
+                    if st and st > 1 and kb % st == 0:
+                        env.diffs.add_le_const(ua.value.name, kb - st)
                 self._add_lin_cmp(env, la, lb, op)
 
     def _add_lin_cmp(self, env, la: LinExpr, lb: LinExpr, op: str):
@@ -1174,6 +1181,18 @@ class CapabilityChecker:
                     elif sign_d < 0:
                         self._add_lin_cmp(body_env, sym_off, pf.off, '<=')
                     by_delta.setdefault(sign_d, []).append((decl.name, pf))
+            elif decl.name in body_env.scalars:
+                lo_le = body_env.scalars[decl.name]
+                sym_v = LinExpr.var(decl.name)
+                body_env.scalars[decl.name] = sym_v
+                if dc is not None:
+                    sign_d = dc if op_str == '+=' else -dc
+                    if sign_d > 0:
+                        self._add_lin_cmp(body_env, lo_le, sym_v, '<=')
+                        if lo_le.is_const and lo_le.c % sign_d == 0:
+                            body_env.scalar_steps[decl.name] = sign_d
+                    elif sign_d < 0:
+                        self._add_lin_cmp(body_env, sym_v, lo_le, '<=')
         # Link synchronized pointer IVs moving by the same step (e.g. dp, sp in memcpy).
         for _, group in by_delta.items():
             if len(group) >= 2:

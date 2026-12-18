@@ -4,7 +4,7 @@
 spec memchr(p: *void, c: i32, n: usize) -> *mut void:
     s: *u8 = p
     target = u8(c)
-    i: usize = 0
+    i = 0
 
     while i < n:
         if s[i] == target:
@@ -49,13 +49,13 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
 
     when isa < avx2:
         if left >= 16:
-            if i = first(scan_eq<is_chr>(load<v16>(s), v)):
+            if i = first(scan_eq<is_chr>(load(s), v)):
                 return scan_hit<R, is_chr>(s, i, n)
 
             if n <= 16:
                 return scan_miss<R, is_chr>(n)
         else:
-            if i = first(scan_eq<is_chr>(load_aligned<v16>(align_down(s, 16)), v).after(usize(s) & 15)):
+            if i = first(scan_eq<is_chr>(load_aligned(align_down(s, 16)), v).after(usize(s) & 15)):
                 return scan_hit<R, is_chr>(s, i, n)
 
             if n <= left:
@@ -63,7 +63,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
 
         a = align_down(s, 16) + 16
 
-        if i = first(scan_eq<is_chr>(load_aligned<v16>(a), v)):
+        if i = first(scan_eq<is_chr>(load_aligned(a), v)):
             return scan_hit<R, is_chr>(s, (a - s) + i, n)
 
         if (a - s) + 16 >= n:
@@ -74,8 +74,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
         else:
             tail str_table.strnlen_large(s, s, n)
     else:
-        m: mask
-        a: *u8
+        var a
 
         likely if left >= W:
             m = scan_eq<is_chr>(load(s), v)
@@ -90,7 +89,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
                     return (*mut void)(s + i)
             else:
                 if n < W:
-                    return usize(tzcnt(u64(m.bits()) | (1u64 << n)))
+                    return usize(tzcnt(u64(m.bits()) | (1 << n)))
 
                 likely if i = first(m):
                     return i
@@ -116,9 +115,9 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
 
         when is_chr:
             rem = n - (a - s)
-            steps: usize = 128 / W
+            steps = 128 / W
 
-            for k in 0usize..steps:
+            for k in 0..steps:
                 if i = first(load_aligned(a) == v):
                     return select(i < rem, (*mut void)(a + i), null)
 
@@ -155,16 +154,16 @@ when isa < avx2:
     @kernel(chr, 4..63)
     fn chr_loop(s: *u8[n_in], c: u8, n_in: usize) -> *mut void:
         n = min(n_in, PTRDIFF_MAX)
-        v = splat<v16>(i8(c))
+        v = splat(i8(c))
         end = s + n
         a = align_down(s + 32, 16)
 
         while (usize(a) & 63) != 0 and end - a >= 16:
             step a += 16:
-                if i = first(load_aligned<v16>(a) == v):
+                if i = first(load_aligned(a) == v):
                     return (*mut void)(a + i)
 
-        last = a + ((end - a) & ~63usize)
+        last = a + ((end - a) & ~63)
 
         while a != last:
             step a += 64:
@@ -176,12 +175,12 @@ when isa < avx2:
 
         while end - a >= 16:
             step a += 16:
-                if i = first(load_aligned<v16>(a) == v):
+                if i = first(load_aligned(a) == v):
                     return (*mut void)(a + i)
 
         if a < end:
             where in_page(end - 16, 16):
-                if i = first((load<v16>(end - 16) == v).after(16 - (end - a))):
+                if i = first((load(end - 16) == v).after(16 - (end - a))):
                     return (*mut void)(a + i)
 
         return null
@@ -191,7 +190,7 @@ else:
         n = min(n_in, PTRDIFF_MAX)
         v = splat(i8(c))
         end = s + n
-        a: *u8
+        var a
 
         when isa == avx2:
             a = align_down(s + 32, 32)

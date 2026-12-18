@@ -4,7 +4,7 @@
 spec memcmp(pa: *void, pb: *void, n: usize) -> i32:
     a: *u8 = pa
     b: *u8 = pb
-    i: usize = 0
+    i = 0
 
     while i < n:
         if a[i] != b[i]:
@@ -20,20 +20,20 @@ inline ne_mask16(a: v16, b: v16) -> u32:
 
 
 inline memcmp_answer(a: *u8, b: *u8, m: u64, n: usize) -> i32:
-    return byte_diff(a, b, usize(ctz(m | (1u64 << (n - 1)))))
+    return byte_diff(a, b, usize(ctz(m | (1 << (n - 1)))))
 
 
 inline memcmp_answer2(a: *u8, b: *u8, lo: u64, hi: u64, n: usize) -> i32:
-    lo_i = usize(ctz(lo | (1u64 << 63)))
-    hi_i = n - 64 + usize(ctz(hi | (1u64 << 63)))
+    lo_i = usize(ctz(lo | (1 << 63)))
+    hi_i = n - 64 + usize(ctz(hi | (1 << 63)))
     return byte_diff(a, b, select(lo, lo_i, hi_i))
 
 
 inline memcmp_le16(a: *u8[n], b: *u8[n], n: usize) -> i32:
     if both_in_page(a, b, 16):
-        return memcmp_answer(a, b, u64(ne_mask16(load<v16>(a), load<v16>(b))), n)
+        return memcmp_answer(a, b, u64(ne_mask16(load(a), load(b))), n)
 
-    for i in 0usize..n:
+    for i in 0..n:
         if a[i] != b[i]:
             return byte_diff(a, b, i)
 
@@ -42,7 +42,7 @@ inline memcmp_le16(a: *u8[n], b: *u8[n], n: usize) -> i32:
 
 inline memcmp_17_32(a: *u8[n], b: *u8[n], n: usize) -> i32:
     where n >= 16:
-        m = u64(ne_mask16(load<v16>(a), load<v16>(b))) | (u64(ne_mask16(load<v16>(a + n - 16), load<v16>(b + n - 16))) << (n - 16))
+        m = u64(ne_mask16(load(a), load(b))) | (u64(ne_mask16(load(a + n - 16), load(b + n - 16))) << (n - 16))
         return memcmp_answer(a, b, m, n)
 
 
@@ -50,7 +50,7 @@ when isa < evex512:
     inline ne_mask32(a: *u8, b: *u8) -> u64:
         where both_in_page(a, b, 32):
             when isa < avx2:
-                return u64(ne_mask16(load<v16>(a), load<v16>(b))) | (u64(ne_mask16(load<v16>(a + 16), load<v16>(b + 16))) << 16)
+                return u64(ne_mask16(load(a), load(b))) | (u64(ne_mask16(load(a + 16), load(b + 16))) << 16)
             else:
                 return u64((load<v32>(a) != load<v32>(b)).bits())
 
@@ -65,7 +65,7 @@ inline ne_mask64(a: *u8, b: *u8) -> u64:
 
 inline cmp_vec(a: *u8, b: *u8, off: usize) -> ?i32:
     where both_in_page(a + off, b + off, W):
-        m: mask
+        var m
 
         when isa.EVEX:
             m = load(a + off) != load(b + off)
@@ -90,7 +90,7 @@ inline load_pack4<const aligned: bool>(p: *u8) -> pack4:
 when isa == avx2:
     inline cmp_pack4_ptrs<const aligned: bool>(a: *u8, b: *u8, pa: *u8, pb: *u8) -> ?i32:
         where in_page(pb, 4 * W):
-            e = load_pack4<aligned>(pa).eq(load<pack4>(pb))
+            e = load_pack4<aligned>(pa).eq(load(pb))
             m = e.and_reduce().movemask() + 1
 
             if m:
@@ -111,7 +111,7 @@ when isa >= avx2:
     inline cmp_pack4<const aligned: bool>(a: *u8, b: *u8, off: usize) -> ?i32:
         where in_page(b + off, 4 * W):
             when isa == avx2:
-                e = load_pack4<aligned>(a + off).eq(load<pack4>(b + off))
+                e = load_pack4<aligned>(a + off).eq(load(b + off))
                 m = e.and_reduce().movemask() + 1
 
                 if m:
@@ -123,7 +123,7 @@ when isa >= avx2:
 
                     return some(byte_diff(a, b, off + 96 + usize(ctz(m))))
             else:
-                x = load_pack4<aligned>(a + off) ^ load<pack4>(b + off)
+                x = load_pack4<aligned>(a + off) ^ load(b + off)
 
                 if i = first(x != 0):
                     return some(byte_diff(a, b, off + i))
@@ -134,7 +134,7 @@ when isa >= avx2:
 @kernel(cmp, 7..63)
 fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
     when isa < avx2:
-        i: usize = 0
+        i = 0
 
         while i + 16 < n:
             step i += 16:
@@ -190,7 +190,7 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
 kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
     a: *u8 = pa
     b: *u8 = pb
-    lo: u64
+    var lo
 
     when isa == evex512:
         if n <= 64:
@@ -198,7 +198,7 @@ kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
                 return 0
 
             k = low_mask<v64>(n)
-            return memcmp_answer(a, b, mload<v64>(a, k).ne_mask(mload<v64>(b, k), k), n)
+            return memcmp_answer(a, b, mload(a, k).ne_mask(mload(b, k), k), n)
 
         lo = ne_mask64(a, b)
     else:

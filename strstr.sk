@@ -2,10 +2,10 @@
 
 
 fn maximal_suffix(n: *u8, l: usize, rev: bool) -> (usize, usize):
-    a: usize = 0
-    b: usize = 1
-    k: usize = 1
-    p: usize = 1
+    a = 0
+    b = 1
+    k = 1
+    p = 1
 
     while b + k <= l:
         x = n[a + k - 1]
@@ -42,7 +42,7 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
         ms = ms2
         p = p2
 
-    mem0: usize = 0
+    mem0 = 0
 
     if not str_memcmp(n, n + p, ms):
         mem0 = l - p
@@ -50,13 +50,13 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
         p = select(ms > l - ms, ms, l - ms + 1)
 
     shift: [256]u8
-    str_memset(shift, i32(min(l, 255usize)), 256)
+    str_memset(shift, i32(min(l, 255)), 256)
     sp = &shift[0]
 
-    for i in 0usize..l:
-        sp[n[i]] = u8(min(l - 1 - i, 255usize))
+    for i in 0..l:
+        sp[n[i]] = u8(min(l - 1 - i, 255))
 
-    mem: usize = 0
+    mem = 0
 
     loop:
         while (end - h) < l:
@@ -110,7 +110,7 @@ inline memmem_scalar_scan(h_in: *u8, last: *u8, n: *u8, off: usize, n0: u8, nlas
     while h <= last:
         step h += 1:
             if h[0] == n0 and h[off] == nlast:
-                j: usize = 1
+                j = 1
 
                 while j < off and h[j] == n[j]:
                     j += 1
@@ -144,19 +144,19 @@ fn str_memmem(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut void:
     start = h
     first_v = splat<v16>(i8(n[0]))
     last_v = splat<v16>(i8(n[off]))
-    work: usize = 0
+    work = 0
 
     while last - h >= 15:
         step h += 16:
-            m: u32
+            var m
 
             where in_page(h, 16), in_page(h + off, 16):
-                m = (load<v16>(h).eq(first_v) & load<v16>(h + off).eq(last_v)).movemask()
+                m = (load(h).eq(first_v) & load(h + off).eq(last_v)).movemask()
 
             if m:
                 while m:
                     p = h + usize(ctz(m))
-                    j: usize = 1
+                    j = 1
 
                     while j < off and p[j] == n[j]:
                         j += 1
@@ -191,7 +191,7 @@ inline strstr_match_tail(p: *u8, n: *u8, work: *mut usize) -> i32:
         return 1
 
     if p[2] == n2:
-        j: usize = 3
+        j = 3
 
         while n[j] and p[j] == n[j]:
             j += 1
@@ -229,14 +229,14 @@ inline strstr_drain_mask(h: *u8, n: *u8, m_in: u32, work: *mut usize) -> (bool, 
 
 inline strstr_mask16(p: *u8, first_v: v16, second_v: v16, zero_v: v16) -> u32:
     where in_page(p, 17):
-        hv = load<v16>(p)
-        return ((hv.eq(first_v) & load<v16>(p + 1).eq(second_v)) | hv.eq(zero_v)).movemask()
+        hv = load(p)
+        return ((hv.eq(first_v) & load(p + 1).eq(second_v)) | hv.eq(zero_v)).movemask()
 
 
 @export_c(str_strstr)
 fn str_strstr(hay: cstr, needle: cstr) -> ?*mut u8:
-    h: *u8 = hay
-    n: *u8 = needle
+    h = hay
+    n = needle
     n0 = n[0]
 
     if not n0:
@@ -257,11 +257,11 @@ fn str_strstr(hay: cstr, needle: cstr) -> ?*mut u8:
 
         tail (*mut u8)(strstr_chr(h, n0))
 
-    zero_v = zero<v16>()
-    first_v = splat<v16>(i8(n0))
-    second_v = splat<v16>(i8(n1))
+    zero_v = zero()
+    first_v = splat(i8(n0))
+    second_v = splat(i8(n1))
     start = h
-    work: usize = 0
+    work = 0
 
     loop:
         limit32 = (*u8)((usize(h) | 4095) - 31)

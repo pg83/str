@@ -4,7 +4,7 @@
 spec memset(dst: *mut void, c: i32, n: usize) -> dst:
     d: *mut u8 = dst
     b = u8(c)
-    i: usize = 0
+    i = 0
 
     while i < n:
         d[i] = b
@@ -51,7 +51,7 @@ inline fill_fwd<const nt: bool>(d: *mut u8[n], c: i32, n: usize) -> *mut void:
         v = splat(i8(c))
         p4 = splat<pack4>(v)
         end = d + n - pack4.BYTES
-        dp: *mut u8
+        var dp
 
         when nt:
             dp = align_down_mut(d, 64) + 64

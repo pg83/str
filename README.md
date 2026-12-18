@@ -5,9 +5,10 @@
 
 Permissively licensed string and memory functions for x86-64: `memcpy`,
 `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`,
-`strcat`, `strcmp`, `strspn`, `strcspn`. Written in the project's kernel DSL (`.sk` — indentation-based syntax, first-class SIMD
-vectors/masks, static pointer capability & refinement checker for `*mut`/`cstr`/`*T[n]`/`?*T`/`in_page`/`aligned`,
-orthogonal `step` and `where` blocks, zero C preprocessor or inline asm), compiled by the project's Python compiler,
+`strcat`, `strcmp`, `strspn`, `strcspn`. Written in the project's kernel DSL (`.sk` — indentation-based syntax,
+Hindley-Milner type inference, first-class SIMD vectors/masks, static pointer capability & refinement checker for
+`*mut`/`cstr`/`*T[n]`/`?*T`/`in_page`/`aligned`, orthogonal `step` and `where` blocks, zero C preprocessor or inline
+asm), compiled by the project's Python compiler,
 and dispatched once by `cpuid` through one table of primitives. Built on top of
 these in their respective family files: `bcmp`, `bcopy`, `bzero`,
 `explicit_bzero`, `mempcpy`, `strncat`, `strlcpy`, `strlcat`, `strpbrk`,

@@ -2,7 +2,7 @@
 
 
 spec strcpy(dst: *mut noalias u8, src: *noalias u8) -> dst:
-    i: usize = 0
+    i = 0
 
     loop:
         b = src[i]
@@ -79,7 +79,7 @@ elif W == 32:
 
         if usize(a) & 31:
             where aligned(a, 16):
-                m16 = zero_mask16(load_aligned<v16>(a))
+                m16 = zero_mask16(load_aligned(a))
 
                 if m16:
                     copy_small(d, s, (a - s) + usize(ctz(m16)) + 1)
@@ -89,7 +89,7 @@ elif W == 32:
 
         where aligned(a, 32):
             x = load_aligned<v32>(a)
-            m: m32 = zmask32(x)
+            m = zmask32(x)
 
             if m:
                 n = (a - s) + usize(ctz(m)) + 1
@@ -98,7 +98,7 @@ elif W == 32:
                     copy_small(d, s, n)
                 else:
                     where span(s, n):
-                        off: usize = 0
+                        off = 0
 
                         while off + 32 < n:
                             step off += 32:
@@ -108,7 +108,7 @@ elif W == 32:
 
                 return d
 
-            off: usize = 0
+            off = 0
 
             while off < (a - s):
                 step off += 32:
@@ -203,7 +203,7 @@ else:
     kernel strcpy_long(d: *mut u8, s: *u8, known: *u8) -> *mut void:
         a = align_down(known, 64)
         x = load_aligned<v64>(a)
-        m: m64 = x.zero_mask() >> (known - a)
+        m = x.zero_mask() >> (known - a)
 
         if m:
             n = (known - s) + usize(ctz(m)) + 1
@@ -230,7 +230,7 @@ else:
             where span(s, 64):
                 store(d, load<v64>(s))
         else:
-            off: usize = 0
+            off = 0
 
             while off < (a - s):
                 step off += 64:
@@ -337,7 +337,7 @@ elif isa == avx2:
                 return true
 
             if left >= 32:
-                m2 = zero_mask16(load<v16>(s + 16))
+                m2 = zero_mask16(load(s + 16))
 
                 if m2:
                     len = 16 + usize(ctz(m2))
@@ -350,13 +350,13 @@ elif isa == avx2:
                     return true
             else:
                 a16 = align_down(s, 32) + 16
-                m2 = zero_mask16(load_aligned<v16>(a16))
+                m2 = zero_mask16(load_aligned(a16))
 
                 if m2:
                     copy_small(d, s, (a16 - s) + usize(ctz(m2)) + 1)
                     return true
         else:
-            m = zero_mask16(load_aligned<v16>(align_down(s, 16))) >> (usize(s) & 15)
+            m = zero_mask16(load_aligned(align_down(s, 16))) >> (usize(s) & 15)
 
             if m:
                 copy_small(d, s, usize(ctz(m)) + 1)
@@ -380,7 +380,7 @@ else:
 
     @returns(dst)
     kernel strcpy(dst: *mut u8, src: cstr) -> *mut u8:
-        s: *u8 = src
+        s = src
         d = dst
         left = page_left(s)
 

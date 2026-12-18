@@ -2,7 +2,7 @@
 
 
 spec strlen(s: *u8) -> usize:
-    i: usize = 0
+    i = 0
 
     while s[i]:
         i += 1
@@ -11,7 +11,7 @@ spec strlen(s: *u8) -> usize:
 
 
 spec strnlen(s: *u8, n: usize) -> usize:
-    i: usize = 0
+    i = 0
 
     while i < n and s[i]:
         i += 1
@@ -71,7 +71,7 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize:
     where from >= s:
         n = min(n_in, PTRDIFF_MAX)
         end = s + n
-        a: *u8
+        var a
 
         when isa < evex512:
             a = align_down(from + 32, W)

@@ -4,7 +4,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import caps, ctype as T, mangle
+from . import caps, ctype as T, infer, mangle
 from .ast import Decl, Expr, Init, Stmt, Unit, cast, const, decay
 from .builtins import BUILTINS
 from .source import Error, Token, literal
@@ -198,6 +198,30 @@ def unify_types(pattern, actual, mapping):
     return True
 
 
+def _subst_tparams(ty, mapping):
+    if ty is None:
+        return None
+    if ty.kind == 'tparam':
+        return mapping.get(ty.base, ty)
+    if ty.kind == 'ptr':
+        nb = _subst_tparams(ty.base, mapping)
+        return replace(ty, base=nb) if nb is not ty.base else ty
+    if ty.kind == 'array':
+        nb = _subst_tparams(ty.base, mapping)
+        return replace(ty, base=nb) if nb is not ty.base else ty
+    if ty.kind == 'pack':
+        nb = _subst_tparams(ty.base, mapping)
+        return T.pack_type(nb, ty.count) if nb is not ty.base else ty
+    if ty.kind == 'tuple':
+        nps = tuple(_subst_tparams(p, mapping) for p in ty.params)
+        return replace(ty, params=nps) if nps != ty.params else ty
+    if ty.kind == 'function':
+        nb = _subst_tparams(ty.base, mapping)
+        nps = tuple(_subst_tparams(p, mapping) for p in ty.params)
+        return replace(ty, base=nb, params=nps) if (nb is not ty.base or nps != ty.params) else ty
+    return ty
+
+
 class SKParser:
     def __init__(self, path, defines=None, includes=None, isa='sse2', unit=None):
         self.path = Path(path).resolve()
@@ -231,9 +255,18 @@ class SKParser:
         self.labels = set()
         self.gotos = []
         self.frozen_step_vars = set()
+        self.hm = None
+        self.hm_ret = None
+        self.hm_solved = {}
+        self._hm_iter_stack = []
+        self._hm_saw_ret_val = False
+        self._eager_stack = set()
         self._tmp_id = 0
         self.tokens = []
         self.i = 0
+
+    def _hm_key(self, tok):
+        return (id(tok), tuple(self._hm_iter_stack))
 
     def set_active_isa(self, isa_name, width_override=None):
         vty, w, evex = ISA_CONF[isa_name]
@@ -318,13 +351,14 @@ class SKParser:
             self.work_bodies.append((fpath, toks, body_idx, decl, self.unit_isa, None, None, None))
         elif decl in self.lazy_globals:
             fpath, toks, start, storage, attrs, readonly, sym_name = self.lazy_globals.pop(decl)
-            saved = (self.current_file, self.tokens, self.i, self.scopes)
+            saved = (self.current_file, self.tokens, self.i, self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack)
             try:
                 self.current_file, self.tokens, self.i = fpath, toks, start
                 self.scopes = [self.scopes[0]]
+                self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack = None, None, {}, []
                 self.parse_global(storage, attrs, readonly, scope=self.scopes[0], sym_name=sym_name)
             finally:
-                self.current_file, self.tokens, self.i, self.scopes = saved
+                self.current_file, self.tokens, self.i, self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack = saved
 
     def _export_c_name(self, decl_name, attrs):
         spec = attrs.get('export_c')
@@ -1280,9 +1314,20 @@ class SKParser:
                     if self.token.kind == 'ident' and self.peek().text == ':':
                         pname = self.ident().text
                         self.expect(':')
+                        raw_pty, cap = self.parse_type_with_cap(auto_tparams=auto_tparams)
+                    elif self.token.kind == 'ident' and self.peek().text in (',', ')') and attrs.get('always_inline'):
+                        pname = self.ident().text
+                        tp_name = '__P_' + pname
+                        if ct_types and tp_name in ct_types:
+                            raw_pty, cap = ct_types[tp_name], None
+                        else:
+                            tp = T.Type('tparam', base=tp_name)
+                            if auto_tparams is not None:
+                                auto_tparams[tp_name] = tp
+                            raw_pty, cap = tp, None
                     else:
                         pname = ''
-                    raw_pty, cap = self.parse_type_with_cap(auto_tparams=auto_tparams)
+                        raw_pty, cap = self.parse_type_with_cap(auto_tparams=auto_tparams)
                     p_attrs = {'noalias': True} if 'noalias' in raw_pty.qualifiers else {}
                     pty = raw_pty.decay()
                     params.append(Decl(pname, pty, ptok, attrs=p_attrs, cap=cap))
@@ -1291,7 +1336,9 @@ class SKParser:
                     self.expect(',')
             ret = T.VOID
             ret_cap = None
+            has_explicit_ret = False
             if self.take('->'):
+                has_explicit_ret = True
                 p_by_name = {p.name: (idx, p) for idx, p in enumerate(params) if p.name}
                 if self.token.kind == 'ident' and self.token.text in p_by_name and self.token.text not in self.types and self.token.text not in self.records:
                     rtok = self.ident()
@@ -1300,6 +1347,8 @@ class SKParser:
                     attrs['returns_param'] = idx
                 else:
                     ret, ret_cap = self.parse_type_with_cap(auto_tparams=auto_tparams)
+            elif attrs.get('always_inline') and self.token.text == ':' and self._body_has_return_expr(self.i):
+                attrs['infer_ret'] = True
             if ret_cap is not None:
                 attrs['ret_cap'] = ret_cap
             if 'returns_name' in attrs:
@@ -1310,7 +1359,7 @@ class SKParser:
                         break
                 else:
                     name.error('@returns(%s): no parameter named %s' % (rname, rname))
-            # Auto-inferred generic type parameters (e.g. A, B, R in call_regime).
+            # Auto-inferred generic type parameters (e.g. A, B, R in call_regime, or untyped inline params).
             if auto_tparams:
                 for tp in auto_tparams:
                     if not any(n == tp for _, n, _ in ct_params):
@@ -1336,6 +1385,85 @@ class SKParser:
         finally:
             self.tokens, self.i = saved
 
+    def _body_has_return_expr(self, colon_idx):
+        """Return True if the indented or single-line suite at colon_idx contains `return <expr>` or `tail`."""
+        k = colon_idx + 1
+        n = len(self.tokens)
+        if k >= n:
+            return False
+        if self.tokens[k].kind == 'newline':
+            k += 1
+            if k >= n or self.tokens[k].kind != 'indent':
+                return False
+            depth = 1
+            k += 1
+            while k < n and depth > 0:
+                tk = self.tokens[k]
+                if tk.kind == 'indent':
+                    depth += 1
+                elif tk.kind == 'dedent':
+                    depth -= 1
+                elif tk.text == 'return' and k + 1 < n and self.tokens[k + 1].kind not in ('newline', 'dedent', 'eof'):
+                    return True
+                elif tk.text == 'tail':
+                    return True
+                k += 1
+            return False
+        while k < n and self.tokens[k].kind not in ('newline', 'dedent', 'eof'):
+            tk = self.tokens[k]
+            if tk.text == 'return' and k + 1 < n and self.tokens[k + 1].kind not in ('newline', 'dedent', 'eof'):
+                return True
+            if tk.text == 'tail':
+                return True
+            k += 1
+        return False
+
+    def _parse_body_eager(self, decl, fpath, toks, body_idx, ct_env=None, ct_types=None):
+        """Parse a callee function body immediately to resolve an inferred return type."""
+        if decl in self.parsed_bodies:
+            return
+        if decl in self._eager_stack:
+            decl.token.error('recursive inline function %s requires explicit -> return type' % decl.name)
+        self._eager_stack.add(decl)
+        saved = (
+            self.current_file, self.tokens, self.i, self.func, self.labels, self.gotos,
+            self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
+            self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
+        )
+        saved_types = {}
+        try:
+            self.current_file, self.tokens, self.i = fpath, toks, body_idx
+            self.scopes = [self.scopes[0]]
+            self.hm, self.hm_ret, self.hm_solved = None, None, {}
+            self._hm_iter_stack = []
+            self._hm_saw_ret_val = False
+            self.frozen_step_vars = set()
+            self.loops = 0
+            if ct_types:
+                for k, v in ct_types.items():
+                    saved_types[k] = self.types.get(k)
+                    self.types[k] = v
+            if ct_env:
+                self.comptime_env.append(ct_env)
+            try:
+                self.parsed_bodies.add(decl)
+                self._parse_fn_body(decl)
+            finally:
+                if ct_env:
+                    self.comptime_env.pop()
+        finally:
+            for k, old in saved_types.items():
+                if old is None:
+                    self.types.pop(k, None)
+                else:
+                    self.types[k] = old
+            (
+                self.current_file, self.tokens, self.i, self.func, self.labels, self.gotos,
+                self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
+                self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
+            ) = saved
+            self._eager_stack.discard(decl)
+
     def _parse_fn_body(self, d):
         params = d.params
         self.func, self.labels, self.gotos = d, set(), []
@@ -1356,26 +1484,83 @@ class SKParser:
                     p.cap['len'] = le.value.name
                 else:
                     p.cap['len'] = le
-        tok = self.expect(':')
-        body = []
-        if self.take_kind('newline'):
-            self.expect_kind('indent')
-            while not self.take_kind('dedent'):
-                if self.token.kind == 'eof':
-                    self.token.error('unfinished block')
-                if self.take_kind('newline'):
-                    continue
+
+        body_start = self.i
+        saved_tmp = self._tmp_id
+
+        # Pass 1: Constraint-based Hindley-Milner type inference over the function body.
+        hm = infer.InferContext(self.active_vec, self.active_evex)
+        infer_ret = bool(d.attrs.get('infer_ret'))
+        ret_key = ('__ret__', id(d))
+        if infer_ret:
+            hm_ret = hm.fresh_any(d.token, 'return type of ' + d.name)
+            hm.bind_decl(ret_key, hm_ret)
+        else:
+            hm_ret = d.type.base
+        self.hm = hm
+        self.hm_ret = hm_ret
+        self.hm_solved = {}
+        self._hm_iter_stack = []
+        self._hm_saw_ret_val = False
+        try:
+            self.expect(':')
+            if self.take_kind('newline'):
+                self.expect_kind('indent')
+                while not self.take_kind('dedent'):
+                    if self.token.kind == 'eof':
+                        self.token.error('unfinished block')
+                    if self.take_kind('newline'):
+                        continue
+                    self.stmt()
+            else:
+                self.stmt()
+            if infer_ret and not self._hm_saw_ret_val:
+                hm.unify(hm_ret, T.VOID, d.token)
+            solved = hm.solve()
+        finally:
+            self.hm = None
+            self.hm_ret = None
+            self._hm_iter_stack = []
+
+        if infer_ret:
+            inferred_ret = solved[ret_key]
+            d.type = T.function(inferred_ret, [p.type for p in params])
+
+        # Pass 2: Concrete elaboration using solved HM types.
+        self.i = body_start
+        self._tmp_id = saved_tmp
+        self.labels, self.gotos = set(), []
+        self.frozen_step_vars = set()
+        self.scopes.pop()
+        self.scopes.append({})
+        for p in params:
+            self.bind(p)
+        self.hm_solved = solved
+        try:
+            tok = self.expect(':')
+            body = []
+            if self.take_kind('newline'):
+                self.expect_kind('indent')
+                while not self.take_kind('dedent'):
+                    if self.token.kind == 'eof':
+                        self.token.error('unfinished block')
+                    if self.take_kind('newline'):
+                        continue
+                    s = self.stmt()
+                    if isinstance(s, list):
+                        body.extend(s)
+                    else:
+                        body.append(s)
+            else:
                 s = self.stmt()
                 if isinstance(s, list):
                     body.extend(s)
                 else:
                     body.append(s)
-        else:
-            s = self.stmt()
-            if isinstance(s, list):
-                body.extend(s)
-            else:
-                body.append(s)
+        finally:
+            self.hm_solved = {}
+            self._hm_iter_stack = []
+
         # A `where ...:` block that wraps the entire function body lifts into the function contract.
         cur = Stmt('block', tok, tuple(body))
         req_exprs = []
@@ -1601,6 +1786,8 @@ class SKParser:
 
     def parse_cond(self):
         e = self.expr()
+        if self.hm is not None:
+            return e
         if e.type.plain.kind == 'mask':
             b = self.mask_bits_expr(e, e.token)
             return Expr('binary', T.BOOL, e.token, (b, Expr('int', e.type.plain.mask_repr, e.token, value=0)), '!=')
@@ -1622,6 +1809,22 @@ class SKParser:
         bname = self.ident()
         self.expect('=')
         rhs = self.expr()
+        if self.hm is not None:
+            self.scopes.append({})
+            rty = self.hm.resolve(rhs.type)
+            if rhs.kind in ('opt_first', 'opt_pack_first'):
+                val_ty = T.ULONG
+            elif infer.is_option_type(rty):
+                val_ty = rty.params[1]
+            elif rty.decay().kind == 'ptr':
+                val_ty = rty.decay()
+            else:
+                val_ty = self.hm.fresh_any(bname, bname.text)
+            bind_decl = self.bind(Decl(bname.text, val_ty, bname))
+            yes_blk = self.block(new_scope=False)
+            self.scopes.pop()
+            no = self._parse_else_chain()
+            return Stmt('if', tok, (rhs, yes_blk, no), value=hint)
         self.scopes.append({})
         pre = []
         if rhs.kind == 'opt_first':
@@ -1722,7 +1925,11 @@ class SKParser:
             vref = Expr('var', d.type, vtok, value=d)
             sub_op = replace(op_tok, text=op_tok.text[:-1])
             rhs = self.binary(sub_op, vref, delta)
-            exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, cast(rhs, d.type.plain))))
+            if self.hm is not None:
+                self.hm.constrain_assign(d.type, rhs.type, op_tok)
+                exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, rhs)))
+            else:
+                exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, cast(rhs, d.type.plain))))
         return steps, exprs
 
     def _combine_step_exprs(self, tok, exprs):
@@ -1868,6 +2075,12 @@ class SKParser:
             if self.func is None:
                 t.error('tail outside a function')
             val = self.expr()
+            if self.hm is not None:
+                self.expect_eol()
+                if self.hm_ret.kind != 'void':
+                    self.hm.constrain_assign(self.hm_ret, infer.decay_ty(val.type), t)
+                    self._hm_saw_ret_val = True
+                return Stmt('return', t, (val,), value=t)
             inner = val
             while inner.kind == 'cast':
                 inner = inner.args[0]
@@ -1883,6 +2096,15 @@ class SKParser:
         if self.take('return'):
             if self.func is None:
                 t.error('return outside a function')
+            if self.hm is not None:
+                if self.token.kind in ('newline', 'dedent', 'eof'):
+                    val = None
+                else:
+                    val = self.expr()
+                    self._hm_saw_ret_val = True
+                    self.hm.constrain_assign(self.hm_ret, infer.decay_ty(val.type), t)
+                self.expect_eol()
+                return Stmt('return', t, (val,))
             result = self.func.type.base
             if self.token.kind in ('newline', 'dedent', 'eof'):
                 val = None
@@ -1972,6 +2194,29 @@ class SKParser:
             self.i = save
 
         # Local declaration / auto-mutable binding / tuple destructuring:
+        # 0) Uninitialized type-inferred local: `var x[, y, ...]`
+        if self.take('var'):
+            decls = []
+            while True:
+                name = self.ident()
+                init_expr = self.expr() if self.take('=') else None
+                key = self._hm_key(name)
+                if self.hm is not None:
+                    tv = self.hm.fresh_any(name, 'variable %r' % name.text)
+                    if init_expr is not None:
+                        self.hm.constrain_assign(tv, infer.decay_ty(init_expr.type), name)
+                    self.hm.bind_decl(key, tv)
+                    d = self.bind(Decl(name.text, tv, name, frozenset(), attrs))
+                else:
+                    ty = self.hm_solved[key]
+                    init_obj = Init(name, expr=cast(coerce_untyped(init_expr, ty), ty)) if init_expr is not None else None
+                    d = self.bind(Decl(name.text, ty, name, frozenset(), attrs, init=init_obj))
+                decls.append(d)
+                if not self.take(','):
+                    break
+            self.expect_eol()
+            return Stmt('decl', t, value=decls)
+
         # 1) Typed local decl: `x: Type [= init]`
         if t.kind == 'ident' and self.peek().text == ':':
             name = self.ident()
@@ -1979,7 +2224,11 @@ class SKParser:
             ty, cap = self.parse_type_with_cap()
             init = self.initializer() if self.take('=') else None
             if init is not None:
-                ty = self.check_init(ty, init)
+                if self.hm is not None:
+                    if init.expr is not None:
+                        self.hm.constrain_assign(ty, infer.decay_ty(init.expr.type), name)
+                else:
+                    ty = self.check_init(ty, init)
             d = self.bind(Decl(name.text, ty, name, frozenset(), attrs, init=init, cap=cap))
             self.expect_eol()
             return Stmt('decl', t, value=[d])
@@ -2003,8 +2252,20 @@ class SKParser:
                 name = self.ident()
                 self.expect('=')
                 rhs = self.expr()
-                ty = rhs.type.decay().plain
-                d = self.bind(Decl(name.text, ty, name, frozenset(), attrs, init=Init(name, expr=rhs)))
+                key = self._hm_key(name)
+                if self.hm is not None:
+                    tv = self.hm.fresh_any(name, 'variable %r' % name.text)
+                    self.hm.constrain_assign(tv, infer.decay_ty(rhs.type), name)
+                    self.hm.bind_decl(key, tv)
+                    d = self.bind(Decl(name.text, tv, name, frozenset(), attrs, init=Init(name, expr=rhs)))
+                else:
+                    solved_ty = self.hm_solved.get(key)
+                    if solved_ty is not None:
+                        ty = solved_ty.plain
+                        rhs = cast(coerce_untyped(rhs, ty), ty)
+                    else:
+                        ty = rhs.type.decay().plain
+                    d = self.bind(Decl(name.text, ty, name, frozenset(), attrs, init=Init(name, expr=rhs)))
                 self.expect_eol()
                 return Stmt('decl', t, value=[d])
 
@@ -2045,6 +2306,32 @@ class SKParser:
             self.expect(')')
         self.expect('=')
         rhs = self.expr()
+        if self.hm is not None:
+            rty = self.hm.resolve(rhs.type)
+            if infer.is_tvar(rty):
+                ftys = [self.hm.fresh_any(nt, nt.text) for nt in names]
+                self.hm.unify(rty, T.tuple_type(ftys), t)
+            elif rty.kind == 'tuple' and len(rty.params) == len(names):
+                ftys = list(rty.params)
+            else:
+                t.error('cannot destructure %s into %d bindings' % (rty, len(names)))
+            if all(nt.text != '_' and self.lookup_local(nt.text) is not None for nt in names):
+                for nt, fty in zip(names, ftys):
+                    d = self.lookup_local(nt.text)
+                    self.hm.constrain_assign(d.type, fty, nt)
+                self.expect_eol()
+                return Stmt('empty', t)
+            decls = []
+            for ntok, fty in zip(names, ftys):
+                if ntok.text == '_':
+                    decls.append(None)
+                    continue
+                tv = self.hm.fresh_any(ntok, ntok.text)
+                self.hm.constrain_assign(tv, fty, ntok)
+                self.hm.bind_decl(self._hm_key(ntok), tv)
+                decls.append(self.bind(Decl(ntok.text, tv, ntok, frozenset(), attrs)))
+            self.expect_eol()
+            return Stmt('tuple_decl', t, (rhs,), value=decls)
         if rhs.type.kind != 'tuple' or len(rhs.type.params) != len(names):
             t.error('cannot destructure %s into %d bindings' % (rhs.type, len(names)))
         # If all non-'_' bindings already exist locally, emit tuple_assign; otherwise bind new ones.
@@ -2142,7 +2429,7 @@ class SKParser:
         self.skip_indented_block()
         body_end = self.i
         blocks = []
-        for item in items:
+        for iter_idx, item in enumerate(items):
             env = {}
             if len(vars_) == 1:
                 vals = (item,)
@@ -2159,8 +2446,12 @@ class SKParser:
                 env[vt.text] = (val, vty)
             self.i = body_start
             self.comptime_env.append(env)
-            blk, step_meta, step_exprs = self._parse_loop_body(in_loop=False)
-            self.comptime_env.pop()
+            self._hm_iter_stack.append(iter_idx)
+            try:
+                blk, step_meta, step_exprs = self._parse_loop_body(in_loop=False)
+            finally:
+                self._hm_iter_stack.pop()
+                self.comptime_env.pop()
             blocks.append(blk)
             if step_exprs:
                 for se in step_exprs:
@@ -2198,16 +2489,63 @@ class SKParser:
             if any(k == 'val' for k, _, _ in explicit_params):
                 op.error('call to %s requires explicit <...> arguments' % tmpl_decl.name)
             auto_params = explicit_params + auto_params
+        if self.hm is not None:
+            # Pass 1: unify template type parameters as fresh HM type variables without instantiating specs.
+            hm_tmap = dict(ct_types)
+            for _, pname, _ in auto_params:
+                if pname not in hm_tmap:
+                    tv = self.hm.fresh_any(op, 'generic parameter %s of %s' % (pname, tmpl_decl.name))
+                    hm_tmap[pname] = tv
+                    self.hm.bind_site((self._hm_key(op), pname), tv)
+            # Re-parse template signature if concrete ct_types are provided (resolves mask<V.BYTES>, etc.).
+            if ct_types:
+                saved_stream = (self.current_file, self.tokens, self.i)
+                self.current_file, self.tokens, self.i = tfpath, ttoks, tsig_idx
+                try:
+                    _, inst_fn_ty, _, inst_params, _, _, _ = self._parse_fn_sig(dict(tattrs), ct_types=ct_types)
+                    sig_params = [_subst_tparams(p.type, hm_tmap) for p in inst_params]
+                    sig_ret = _subst_tparams(inst_fn_ty.base, hm_tmap)
+                finally:
+                    self.current_file, self.tokens, self.i = saved_stream
+            else:
+                sig_params = [_subst_tparams(p.type, hm_tmap) for p in all_params]
+                sig_ret = _subst_tparams(ret_ty, hm_tmap)
+            for a, pt in zip(raw_rt_args, sig_params):
+                self.hm.constrain_arg(a.type, pt, op)
+            if tattrs.get('infer_ret'):
+                # If all type args are already concrete, instantiate eagerly to know exact return type.
+                concrete_ct = {k: self.hm.zonk(v) for k, v in hm_tmap.items()}
+                if all(not infer.has_tvar(v) for v in concrete_ct.values()) and not any(infer.has_tvar(self.hm.zonk(a.type)) for a in raw_rt_args):
+                    ct_vals_c = [*ct_vals, *((k, concrete_ct[k]) for _, k, _ in auto_params)]
+                    spec_decl = self._get_or_create_spec(tmpl_decl, tfpath, ttoks, tsig_idx, tbody_idx, tattrs, concrete_ct, ct_env, ct_vals_c)
+                    self._parse_body_eager(spec_decl, tfpath, ttoks, tbody_idx, ct_env or None, concrete_ct or None)
+                    sig_ret = spec_decl.type.base
+                else:
+                    sig_ret = self.hm.fresh_any(op, 'return of ' + tmpl_decl.name)
+            return Expr('call', sig_ret, op, (Expr('var', T.pointer(T.function(sig_ret, sig_params)), op, value=tmpl_decl), *raw_rt_args), None)
+
         if auto_params:
             inferred = dict(ct_types)
             for p, a in zip(all_params, raw_rt_args):
                 unify_types(p.type, a.type.decay(), inferred)
             for _, pname, _ in auto_params:
                 if pname not in inferred:
+                    hm_ty = self.hm_solved.get((self._hm_key(op), pname))
+                    if hm_ty is not None:
+                        inferred[pname] = hm_ty
+                if pname not in inferred:
                     op.error('could not infer generic type parameter %s in call to %s' % (pname, tmpl_decl.name))
                 ct_types[pname] = inferred[pname]
                 ct_vals.append((pname, inferred[pname]))
 
+        spec_decl = self._get_or_create_spec(tmpl_decl, tfpath, ttoks, tsig_idx, tbody_idx, tattrs, ct_types, ct_env, ct_vals)
+        if spec_decl.attrs.get('infer_ret') and spec_decl not in self.parsed_bodies:
+            self._parse_body_eager(spec_decl, tfpath, ttoks, tbody_idx, ct_env or None, ct_types or None)
+        rt_args = [cast(coerce_untyped(a, p.type), p.type) for a, p in zip(raw_rt_args, spec_decl.params)]
+        callee = decay(Expr('var', spec_decl.type, op, value=spec_decl))
+        return Expr('call', spec_decl.type.base, op, (callee, *rt_args), None)
+
+    def _get_or_create_spec(self, tmpl_decl, tfpath, ttoks, tsig_idx, tbody_idx, tattrs, ct_types, ct_env, ct_vals):
         spec_key = (tmpl_decl, tuple(ct_vals), self.active_isa, self.active_w)
         spec_decl = self.comptime_specs.get(spec_key)
         if spec_decl is None:
@@ -2226,10 +2564,9 @@ class SKParser:
             spec_decl = Decl(spec_name, spec_ty, tmpl_decl.token, frozenset({'static', 'inline'}), spec_attrs, rt_params)
             self.declarations.append(spec_decl)
             self.comptime_specs[spec_key] = spec_decl
-            self.work_bodies.append((tfpath, ttoks, tbody_idx, spec_decl, self.active_isa, self.active_w, ct_env or None, ct_types or None))
-        rt_args = [cast(coerce_untyped(a, p.type), p.type) for a, p in zip(raw_rt_args, spec_decl.params)]
-        callee = decay(Expr('var', spec_decl.type, op, value=spec_decl))
-        return Expr('call', spec_decl.type.base, op, (callee, *rt_args), None)
+            if not spec_attrs.get('infer_ret'):
+                self.work_bodies.append((tfpath, ttoks, tbody_idx, spec_decl, self.active_isa, self.active_w, ct_env or None, ct_types or None))
+        return spec_decl
 
     def _parse_generic_args(self):
         """Parse `<T, true, 16>` generic/const call arguments after `<` has been consumed."""
@@ -2257,7 +2594,22 @@ class SKParser:
         lo = self.expr()
         self.expect('..')
         hi = self.expr()
-        if lo.untyped and not hi.untyped and hi.type.kind == 'int':
+        key = self._hm_key(vtok)
+        if self.hm is not None:
+            vty = self.hm.fresh_int(vtok, desc='loop variable %r' % vtok.text)
+            self.hm.constrain_int_peer(vty, lo.type, vtok)
+            self.hm.constrain_int_peer(vty, hi.type, vtok)
+            self.hm.bind_decl(key, vty)
+            d = self.bind(Decl(vtok.text, vty, vtok))
+            body, _, _ = self._parse_loop_body()
+            self.scopes.pop()
+            return Stmt('for', t, (Stmt('decl', vtok, value=[d]), None, None, body))
+        solved_ty = self.hm_solved.get(key)
+        if solved_ty is not None:
+            vty = solved_ty.plain
+            lo = coerce_untyped(lo, vty)
+            hi = coerce_untyped(hi, vty)
+        elif lo.untyped and not hi.untyped and hi.type.kind == 'int':
             vty = hi.type
             lo = coerce_untyped(lo, vty)
         elif hi.untyped and not lo.untyped and lo.type.kind == 'int':
@@ -2499,7 +2851,7 @@ class SKParser:
                     return Expr('int', T.BOOL, m, value=int(self.active_evex or ty == T.V512))
                 if m.text == 'MASK_ALL':
                     mty = T.mask_type(ty.size, self.active_evex or ty == T.V512)
-                    return Expr('int', mty.mask_repr, m, value=(1 << ty.size) - 1)
+                    return Expr('bmask', mty, m, (Expr('int', mty.mask_repr, m, value=(1 << ty.size) - 1),))
             if ty.kind == 'tparam' and m.text == 'BYTES':
                 return Expr('int', T.ULONG, m, value=16)
             if ty.kind in ('pack', 'int') and m.text == 'BYTES':
@@ -2593,11 +2945,198 @@ class SKParser:
                 return builtin_expr('_mm256_testz_si256', m, [lhs, args[0]])
         m.error('unknown vector method .%s on %s' % (name, vty))
 
+    def _hm_method(self, lhs, lt, m, args):
+        """Constraint generation for method calls during HM Pass 1."""
+        hm = self.hm
+        name = m.text
+        lt = hm.resolve(lt)
+        # Mask methods
+        if name == 'bits':
+            r = hm.fresh_int(m, desc='.bits()')
+            hm.add_deferred('mask_bits', lt, r, m)
+            return Expr('hm_op', r, m)
+        if name in ('any', 'none', 'all'):
+            return Expr('hm_op', T.BOOL, m)
+        if name in ('first', 'first_clear'):
+            return Expr('hm_op', T.ULONG, m)
+        if name in ('after', 'clear_low', 'keep_low', 'clear', 'through_first'):
+            return Expr('hm_op', lt, m)
+        # Pack methods
+        if name in ('store', 'storea', 'store_aligned', 'stream'):
+            return Expr('hm_op', T.VOID, m)
+        if name in ('min_reduce', 'or_reduce', 'and_reduce'):
+            if lt.plain.kind == 'pack':
+                return Expr('hm_op', lt.plain.base, m)
+            v = hm.fresh_vec(m, '.' + name)
+            hm.unify(lt, T.pack_type(v, 4), m)
+            return Expr('hm_op', v, m)
+        if name in ('any_zero', 'any_nonzero'):
+            return Expr('hm_op', T.BOOL, m)
+        if name in ('first_zero', 'first_nonzero'):
+            return Expr('hm_op', T.ULONG, m)
+        # Shared pack/vector .eq()
+        if name == 'eq':
+            if lt.plain.kind == 'pack':
+                if args and not (args[0].kind == 'int' and const(args[0]) == 0):
+                    at = hm.resolve(args[0].type)
+                    if infer.is_tvar(at) and at.base in ('any', 'load', 'simd'):
+                        hm.unify(at, lt, m)
+                return Expr('hm_op', lt, m)
+            if args and not (args[0].kind == 'int' and const(args[0]) == 0):
+                at = hm.resolve(args[0].type)
+                if at.plain.kind == 'pack':
+                    hm.unify(lt, at, m)
+                    return Expr('hm_op', at, m)
+                lt = hm.unify(lt, at, m)
+            return Expr('hm_op', lt, m)
+        # Vector methods
+        if name in ('andnot', 'gt', 'min_u8', 'add_u8', 'sub_u8', 'shuffle'):
+            v = hm.constrain_vec(lt, m)
+            if args and not (args[0].kind == 'int' and const(args[0]) == 0):
+                v = hm.unify(v, args[0].type, m)
+            return Expr('hm_op', v, m)
+        if name == 'srli16':
+            return Expr('hm_op', hm.constrain_vec(lt, m), m)
+        if name == 'movemask':
+            hm.constrain_vec(lt, m)
+            return Expr('hm_op', T.UINT, m)
+        if name in ('eq_mask', 'ne_mask', 'test_mask', 'testn_mask'):
+            v = hm.constrain_vec(lt, m)
+            if args and not (args[0].kind == 'int' and const(args[0]) == 0):
+                v = hm.unify(v, args[0].type, m)
+            r = hm.fresh_int(m, desc='.' + name)
+            hm.add_deferred('vec_kmask', v, r, m)
+            return Expr('hm_op', r, m)
+        if name in ('zero_mask', 'nonzero_mask'):
+            v = hm.constrain_vec(lt, m)
+            r = hm.fresh_int(m, desc='.' + name)
+            hm.add_deferred('vec_kmask', v, r, m)
+            return Expr('hm_op', r, m)
+        if name in ('zero', 'nonzero'):
+            v = hm.constrain_vec(lt, m)
+            return Expr('hm_op', hm.mask_of(v), m)
+        if name in ('low32', 'cmpistri'):
+            hm.unify(lt, T.V128, m)
+            return Expr('hm_op', T.UINT, m)
+        if name in ('cmpistra', 'cmpistrc', 'cmpistrz'):
+            hm.unify(lt, T.V128, m)
+            return Expr('hm_op', T.INT, m)
+        if name in ('insert64', 'cmpistrm'):
+            hm.unify(lt, T.V128, m)
+            return Expr('hm_op', T.V128, m)
+        if name in ('broadcast256', 'widen256'):
+            hm.unify(lt, T.V128, m)
+            return Expr('hm_op', T.V256, m)
+        if name in ('lo128', 'extract128'):
+            hm.unify(lt, T.V256, m)
+            return Expr('hm_op', T.V128, m)
+        if name == 'insert128':
+            hm.unify(lt, T.V256, m)
+            return Expr('hm_op', T.V256, m)
+        if name == 'testz':
+            hm.unify(lt, T.V256, m)
+            return Expr('hm_op', T.INT, m)
+        m.error('unknown method .%s on %s' % (name, lt))
+
     def parse_special_call(self, tok, explicit_ty=None):
         name = tok.text
         args = self.arg_list()
+        if self.hm is not None:
+            hm = self.hm
+            key = self._hm_key(tok)
+            if name in ('load', 'load_aligned'):
+                if explicit_ty is not None:
+                    return Expr('hm_op', explicit_ty, tok)
+                tv = hm.fresh_load(tok, name + '()')
+                hm.bind_site(key, tv)
+                return Expr('hm_op', tv, tok)
+            if name == 'zero':
+                if explicit_ty is not None:
+                    return Expr('hm_op', explicit_ty, tok)
+                tv = hm.fresh_vec(tok, 'zero()')
+                hm.bind_site(key, tv)
+                return Expr('hm_op', tv, tok)
+            if name == 'splat':
+                if explicit_ty is not None:
+                    return Expr('hm_op', explicit_ty, tok)
+                tv = hm.fresh_simd(tok, 'splat()')
+                hm.bind_site(key, tv)
+                return Expr('hm_op', tv, tok)
+            if name == 'mload':
+                if explicit_ty is not None:
+                    return Expr('hm_op', explicit_ty, tok)
+                tv = hm.fresh_vec(tok, 'mload()')
+                hm.bind_site(key, tv)
+                if len(args) >= 2:
+                    kt = hm.resolve(args[1].type)
+                    if kt.plain.kind in ('mask', 'mask_of'):
+                        hm.unify(hm.mask_of(tv), kt, tok)
+                return Expr('hm_op', tv, tok)
+            if name in ('store', 'storea', 'store_aligned', 'stream'):
+                if explicit_ty is not None and len(args) >= 2:
+                    if not (args[1].type.plain == T.V128 and explicit_ty.kind == 'int' and explicit_ty.bits in (32, 64)):
+                        hm.constrain_assign(explicit_ty, args[1].type, tok)
+                return Expr('hm_op', T.VOID, tok)
+            if name == 'mstore':
+                if len(args) >= 3:
+                    kt, vt = hm.resolve(args[1].type), hm.resolve(args[2].type)
+                    if kt.plain.kind in ('mask', 'mask_of') and infer.is_tvar(vt):
+                        hm.unify(hm.mask_of(vt), kt, tok)
+                return Expr('hm_op', T.VOID, tok)
+            if name == 'first':
+                return Expr('opt_first', infer.option_type(T.ULONG), tok, tuple(args))
+            if name == 'some':
+                v = args[0] if args else Expr('int', T.INT, tok, value=0)
+                return Expr('tuple', infer.option_type(infer.decay_ty(v.type)), tok, (Expr('int', T.BOOL, tok, value=1), v))
+            if name in ('min', 'max'):
+                a, b = hm.resolve(infer.decay_ty(args[0].type)), hm.resolve(infer.decay_ty(args[1].type))
+                if a.plain.kind == 'ptr' or b.plain.kind == 'ptr':
+                    ty = hm.unify(a, b, tok, pin=False, allow_void_ptr=True)
+                else:
+                    ty = hm.constrain_int_peer(a, b, tok)
+                return Expr('minmax', ty, tok, tuple(args), name)
+            if name == 'select':
+                yt, nt = hm.resolve(infer.decay_ty(args[1].type)), hm.resolve(infer.decay_ty(args[2].type))
+                if (yt.plain.kind == 'int' or (infer.is_tvar(yt) and yt.base == 'int')) and (nt.plain.kind == 'int' or (infer.is_tvar(nt) and nt.base == 'int')):
+                    ty = hm.constrain_int_peer(yt, nt, tok)
+                else:
+                    ty = hm.unify(yt, nt, tok, pin=False, allow_int_conv=True, allow_void_ptr=True)
+                return Expr('select', ty, tok, tuple(args))
+            if name == 'pin':
+                return Expr('pin', args[0].type.plain, tok, (args[0],))
+            if name in ('ctz', 'clz'):
+                return Expr('hm_op', T.UINT, tok)
+            if name == 'tzcnt':
+                at = hm.resolve(args[0].type)
+                return Expr('hm_op', T.ULLONG if at.bits == 64 else T.UINT, tok)
+            if name == 'bzhi':
+                at = hm.resolve(args[0].type)
+                return Expr('hm_op', T.ULLONG if at.bits == 64 else T.UINT, tok)
+            if name in ('blsmsk', 'blsr', 'blsi'):
+                return Expr('hm_op', args[0].type, tok)
+            if name == 'aligned':
+                al = const(args[1]) if len(args) >= 2 else 1
+                return Expr('domain_aligned', T.BOOL, tok, (args[0], Expr('int', T.BOOL, tok, value=1)), al)
+            if name == 'disjoint':
+                return Expr('domain_disjoint', T.BOOL, tok, (args[0], args[1]))
+            if name == 'len':
+                cnt = args[0].type.count if args[0].type.kind == 'array' else 0
+                return Expr('int', T.ULONG, tok, value=cnt or 0)
+            if name == 'rdtsc':
+                return Expr('hm_op', T.ULLONG, tok)
+            if name == 'xgetbv':
+                return Expr('hm_op', T.UINT, tok)
+            if name == 'cpuid':
+                if len(args) == 3:
+                    hm.constrain_arg(args[0].type, T.UINT, tok)
+                    hm.constrain_arg(args[1].type, T.UINT, tok)
+                    hm.constrain_arg(args[2].type, T.pointer(T.UINT), tok)
+                return Expr('hm_op', T.VOID, tok)
+            if name in ('rep_movsb', 'rep_stosb', 'sfence', 'mfence', 'lfence', 'prefetcht0'):
+                return Expr('hm_op', T.VOID, tok)
+            tok.error('unknown intrinsic ' + name)
         if name in ('load', 'load_aligned', 'mload', 'splat', 'zero'):
-            ty = explicit_ty if explicit_ty is not None else self.active_vec
+            ty = explicit_ty if explicit_ty is not None else self.hm_solved.get(self._hm_key(tok), self.active_vec)
             return self._typed_load_store_op(name, ty, tok, args)
         if name in ('store', 'storea', 'store_aligned'):
             if explicit_ty is not None:
@@ -2807,19 +3346,44 @@ class SKParser:
         self.i += 1
         if t.kind == 'number':
             val, ty, untyped = parse_number(t)
-            lhs = Expr('int', ty, t, value=val, untyped=untyped)
+            key = self._hm_key(t)
+            if self.hm is not None and untyped:
+                tv = self.hm.fresh_int(t, default_ty=ty, desc='literal %s' % t.text)
+                self.hm.bind_site(key, tv)
+                lhs = Expr('int', tv, t, value=val, untyped=True)
+            elif self.hm is None and untyped and key in self.hm_solved:
+                solved_ty = self.hm_solved[key].plain
+                if solved_ty.kind == 'int':
+                    lhs = Expr('int', solved_ty, t, value=val, untyped=False)
+                else:
+                    lhs = Expr('int', ty, t, value=val, untyped=True)
+            else:
+                lhs = Expr('int', ty, t, value=val, untyped=untyped)
         elif t.kind == 'char':
             data = literal(t)
             if len(data) != 1:
                 t.error('expected one-byte char literal')
-            lhs = Expr('int', T.INT, t, value=data[0], untyped=True)
+            if self.hm is not None:
+                tv = self.hm.fresh_int(t, default_ty=T.INT, desc='char literal')
+                self.hm.bind_site(self._hm_key(t), tv)
+                lhs = Expr('int', tv, t, value=data[0], untyped=True)
+            else:
+                lhs = Expr('int', T.INT, t, value=data[0], untyped=True)
         elif t.kind == 'string':
             self.i -= 1
             lhs = self.string()
         elif t.text == 'W':
-            lhs = Expr('int', T.ULONG, t, value=self.active_w, untyped=True)
+            if self.hm is not None:
+                tv = self.hm.fresh_int(t, default_ty=T.ULONG, desc='W')
+                self.hm.bind_site(self._hm_key(t), tv)
+                lhs = Expr('int', tv, t, value=self.active_w, untyped=True)
+            else:
+                lhs = Expr('int', T.ULONG, t, value=self.active_w, untyped=True)
         elif t.text == 'none':
-            lhs = Expr('opt_none', T.VOID, t)
+            if self.hm is not None:
+                lhs = Expr('opt_none', infer.option_type(self.hm.fresh_any(t, 'none')), t)
+            else:
+                lhs = Expr('opt_none', T.VOID, t)
         elif t.text == 'sizeof':
             self.expect('(')
             ty = self.parse_type()
@@ -2832,7 +3396,7 @@ class SKParser:
                 args = self.arg_list()
                 if len(args) != 1:
                     t.error('pointer cast expects 1 argument')
-                lhs = cast(args[0], ty, explicit=True)
+                lhs = Expr('cast', ty, t, (args[0],)) if self.hm is not None else cast(args[0], ty, explicit=True)
             else:
                 first = self.expr()
                 if self.take(','):
@@ -2849,7 +3413,30 @@ class SKParser:
                     lhs = first
         elif t.text in ('+', '-', '~', '!', 'not', '*', '&'):
             val = self.expr(15)
-            if t.text == '&':
+            if self.hm is not None:
+                hm = self.hm
+                vt = hm.resolve(val.type)
+                if t.text == '&':
+                    lhs = Expr('address', T.pointer(val.type), t, (val,))
+                elif t.text == '*':
+                    vd = hm.resolve(val.type.decay())
+                    if vd.kind == 'ptr':
+                        lhs = Expr('deref', vd.base, t, (val,))
+                    else:
+                        inner = hm.fresh_any(t, 'dereference')
+                        hm.unify(vd, T.pointer(inner), t)
+                        lhs = Expr('deref', inner, t, (val,))
+                elif t.text in ('!', 'not'):
+                    lhs = Expr('unary', T.BOOL, t, (val,), '!')
+                elif t.text == '~' and vt.plain.kind in ('mask', 'mask_of'):
+                    lhs = Expr('bmask', vt.plain, t, (val,))
+                elif val.untyped and val.kind == 'int':
+                    nv = {'+': lambda: +val.value, '-': lambda: -val.value, '~': lambda: ~val.value}[t.text]()
+                    dty = T.integer_type(str(nv), nv) if nv >= 0 else T.LONG
+                    lhs = Expr('int', hm.fresh_int(t, default_ty=dty), t, value=nv, untyped=True)
+                else:
+                    lhs = Expr('unary', hm.constrain_int(vt, t), t, (val,), t.text)
+            elif t.text == '&':
                 if not val.lvalue and val.type.kind != 'function':
                     t.error('address needs an lvalue or function')
                 lhs = Expr('address', T.pointer(val.type), t, (val,))
@@ -2897,13 +3484,18 @@ class SKParser:
             args = self.arg_list()
             if len(args) != 1:
                 t.error('%s(...) cast expects 1 argument' % t.text)
-            lhs = cast(coerce_untyped(args[0], self.types[t.text]), self.types[t.text], explicit=True)
+            lhs = Expr('cast', self.types[t.text], t, (args[0],)) if self.hm is not None else cast(coerce_untyped(args[0], self.types[t.text]), self.types[t.text], explicit=True)
         elif t.text in self.types and self.types[t.text].kind == 'pack' and self.token.text == '(':
             pty = self.types[t.text]
             args = self.arg_list()
             if len(args) != pty.count:
                 t.error('%s(...) expects %d arguments' % (t.text, pty.count))
-            lhs = Expr('pack_make', pty, t, tuple(cast(a, pty.base) for a in args))
+            if self.hm is not None:
+                for a in args:
+                    self.hm.constrain_arg(a.type, pty.base, t)
+                lhs = Expr('pack_make', pty, t, tuple(args))
+            else:
+                lhs = Expr('pack_make', pty, t, tuple(cast(a, pty.base) for a in args))
         elif t.text == 'isa' and self.token.text == '.':
             self.i += 1
             attr = self.ident()
@@ -2916,12 +3508,20 @@ class SKParser:
             lhs = self.parse_special_call(t)
         elif t.text in CONSTANTS:
             ty, val = CONSTANTS[t.text]
-            lhs = Expr('int', ty, t, value=val)
+            if self.hm is not None and t.text == 'null':
+                lhs = Expr('int', self.hm.fresh_null(t), t, value=0)
+            else:
+                lhs = Expr('int', ty, t, value=val)
         elif t.kind == 'ident':
             ct = self.lookup_comptime(t.text)
             if ct is not None:
                 val, ty = ct
-                lhs = Expr('int', ty, t, value=int(val), untyped=(ty != T.BOOL))
+                if self.hm is not None and ty != T.BOOL:
+                    tv = self.hm.fresh_int(t, default_ty=ty, desc=t.text)
+                    self.hm.bind_site(self._hm_key(t), tv)
+                    lhs = Expr('int', tv, t, value=int(val), untyped=True)
+                else:
+                    lhs = Expr('int', ty, t, value=int(val), untyped=(ty != T.BOOL))
             else:
                 d = self.lookup(t.text)
                 if d is None:
@@ -2929,8 +3529,16 @@ class SKParser:
                 if d.attrs.get('comptime_template') and self.token.text not in ('(', '<'):
                     t.error('generic/comptime function %s must be called directly' % t.text)
                 if 'enum' in d.storage or 'const_val' in d.storage:
-                    lhs = Expr('int', d.type, t, value=d.init, untyped=(d.type.kind == 'int' and not d.type.is_bool))
+                    if self.hm is not None and d.type.kind == 'int' and not d.type.is_bool:
+                        tv = self.hm.fresh_int(t, default_ty=d.type, desc=t.text)
+                        self.hm.bind_site(self._hm_key(t), tv)
+                        lhs = Expr('int', tv, t, value=d.init, untyped=True)
+                    else:
+                        lhs = Expr('int', d.type, t, value=d.init, untyped=(d.type.kind == 'int' and not d.type.is_bool))
                 else:
+                    if d.attrs.get('infer_ret') and d in self.lazy_bodies and d not in self.parsed_bodies:
+                        lfpath, ltoks, lidx = self.lazy_bodies[d]
+                        self._parse_body_eager(d, lfpath, ltoks, lidx)
                     lhs = Expr('var', d.type, t, value=d)
         else:
             t.error('expected expression, got %r' % t.text)
@@ -2941,6 +3549,15 @@ class SKParser:
                 self.i += 1
                 idx = self.expr()
                 self.expect(']')
+                if self.hm is not None:
+                    lt = self.hm.resolve(lhs.type)
+                    if lt.plain.kind in ('ptr', 'array', 'pack'):
+                        elem = lt.plain.base
+                    else:
+                        elem = self.hm.fresh_any(op, 'index')
+                        self.hm.add_deferred('index_elem', lt, elem, op)
+                    lhs = Expr('index', elem, op, (lhs, idx))
+                    continue
                 if lhs.type.plain.kind == 'pack':
                     ci = const(idx)
                     if ci is None or not 0 <= ci < lhs.type.plain.count:
@@ -2961,24 +3578,42 @@ class SKParser:
                     continue
                 args = self.arg_list()
                 callee = decay(lhs)
-                if callee.type.kind != 'ptr' or callee.type.base.kind != 'function':
+                cty = self.hm.resolve(callee.type) if self.hm is not None else callee.type
+                if cty.kind != 'ptr' or cty.base.kind != 'function':
                     op.error('call needs a function')
-                params = callee.type.base.params
+                params = cty.base.params
                 if len(args) != len(params):
                     op.error('expected %d arguments, got %d' % (len(params), len(args)))
+                if self.hm is not None:
+                    for a, p in zip(args, params):
+                        self.hm.constrain_arg(a.type, p, op)
+                    lhs = Expr('call', cty.base.base, op, (callee, *args), None)
+                    continue
                 args = [cast(coerce_untyped(a, p), p) for a, p in zip(args, params)]
                 lhs = Expr('call', callee.type.base.base, op, (callee, *args), None)
             elif op.text == '.':
                 self.i += 1
-                if lhs.type.plain.kind == 'tuple' and self.token.kind == 'number':
+                lt = self.hm.resolve(lhs.type) if self.hm is not None else lhs.type
+                if lt.plain.kind == 'tuple' and self.token.kind == 'number':
                     ntok = self.token
                     self.i += 1
                     idx, _, _ = parse_number(ntok)
-                    if not 0 <= idx < len(lhs.type.plain.params):
+                    if not 0 <= idx < len(lt.plain.params):
                         ntok.error('tuple index %d out of range' % idx)
-                    lhs = Expr('tuple_get', lhs.type.plain.params[idx], op, (lhs,), idx)
+                    lhs = Expr('tuple_get', lt.plain.params[idx], op, (lhs,), idx)
                     continue
                 name = self.ident()
+                if self.hm is not None:
+                    slt = self.hm.resolve(lt.base) if lt.kind == 'ptr' else lt
+                    if slt.kind == 'struct':
+                        member = slt.base.member(name.text)
+                        lhs = Expr('member', member[1].qualify(*slt.qualifiers), op, (lhs,), member)
+                        continue
+                    if self.token.text == '(':
+                        margs = self.arg_list()
+                        lhs = self._hm_method(lhs, lt, name, margs)
+                        continue
+                    op.error('member access needs a struct, tuple, vector, mask, or pack, got %s' % lt)
                 if lhs.type.plain.kind == 'vector':
                     lhs = self.vec_method(lhs, name)
                     continue
@@ -3012,6 +3647,8 @@ class SKParser:
             e.token.error('expected a modifiable lvalue')
 
     def binary(self, op, lhs, rhs):
+        if self.hm is not None:
+            return self._hm_binary(op, lhs, rhs)
         if op.text == '=' and lhs.kind == 'tuple':
             if rhs.type.plain.kind != 'tuple' or len(lhs.args) != len(rhs.type.plain.params):
                 op.error('incompatible tuple assignment')
@@ -3102,6 +3739,87 @@ class SKParser:
             lhs, rhs = cast(lhs, ty), cast(rhs, ty)
             res = T.BOOL if op.text in ('==', '!=', '<', '>', '<=', '>=') else ty
         return Expr('binary', res, op, (lhs, rhs), op.text, untyped=(lhs.untyped and rhs.untyped and res.kind == 'int' and not res.is_bool))
+
+    def _hm_binary(self, op, lhs, rhs):
+        """Constraint generation for binary operators during HM Pass 1."""
+        hm = self.hm
+        if op.text == '=' and lhs.kind == 'tuple':
+            rt = hm.resolve(rhs.type)
+            if rt.plain.kind == 'tuple' and len(rt.plain.params) == len(lhs.args):
+                for item, fty in zip(lhs.args, rt.plain.params):
+                    hm.constrain_assign(item.type, fty, op)
+            return Expr('tuple_assign', lhs.type.plain, op, (lhs, rhs))
+        if op.text in _ASSIGN:
+            if op.text != '=':
+                rhs = self._hm_binary(replace(op, text=op.text[:-1]), lhs, rhs)
+            ty = hm.constrain_assign(lhs.type, infer.decay_ty(rhs.type), op)
+            return Expr('assign', ty, op, (lhs, rhs))
+        a = hm.resolve(lhs.type.decay()).plain
+        b = hm.resolve(rhs.type.decay()).plain
+        if op.text in ('and', 'or'):
+            return Expr('binary', T.BOOL, op, (lhs, rhs), '&&' if op.text == 'and' else '||')
+        # Pack / vector comparisons
+        if op.text in ('==', '!='):
+            if a.kind == 'pack' and rhs.kind == 'int' and const(rhs) == 0:
+                return Expr('pack_cmp', T.BOOL, op, (lhs,), op.text == '!=')
+            if a.kind == 'vector' or (infer.is_tvar(a) and a.base in ('vec', 'simd', 'load')):
+                if rhs.kind == 'int' and const(rhs) == 0:
+                    v = hm.constrain_vec(a, op)
+                    return Expr('hm_cmp', hm.mask_of(v), op)
+                if b.kind == 'vector' or (infer.is_tvar(b) and b.base in ('vec', 'simd', 'load', 'any')):
+                    v = hm.constrain_vec(hm.unify(a, b, op), op)
+                    return Expr('hm_cmp', hm.mask_of(v), op)
+            if b.kind == 'vector' and infer.is_tvar(a):
+                v = hm.unify(a, b, op)
+                return Expr('hm_cmp', hm.mask_of(v), op)
+        # Vector / pack bitwise & arithmetic ops
+        if op.text in ('&', '|', '^', '+', '-'):
+            if a.kind == 'pack' and op.text in ('&', '|', '^'):
+                if infer.is_tvar(b):
+                    if b.base == 'vec':
+                        hm.unify(b, a.base, op)
+                    elif b.base == 'load':
+                        hm.unify(b, a, op)
+                return Expr('pack_op', a, op, (lhs, rhs), op.text)
+            if b.kind == 'pack' and op.text in ('&', '|', '^'):
+                if infer.is_tvar(a):
+                    if a.base == 'vec':
+                        hm.unify(a, b.base, op)
+                    elif a.base == 'load':
+                        hm.unify(a, b, op)
+                return Expr('pack_op', b, op, (lhs, rhs), op.text)
+            if a.kind == 'vector' or b.kind == 'vector' or (infer.is_tvar(a) and a.base == 'vec') or (infer.is_tvar(b) and b.base == 'vec'):
+                v = hm.unify(a, b, op)
+                return Expr('binary', v, op, (lhs, rhs), op.text)
+        # Mask ops
+        if a.kind in ('mask', 'mask_of') and op.text in ('<<', '>>'):
+            return Expr('bmask', a, op, (lhs,))
+        if a.kind in ('mask', 'mask_of') and b.kind in ('mask', 'mask_of') and op.text in ('&', '|', '^'):
+            m = hm.unify(a, b, op)
+            return Expr('bmask', m, op, (lhs, rhs))
+        # Pointer arithmetic and comparisons
+        if op.text in ('+', '-') and (a.kind == 'ptr' or b.kind == 'ptr'):
+            if a.kind == 'ptr' and b.kind == 'ptr':
+                return Expr('binary', T.LONG, op, (lhs, rhs), op.text)
+            if a.kind == 'ptr':
+                hm.constrain_int(b, op)
+                return Expr('binary', a, op, (lhs, rhs), op.text)
+            hm.constrain_int(a, op)
+            return Expr('binary', b, op, (lhs, rhs), op.text)
+        if op.text in ('==', '!=', '<', '>', '<=', '>=') and (a.kind == 'ptr' or b.kind == 'ptr'):
+            if a.kind == 'ptr' and b.kind == 'ptr':
+                hm.unify(a, b, op, pin=False, allow_void_ptr=True)
+            return Expr('binary', T.BOOL, op, (lhs, rhs), op.text)
+        # Shifts: do NOT unify lhs and rhs types!
+        if op.text in ('<<', '>>'):
+            la = hm.constrain_int(a, op)
+            hm.constrain_int(b, op)
+            res = la if infer.is_tvar(la) else T.promote(la)
+            return Expr('binary', res, op, (lhs, rhs), op.text)
+        # Integer arithmetic and comparisons
+        ty = hm.constrain_int_peer(a, b, op)
+        res = T.BOOL if op.text in ('==', '!=', '<', '>', '<=', '>=') else ty
+        return Expr('binary', res, op, (lhs, rhs), op.text)
 
 
 def parse_file(path, defines=None, includes=None, isa='sse2', unit=None):

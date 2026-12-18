@@ -103,7 +103,7 @@ inline bit(word: u32, i: u32) -> bool:
 fn read_caches(c: *mut str_cpuid, leaf: u32):
     r: [4]u32
 
-    for sub in 0u32..16u32:
+    for sub in 0..16:
         cpuid(leaf, sub, r)
         ctype = r[0] & 0x1f
 
@@ -160,7 +160,7 @@ fn str_cpuid_read(c: *mut str_cpuid):
             cpuid(7, 1, r)
             c.eax7_1 = r[0]
 
-    cpuid(0x8000_0001u32, 0, r)
+    cpuid(0x8000_0001, 0, r)
     c.ecx81 = r[2]
     c.eax821 = 0
     c.xcr0 = 0
@@ -171,10 +171,10 @@ fn str_cpuid_read(c: *mut str_cpuid):
     c.cache_flags = 0
     ext: [4]u32
     brand: [4]u32
-    cpuid(0x8000_0000u32, 0, ext)
+    cpuid(0x8000_0000, 0, ext)
 
-    if ext[0] >= 0x8000_0021u32:
-        cpuid(0x8000_0021u32, 0, r)
+    if ext[0] >= 0x8000_0021:
+        cpuid(0x8000_0021, 0, r)
         c.eax821 = r[0]
 
     cpuid(0x8000_0002u32, 0, brand)
@@ -227,7 +227,7 @@ const jcc_erratum: []u32 = [
 
 @export_c(str_host_of, STR_TEST)
 fn str_host_of(c: *str_cpuid) -> u32:
-    have: u32 = select(is_amd(c), u32(STR_AMD), 0)
+    have = select(is_amd(c), u32(STR_AMD), 0)
 
     if c.max_leaf < 7:
         return have
@@ -255,7 +255,7 @@ fn str_host_of(c: *str_cpuid) -> u32:
         have |= u32(STR_L3_INCL)
 
     if intel:
-        for i in 0u32..u32(len(jcc_erratum)):
+        for i in 0..len(jcc_erratum):
             if (c.eax1 & 0xfff0fff) == jcc_erratum[i]:
                 have |= u32(STR_JCC)
 
@@ -296,7 +296,7 @@ fn log2_kb_bytes(kb: u32, fallback: u32) -> u32:
         return fallback
 
     b = u64(kb) << 10
-    return 63u32 - clz(b + (b >> 1))
+    return 63 - clz(b + (b >> 1))
 
 
 fn l3_share_kb_of(c: *str_cpuid) -> u32:
@@ -360,15 +360,15 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
     l1 = i32(f.l1_log2)
     l2 = i32(f.l2_log2)
     l3s = i32(f.l3_share_log2)
-    s_small: i32 = 0
-    s_l1: i32 = 0
-    s_l2m: i32 = 0
-    s_l2: i32 = 0
-    s_l3m: i32 = 0
-    s_l3: i32 = 0
-    s_l3p: i32 = 0
-    s_l3p2: i32 = 0
-    r_mid: i32 = 0
+    s_small = 0
+    s_l1 = 0
+    s_l2m = 0
+    s_l2 = 0
+    s_l3m = 0
+    s_l3 = 0
+    s_l3p = 0
+    s_l3p2 = 0
+    r_mid = 0
 
     if ki <= 11:
         s_small = 1
@@ -399,7 +399,7 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
 
     x[0] = 4
 
-    for j in 0u32..6u32:
+    for j in 0..6:
         x[1 + j] = b[j] * 4
 
     x[7] = s_small * 4
@@ -414,9 +414,9 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
     x[16] = tikhonov_clamp(ki - l2, 0, 6)
     x[17] = tikhonov_clamp(ki - l3s, 0, 4)
 
-    for j in 0u32..6u32:
+    for j in 0..6:
         bv = b[j] * 4
-        base = 18u32 + j * 6
+        base = 18 + j * 6
         x[base] = bv * s_small
         x[base + 1] = bv * r_mid
         x[base + 2] = bv * s_l2
@@ -427,9 +427,9 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
 
 @noinline
 fn tikhonov_dot(w: *i16[n], x: *i32[n], n: u32) -> i64:
-    acc: i64 = 0
+    acc = 0
 
-    for i in 0u32..n:
+    for i in 0..n:
         acc += i64(w[i]) * i64(x[i])
 
     return acc
@@ -437,7 +437,7 @@ fn tikhonov_dot(w: *i16[n], x: *i32[n], n: u32) -> i64:
 
 @noinline
 fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
-    if not (f.bits & u32(STR_AVX512)):
+    if not (f.bits & STR_AVX512):
         return false
 
     b: [6]i32
@@ -445,23 +445,23 @@ fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
     x: [7]i32
     x[0] = 4
 
-    for j in 0u32..6u32:
+    for j in 0..6:
         x[1 + j] = b[j] * 4
 
-    return tikhonov_dot(w, &x[0], u32(TIKHONOV_HW_F)) > i64(TIKHONOV_EVEX_BAR)
+    return tikhonov_dot(w, &x[0], TIKHONOV_HW_F) > TIKHONOV_EVEX_BAR
 
 
 @noinline
 fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, out_cost: *mut i64) -> u32:
-    best_m: u32 = 0
-    best_c: i64 = 0
-    have: u32 = 0
+    best_m = 0
+    best_c = 0
+    have = 0
 
-    for m in 0u32..n_modes:
+    for m in 0..n_modes:
         if not ((legal_mask >> m) & 1):
             continue
 
-        row = m * u32(TIKHONOV_STRIDE)
+        row = m * TIKHONOV_STRIDE
         c = pref[row + b] - pref[row + a]
 
         if not have or c < best_c:
@@ -492,31 +492,31 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     p = &pref[0]
 
     where n_modes <= 5, n <= 23:
-        for m in 0u32..n_modes:
-            p[m * u32(TIKHONOV_STRIDE)] = 0
+        for m in 0..n_modes:
+            p[m * TIKHONOV_STRIDE] = 0
 
-        for i in 0u32..n:
+        for i in 0..n:
             tikhonov_mode_feat(f, gen_lo + i, &feat[0])
 
-            for m in 0u32..n_modes:
+            for m in 0..n_modes:
                 if not ((legal_mask >> m) & 1):
                     continue
 
-                row = m * u32(TIKHONOV_STRIDE)
-                w_off = m * u32(TIKHONOV_MODE_F)
-                cost = tikhonov_dot(&weights[w_off], &feat[0], u32(TIKHONOV_MODE_F))
+                row = m * TIKHONOV_STRIDE
+                w_off = m * TIKHONOV_MODE_F
+                cost = tikhonov_dot(&weights[w_off], &feat[0], TIKHONOV_MODE_F)
                 p[row + i + 1] = p[row + i] + cost
 
-    best_tot: i64 = 0
+    best_tot = 0
     m0 = tikhonov_best_seg(p, n_modes, legal_mask, 0, n, &best_tot)
     m1 = m0
     m2 = m0
     c0 = SIZE_MAX
     c1 = SIZE_MAX
 
-    for i in 1u32..n:
-        ca: i64 = 0
-        cb: i64 = 0
+    for i in 1..n:
+        ca = 0
+        cb = 0
         ma = tikhonov_best_seg(p, n_modes, legal_mask, 0, i, &ca)
         mb = tikhonov_best_seg(p, n_modes, legal_mask, i, n, &cb)
 
@@ -530,22 +530,22 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
             m0 = ma
             m1 = mb
             m2 = mb
-            c0 = 1usize << usize(gen_lo + i)
+            c0 = 1 << (gen_lo + i)
             c1 = SIZE_MAX
 
     if n >= 2:
-        for i in 1u32..(n - 1):
-            ca: i64 = 0
+        for i in 1..(n - 1):
+            ca = 0
             ma = tikhonov_best_seg(p, n_modes, legal_mask, 0, i, &ca)
 
             for j in (i + 1)..n:
-                cb: i64 = 0
+                cb = 0
                 mb = tikhonov_best_seg(p, n_modes, legal_mask, i, j, &cb)
 
                 if mb == ma:
                     continue
 
-                cc: i64 = 0
+                cc = 0
                 mc = tikhonov_best_seg(p, n_modes, legal_mask, j, n, &cc)
 
                 if mc == mb:
@@ -558,8 +558,8 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
                     m0 = ma
                     m1 = mb
                     m2 = mc
-                    c0 = 1usize << usize(gen_lo + i)
-                    c1 = 1usize << usize(gen_lo + j)
+                    c0 = 1 << (gen_lo + i)
+                    c1 = 1 << (gen_lo + j)
 
     out_modes[0] = m0
     out_modes[1] = m1

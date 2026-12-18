@@ -15,7 +15,7 @@ inline split_token(s: *mut u8, sep: cstr, save: *mut ?*mut u8) -> *mut u8:
 
 @export_c(str_strtok_r)
 fn str_strtok_r(src: ?*mut u8, sep: cstr, last: *mut ?*mut u8) -> ?*mut u8:
-    s: *mut u8
+    var s
 
     if p = src:
         s = p
