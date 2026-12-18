@@ -1,5 +1,6 @@
 # strlen / strnlen across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+
 spec strlen(s: *u8) -> usize:
     i: usize = 0
 
@@ -7,6 +8,7 @@ spec strlen(s: *u8) -> usize:
         i += 1
 
     return i
+
 
 spec strnlen(s: *u8, n: usize) -> usize:
     i: usize = 0
@@ -16,23 +18,28 @@ spec strnlen(s: *u8, n: usize) -> usize:
 
     return i
 
-kernel strlen_tail(a: cstr, s: cstr) -> usize where a >= s:
-    start = align_down(a, W)
 
-    if i = first((load_aligned(start) == 0).after(a - start)):
-        return (a - s) + i
+kernel strlen_tail(a: cstr, s: cstr) -> usize:
+    where a >= s:
+        start = align_down(a, W)
 
-    p = start + W
+        if i = first((load_aligned(start) == 0).after(a - start)):
+            return (a - s) + i
 
-    step p += W until aligned(p, 4 * W):
-        if i = first(load_aligned(p) == 0):
-            return (p - s) + i
+        p = start + W
 
-    step p += 4 * W:
-        g = load_aligned<pack4>(p)
+        until aligned(p, 4 * W):
+            step p += W:
+                if i = first(load_aligned(p) == 0):
+                    return (p - s) + i
 
-        if i = first(g == 0):
-            return (p - s) + i
+        loop:
+            step p += 4 * W:
+                g = load_aligned<pack4>(p)
+
+                if i = first(g == 0):
+                    return (p - s) + i
+
 
 inline page_zero(s: cstr) -> mask:
     likely if in_page(s, W):
@@ -40,71 +47,80 @@ inline page_zero(s: cstr) -> mask:
 
     return (load_aligned(align_down(s, W)) == 0).after(usize(s) & (W - 1))
 
+
 kernel strlen(s: cstr) -> usize:
     if i = first(page_zero(s)):
         return i
 
     a = align_down(s, W) + W
 
-    step a += W for 3:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
+    unroll for _ in 0..3:
+        step a += W:
+            if i = first(load_aligned(a) == 0):
+                return (a - s) + i
 
     tail str_table.strlen_tail(a, s)
+
 
 kernel strnlen(s: cstr[..n], n: usize) -> usize:
     return find_byte_bounded<usize, false>(s, 0, n)
 
+
 @cold
-kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
-    n = min(n_in, PTRDIFF_MAX)
-    end = s + n
-    a: *u8
+kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize:
+    where from >= s:
+        n = min(n_in, PTRDIFF_MAX)
+        end = s + n
+        a: *u8
 
-    when isa < evex512:
-        a = align_down(from + 32, W)
-    else:
-        start = align_down(from + 32, 32)
-        a = align_down(start, 64)
-
-        if start > a:
-            if i = first((load_aligned<v64>(a) == 0).after(start - a)):
-                return min((start - s) + i, n)
-
-            a += 64
-
-            if a >= end:
-                return n
-
-    step a += W while (usize(a) & (4 * W - 1)) != 0 and end - a >= W:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
-
-    step a += 4 * W while end - a >= 4 * W:
-        g = load_aligned<pack4>(a)
-
-        if i = first(g == 0):
-            return (a - s) + i
-
-    step a += W while end - a >= W:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
-
-    if a < end:
         when isa < evex512:
-            assume(in_page(end - W, W))
-
-            if i = first((load(end - W) == 0).after(W - (end - a))):
-                return (a - s) + i
+            a = align_down(from + 32, W)
         else:
-            if i = first(load_aligned<v64>(a) == 0):
-                return min((a - s) + i, n)
+            start = align_down(from + 32, 32)
+            a = align_down(start, 64)
 
-    return n
+            if start > a:
+                if i = first((load_aligned<v64>(a) == 0).after(start - a)):
+                    return min((start - s) + i, n)
+
+                a += 64
+
+                if a >= end:
+                    return n
+
+        while (usize(a) & (4 * W - 1)) != 0 and end - a >= W:
+            step a += W:
+                if i = first(load_aligned(a) == 0):
+                    return (a - s) + i
+
+        while end - a >= 4 * W:
+            step a += 4 * W:
+                g = load_aligned<pack4>(a)
+
+                if i = first(g == 0):
+                    return (a - s) + i
+
+        while end - a >= W:
+            step a += W:
+                if i = first(load_aligned(a) == 0):
+                    return (a - s) + i
+
+        if a < end:
+            when isa < evex512:
+                where in_page(end - W, W):
+                    if i = first((load(end - W) == 0).after(W - (end - a))):
+                        return (a - s) + i
+            else:
+                if i = first(load_aligned<v64>(a) == 0):
+                    return min((a - s) + i, n)
+
+        return n
+
 
 @export_c(str_strlen)
 fn str_strlen(s: cstr) -> usize:
     tail str_table.strlen(s)
+
 
 @export_c(str_strnlen)
 fn str_strnlen(s: cstr[..n], n: usize) -> usize:

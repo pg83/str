@@ -1,8 +1,10 @@
 # bzero / explicit_bzero.
 
+
 @export_c(str_bzero)
 fn str_bzero(d: *mut void, n: usize):
     tail str_memset(d, 0, n)
+
 
 @export_c(str_explicit_bzero)
 fn str_explicit_bzero(d: *mut void, n: usize):

@@ -1,5 +1,6 @@
 # strcmp across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+
 spec strcmp(a: *u8, b: *u8) -> i32:
     i: usize = 0
 
@@ -8,9 +9,11 @@ spec strcmp(a: *u8, b: *u8) -> i32:
 
     return i32(a[i]) - i32(b[i])
 
+
 when isa <= avx2:
     inline diff_or_zero_mask16(a: v16, b: v16) -> u32:
         return (a.eq(b).movemask() ^ 0xffff) | zero_mask16(a)
+
 
     inline strcmp_block16(pa: *mut *u8, pb: *mut *u8) -> ?i32:
         a = *pa
@@ -27,6 +30,7 @@ when isa <= avx2:
         *pa = a + 16
         *pb = b + 16
         return none
+
 
     inline strcmp_to_page_end(pa: *mut *u8, pb: *mut *u8) -> ?i32:
         a = *pa
@@ -58,23 +62,26 @@ when isa <= avx2:
         *pb = b + n
         return none
 
+
 when isa == avx2:
     inline stop_v16(a: *u8, b: *u8) -> u32:
-        assume(both_in_page(a, b, 16))
-        x = load<v16>(a)
-        return x.eq(0).andnot(x.eq(load<v16>(b))).movemask() ^ 0xffff
+        where both_in_page(a, b, 16):
+            x = load<v16>(a)
+            return x.eq(0).andnot(x.eq(load<v16>(b))).movemask() ^ 0xffff
+
 
 when isa >= avx2:
     inline stop_vec<V>(a: *u8, b: *u8) -> mask<V.BYTES>:
-        assume(both_in_page(a, b, V.BYTES))
-        x = load<V>(a)
+        where both_in_page(a, b, V.BYTES):
+            x = load<V>(a)
 
-        when isa == avx2:
-            m: mask<V.BYTES> = x.eq(0).andnot(x.eq(load<V>(b))).movemask()
-            return m.clear()
-        else:
-            m: mask<V.BYTES> = x.eq_mask(load<V>(b), x.nonzero_mask())
-            return m.clear()
+            when isa == avx2:
+                m: mask<V.BYTES> = x.eq(0).andnot(x.eq(load<V>(b))).movemask()
+                return m.clear()
+            else:
+                m: mask<V.BYTES> = x.eq_mask(load<V>(b), x.nonzero_mask())
+                return m.clear()
+
 
 when isa.EVEX:
     inline stop_masked<V>(a: *u8, b: *u8, n: usize) -> ?i32:
@@ -87,6 +94,7 @@ when isa.EVEX:
                 return some(byte_diff(a, b, i))
 
         return none
+
 
 when isa < avx2:
     kernel strcmp(left: cstr, right: cstr) -> i32:
@@ -148,6 +156,7 @@ else:
                 a += n
                 b += n
 
+
 when isa < avx2:
     kernel strcmp_tail(a_in: *u8, b_in: *u8) -> i32:
         a = a_in
@@ -176,19 +185,19 @@ elif isa == avx2:
                 groups = left / 128
 
                 do:
-                    assume(both_in_page(a, b, 128))
-                    xa = load<pack4>(a)
-                    s = xa & xa.eq(load<pack4>(b))
-                    m = s.min_reduce().eq(0).movemask()
+                    where both_in_page(a, b, 128):
+                        xa = load<pack4>(a)
+                        s = xa & xa.eq(load<pack4>(b))
+                        m = s.min_reduce().eq(0).movemask()
 
-                    if m:
-                        unroll for j in 0..3:
-                            mj = s[j].eq(0).movemask()
+                        if m:
+                            unroll for j in 0..3:
+                                mj = s[j].eq(0).movemask()
 
-                            if mj:
-                                return byte_diff(a, b, j * 32 + usize(ctz(mj)))
+                                if mj:
+                                    return byte_diff(a, b, j * 32 + usize(ctz(mj)))
 
-                        return byte_diff(a, b, 96 + usize(ctz(m)))
+                            return byte_diff(a, b, 96 + usize(ctz(m)))
 
                     a += 128
                     b += 128
@@ -226,23 +235,22 @@ else:
 
                     @iv(separate)
                     do:
-                        assume(aligned(a, W))
-                        assume(in_page(b, 4 * W))
-                        x = load_aligned<pack4>(a)
-                        y = load<pack4>(b)
-                        dp = x ^ y
-                        lo = x.min_reduce()
-                        d = dp.or_reduce()
-                        k = d.zero_mask(lo.nonzero_mask()) + 1
+                        where aligned(a, W), in_page(b, 4 * W):
+                            x = load_aligned<pack4>(a)
+                            y = load<pack4>(b)
+                            dp = x ^ y
+                            lo = x.min_reduce()
+                            d = dp.or_reduce()
+                            k = d.zero_mask(lo.nonzero_mask()) + 1
 
-                        if k:
-                            unroll for j in 0..3:
-                                m = dp[j].zero_mask(x[j].nonzero_mask()) + 1
+                            if k:
+                                unroll for j in 0..3:
+                                    m = dp[j].zero_mask(x[j].nonzero_mask()) + 1
 
-                                if m:
-                                    return byte_diff(a, b, j * W + usize(ctz(m)))
+                                    if m:
+                                        return byte_diff(a, b, j * W + usize(ctz(m)))
 
-                            return byte_diff(a, b, 3 * W + usize(ctz(dp[3].zero_mask(x[3].nonzero_mask()) + 1)))
+                                return byte_diff(a, b, 3 * W + usize(ctz(dp[3].zero_mask(x[3].nonzero_mask()) + 1)))
 
                         a += 4 * W
                         b += 4 * W
@@ -258,6 +266,7 @@ else:
 
             a += n
             b += n
+
 
 @export_c(str_strcmp)
 fn str_strcmp(a: cstr, b: cstr) -> i32:

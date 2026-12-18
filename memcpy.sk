@@ -1,5 +1,6 @@
 # memcpy / memmove and copy size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
 
+
 spec memcpy(dst: *mut noalias void, src: *noalias void, n: usize) -> dst:
     d: *mut u8 = dst
     s: *u8 = src
@@ -11,14 +12,18 @@ spec memcpy(dst: *mut noalias void, src: *noalias void, n: usize) -> dst:
 
     return dst
 
+
 inline overlap_back(d: *void, s: *void, n: usize) -> bool:
     return usize(d) - usize(s) < n
+
 
 inline overlap_forth(d: *void, s: *void, n: usize) -> bool:
     return usize(s) - usize(d) < n
 
+
 inline call_copy(fns: *copy_fn, cuts: *usize, d: *mut u8, s: *u8, n: usize) -> *mut void:
     return call_regime(fns, cuts, d, s, n)
+
 
 @kernel(copy_no, 9..63)
 @returns(d)
@@ -39,6 +44,7 @@ fn copy_no_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     rep_movsb(d, s, n)
     return d
 
+
 @kernel(copy_of, 9..63)
 @returns(d)
 fn copy_of_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
@@ -48,96 +54,104 @@ fn copy_of_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     rep_movsb(d, s, n)
     return d
 
-inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
-    when nt:
-        skew = H.BYTES - (usize(d) & (H.BYTES - 1))
-        dp = d + skew
-        sp = s + skew
-        end = d + n - pack4.BYTES
-        store(d, load<H>(s))
 
-        when nt2 and isa >= avx2:
-            page_step = 4096usize / pack4.BYTES
+inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    where n >= pack4.BYTES:
+        when nt:
+            skew = H.BYTES - (usize(d) & (H.BYTES - 1))
+            dp = d + skew
+            sp = s + skew
+            end = d + n - pack4.BYTES
+            store(d, load<H>(s))
 
-            if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
-                end2 = end - 8192
+            when nt2 and isa >= avx2:
+                page_step = 4096usize / pack4.BYTES
 
-                @unroll(1)
-                while dp <= end2:
-                    j = page_step
+                if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
+                    end2 = end - 8192
 
                     @unroll(1)
-                    do:
-                        prefetcht0(sp + 256)
-                        prefetcht0(sp + 320)
-                        prefetcht0(sp + 4352)
-                        prefetcht0(sp + 4416)
+                    while dp <= end2:
+                        j = page_step
 
-                        when W == 64:
-                            prefetcht0(sp + 384)
-                            prefetcht0(sp + 448)
-                            prefetcht0(sp + 4480)
-                            prefetcht0(sp + 4544)
+                        @unroll(1)
+                        do:
+                            prefetcht0(sp + 256)
+                            prefetcht0(sp + 320)
+                            prefetcht0(sp + 4352)
+                            prefetcht0(sp + 4416)
 
-                        p0 = load<pack4>(sp)
-                        p1 = load<pack4>(sp + 4096)
-                        stream(dp, p0)
-                        stream(dp + 4096, p1)
-                        sp += pack4.BYTES
-                        dp += pack4.BYTES
-                        j -= 1
-                    while j
+                            when W == 64:
+                                prefetcht0(sp + 384)
+                                prefetcht0(sp + 448)
+                                prefetcht0(sp + 4480)
+                                prefetcht0(sp + 4544)
 
-                    sp += 4096
-                    dp += 4096
+                            p0 = load<pack4>(sp)
+                            p1 = load<pack4>(sp + 4096)
+                            stream(dp, p0)
+                            stream(dp + 4096, p1)
+                            sp += pack4.BYTES
+                            dp += pack4.BYTES
+                            j -= 1
+                        while j
+
+                        sp += 4096
+                        dp += 4096
+
+            @unroll(1)
+            while dp < end:
+                step dp += pack4.BYTES, sp += pack4.BYTES:
+                    stream(dp, load<pack4>(sp))
+
+            sfence()
+            store(end, load<pack4>(s + n - pack4.BYTES))
+            return d
+        else:
+            head = load<H>(s)
+            tail_v = load<pack4>(s + n - pack4.BYTES)
+            skew = H.BYTES - (usize(d) & (H.BYTES - 1))
+            dp = d + skew
+            sp = s + skew
+            end = d + n - pack4.BYTES
+
+            @unroll(1)
+            while dp < end:
+                step dp += pack4.BYTES, sp += pack4.BYTES:
+                    store_aligned(dp, load<pack4>(sp))
+
+            store(end, tail_v)
+            store(d, head)
+            return d
+
+
+inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    where n >= pack4.BYTES:
+        head = load<pack4>(s)
+        tail_v = load(s + n - W)
+        dp = align_down_mut(d + n - 1, W)
+        sp = s + (dp - d)
+        stop = d + pack4.BYTES
 
         @unroll(1)
-        step dp += pack4.BYTES, sp += pack4.BYTES while dp < end:
-            stream(dp, load<pack4>(sp))
+        while dp > stop:
+            step dp -= pack4.BYTES, sp -= pack4.BYTES:
+                x3 = load(sp - W)
+                x2 = load(sp - 2 * W)
+                x1 = load(sp - 3 * W)
+                x0 = load(sp - 4 * W)
+                p = pack4(x0, x1, x2, x3)
 
-        sfence()
-        store(end, load<pack4>(s + n - pack4.BYTES))
-        return d
-    else:
-        head = load<H>(s)
-        tail_v = load<pack4>(s + n - pack4.BYTES)
-        skew = H.BYTES - (usize(d) & (H.BYTES - 1))
-        dp = d + skew
-        sp = s + skew
-        end = d + n - pack4.BYTES
+                unroll for j in (3, 2, 1, 0):
+                    store_aligned(dp - (4 - j) * W, p[j])
 
-        @unroll(1)
-        step dp += pack4.BYTES, sp += pack4.BYTES while dp < end:
-            store_aligned(dp, load<pack4>(sp))
-
-        store(end, tail_v)
-        store(d, head)
-        return d
-
-inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
-    head = load<pack4>(s)
-    tail_v = load(s + n - W)
-    dp = align_down_mut(d + n - 1, W)
-    sp = s + (dp - d)
-    stop = d + pack4.BYTES
-
-    @unroll(1)
-    step dp -= pack4.BYTES, sp -= pack4.BYTES while dp > stop:
-        x3 = load(sp - W)
-        x2 = load(sp - 2 * W)
-        x1 = load(sp - 3 * W)
-        x0 = load(sp - 4 * W)
-        p = pack4(x0, x1, x2, x3)
+        store(d + n - W, tail_v)
 
         unroll for j in (3, 2, 1, 0):
-            store_aligned(dp - (4 - j) * W, p[j])
+            store(d + j * W, head[j])
 
-    store(d + n - W, tail_v)
+        return d
 
-    unroll for j in (3, 2, 1, 0):
-        store(d + j * W, head[j])
-
-    return d
 
 inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> *mut void:
     d: *mut u8 = dst
@@ -184,39 +198,47 @@ inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> 
 
     return call_copy(str_table.copy_no, str_table.copy_no_cut, d, s, n)
 
+
 @returns(dst)
 kernel memcpy(dst: *mut void, src: *void, n: usize) -> *mut void:
     return copy_entry<false>(dst, src, n)
 
+
 @returns(dst)
 kernel memmove(dst: *mut void, src: *void, n: usize) -> *mut void:
     return copy_entry<true>(dst, src, n)
+
 
 @kernel(copy_no, 9..63)
 @returns(d)
 fn copy_no_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_fwd<vec, false, false>(d, s, n)
 
+
 @kernel(copy_of, 9..63)
 @returns(d)
 fn copy_of_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_fwd<vec, false, false>(d, s, n)
+
 
 @kernel(copy_ob, 9..63)
 @returns(d)
 fn copy_ob_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_backward(d, s, n)
 
+
 @kernel(copy_no, 9..63)
 @returns(d)
 fn copy_no_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_fwd<H64, true, false>(d, s, n)
+
 
 when isa >= avx2:
     @kernel(copy_no, 9..63)
     @returns(d)
     fn copy_no_nt2(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
         return copy_fwd<H64, true, true>(d, s, n)
+
 
 @export_c(str_memcpy)
 @returns(d)
@@ -226,6 +248,7 @@ fn str_memcpy(d: *mut void, s: *void, n: usize) -> *mut void:
         return
 
     tail str_table.memcpy(d, s, n)
+
 
 @export_c(str_memmove)
 @returns(d)

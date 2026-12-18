@@ -1,5 +1,6 @@
 # strpbrk.
 
+
 @export_c(str_strpbrk)
 fn str_strpbrk(s: cstr, set: cstr) -> ?*mut u8:
     p = s + str_strcspn(s, set)

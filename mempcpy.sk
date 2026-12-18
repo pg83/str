@@ -1,8 +1,10 @@
 # mempcpy.
 
+
 @noinline
 fn mempcpy_large(d: *mut void, s: *void, n: usize) -> *mut void:
     return (*mut u8)(str_memcpy(d, s, n)) + n
+
 
 @export_c(str_mempcpy)
 fn str_mempcpy(d: *mut void, s: *void, n: usize) -> *mut void:

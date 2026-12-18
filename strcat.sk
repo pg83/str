@@ -1,5 +1,6 @@
 # strcat / strncat across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+
 when isa < avx2:
     @returns(dst)
     kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
@@ -12,12 +13,14 @@ elif isa == avx2:
         str_table.strcpy_long(e, s, a)
         return dst
 
+
     @noinline
     @returns(dst)
     fn strcat_long(dst: *mut u8, a: *u8, src: cstr) -> *mut u8:
         e = dst + str_table.strlen_tail(a, dst)
         str_strcpy(e, src)
         return dst
+
 
     @noinline
     @returns(dst)
@@ -32,18 +35,20 @@ elif isa == avx2:
         else:
             a += 32
 
-            step a += 32 for 4:
-                m = load_aligned<v32>(a).eq(0).movemask()
+            unroll for _ in 0..4:
+                step a += 32:
+                    m = load_aligned<v32>(a).eq(0).movemask()
 
-                if m:
-                    e = (*mut u8)(a) + ctz(m)
-                    goto copy
+                    if m:
+                        e = (*mut u8)(a) + ctz(m)
+                        goto copy
 
             tail strcat_long(dst, a, src)
 
         label copy:
         str_strcpy(e, src)
         return dst
+
 
     @returns(dst)
     kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
@@ -62,12 +67,13 @@ elif isa == avx2:
             else:
                 a = align_down(d, 32) + 32
 
-                step a += 32 for 4:
-                    m = load_aligned<v32>(a).eq(z).movemask()
+                unroll for _ in 0..4:
+                    step a += 32:
+                        m = load_aligned<v32>(a).eq(z).movemask()
 
-                    if m:
-                        e = (*mut u8)(a) + ctz(m)
-                        goto copy
+                        if m:
+                            e = (*mut u8)(a) + ctz(m)
+                            goto copy
 
                 tail strcat_long(dst, a, s)
 
@@ -79,18 +85,20 @@ elif isa == avx2:
             store(e, x0)
             sa = align_down(s, 32) + 32
 
-            step sa += 32 for 3:
-                y = load_aligned<v32>(sa)
-                m2 = y.eq(z).movemask()
+            unroll for _ in 0..3:
+                step sa += 32:
+                    y = load_aligned<v32>(sa)
+                    m2 = y.eq(z).movemask()
 
-                if m2:
-                    n = (sa - s) + usize(ctz(m2)) + 1
-                    assume(span(s, n))
-                    assume(n >= 32)
-                    store(e + n - 32, load<v32>(s + n - 32))
-                    return dst
+                    if m2:
+                        n = (sa - s) + usize(ctz(m2)) + 1
 
-                store(e + (sa - s), y)
+                        where span(s, n), n >= 32:
+                            store(e + n - 32, load<v32>(s + n - 32))
+
+                        return dst
+
+                    store(e + (sa - s), y)
 
             tail strcat_copy_long(dst, e, s, sa)
 
@@ -101,6 +109,7 @@ else:
     fn simd_strcat_long(dst: *mut u8, src: cstr) -> *mut u8:
         str_strcpy(dst + str_strlen(dst), src)
         return dst
+
 
     @returns(dst)
     kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
@@ -118,10 +127,12 @@ else:
 
         tail simd_strcat_long(dst, src)
 
+
 @export_c(str_strcat)
 @returns(d)
 fn str_strcat(d: *mut u8, s: cstr) -> *mut u8:
     tail str_table.strcat(d, s)
+
 
 @export_c(str_strncat)
 @returns(d)

@@ -1,5 +1,6 @@
 # strtok / strtok_r tokenizers and shared token-split helper.
 
+
 inline split_token(s: *mut u8, sep: cstr, save: *mut ?*mut u8) -> *mut u8:
     e = s + str_strcspn(s, sep)
 
@@ -10,6 +11,7 @@ inline split_token(s: *mut u8, sep: cstr, save: *mut ?*mut u8) -> *mut u8:
         *save = null
 
     return s
+
 
 @export_c(str_strtok_r)
 fn str_strtok_r(src: ?*mut u8, sep: cstr, last: *mut ?*mut u8) -> ?*mut u8:
@@ -30,8 +32,10 @@ fn str_strtok_r(src: ?*mut u8, sep: cstr, last: *mut ?*mut u8) -> ?*mut u8:
 
     return split_token(s, sep, last)
 
+
 when not defined(STR_SHARED):
     var strtok_last: ?*mut u8
+
 
     @export_c(str_strtok)
     fn str_strtok(s: ?*mut u8, sep: cstr) -> ?*mut u8:

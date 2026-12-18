@@ -1,5 +1,6 @@
 # strcpy across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+
 spec strcpy(dst: *mut noalias u8, src: *noalias u8) -> dst:
     i: usize = 0
 
@@ -12,6 +13,7 @@ spec strcpy(dst: *mut noalias u8, src: *noalias u8) -> dst:
 
         i += 1
 
+
 inline strcpy_page16(d: *mut u8, s: *u8) -> *mut u8:
     a = align_down(s, 16)
     m = zero_mask16(load_aligned<v16>(a)) >> (usize(s) & 15)
@@ -22,6 +24,7 @@ inline strcpy_page16(d: *mut u8, s: *u8) -> *mut u8:
 
     tail str_table.strcpy_long(d, s, a + 16)
 
+
 when isa.EVEX:
     inline mstore_copy<T>(d: *mut u8, s: *u8, n: usize):
         likely if in_page(d, T.BYTES):
@@ -30,6 +33,7 @@ when isa.EVEX:
         else:
             k = ~low_mask<T>(T.BYTES - n)
             mstore(d + n - T.BYTES, k, mload<T>(s + n - T.BYTES, k))
+
 
 when isa < avx2:
     @returns(d)
@@ -42,8 +46,9 @@ when isa < avx2:
             copy_small(d, s, (a - s) + usize(ctz(m)) + 1)
             return pin(d)
 
-        assume(span(s, 16))
-        store(d, load<v16>(s))
+        where span(s, 16):
+            store(d, load<v16>(s))
+
         off = a - s
 
         loop:
@@ -58,133 +63,141 @@ when isa < avx2:
                 break
 
         nul = a + ctz(m)
-        assume(in_page(nul - 15, 16))
-        store(d + (nul - s) - 15, load<v16>(nul - 15))
+
+        where in_page(nul - 15, 16):
+            store(d + (nul - s) - 15, load<v16>(nul - 15))
+
         return pin(d)
 elif W == 32:
     inline zmask32(x: v32) -> m32:
         return (x == 0).bits()
+
 
     @returns(d)
     kernel strcpy_long(d: *mut u8, s: *u8, pa: *u8) -> *mut void:
         a = pa
 
         if usize(a) & 31:
-            assume(aligned(a, 16))
-            m16 = zero_mask16(load_aligned<v16>(a))
+            where aligned(a, 16):
+                m16 = zero_mask16(load_aligned<v16>(a))
 
-            if m16:
-                copy_small(d, s, (a - s) + usize(ctz(m16)) + 1)
-                return d
+                if m16:
+                    copy_small(d, s, (a - s) + usize(ctz(m16)) + 1)
+                    return d
 
             a += 16
 
-        assume(aligned(a, 32))
-        x = load_aligned<v32>(a)
-        m: m32 = zmask32(x)
-
-        if m:
-            n = (a - s) + usize(ctz(m)) + 1
-
-            if n <= 32:
-                copy_small(d, s, n)
-            else:
-                assume(span(s, n))
-                off: usize = 0
-
-                step off += 32 while off + 32 < n:
-                    store(d + off, load<v32>(s + off))
-
-                store(d + n - 32, load<v32>(s + n - 32))
-
-            return d
-
-        off: usize = 0
-
-        step off += 32 while off < (a - s):
-            assume(in_page(s + off, 32))
-            store(d + off, load<v32>(s + off))
-
-        off = a - s
-
-        loop:
-            store(d + off, x)
-            a += 32
-            off += 32
-
-            if (usize(a) & 127) == 0:
-                break
-
+        where aligned(a, 32):
             x = load_aligned<v32>(a)
-            m = zmask32(x)
+            m: m32 = zmask32(x)
 
             if m:
-                goto last
+                n = (a - s) + usize(ctz(m)) + 1
 
-        when isa == avx2:
-            px = load_aligned<pack4>(a)
-            m = px.min_reduce().eq(0).movemask()
+                if n <= 32:
+                    copy_small(d, s, n)
+                else:
+                    where span(s, n):
+                        off: usize = 0
 
-            while not m:
-                py = load_aligned<pack4>(a + 128)
-                m = py.min_reduce().eq(0).movemask()
-                store(d + off, px)
-                a += 128
-                off += 128
+                        while off + 32 < n:
+                            step off += 32:
+                                store(d + off, load<v32>(s + off))
 
-                if m:
-                    px = py
-                    break
+                        store(d + n - 32, load<v32>(s + n - 32))
 
-                px = load_aligned<pack4>(a + 128)
-                m = px.min_reduce().eq(0).movemask()
-                store(d + off, py)
-                a += 128
-                off += 128
+                return d
 
-            unroll for j in 0..3:
-                mj = px[j].eq(0).movemask()
+            off: usize = 0
 
-                if mj:
-                    m = mj
-                    goto last
+            while off < (a - s):
+                step off += 32:
+                    where in_page(s + off, 32):
+                        store(d + off, load<v32>(s + off))
 
-                store(d + off, px[j])
+            off = a - s
+
+            loop:
+                store(d + off, x)
                 a += 32
                 off += 32
-        else:
-            loop:
-                p4 = load_aligned<pack4>(a)
 
-                if p4.any_zero():
-                    unroll for j in 0..3:
-                        m = p4[j].zero_mask()
+                if (usize(a) & 127) == 0:
+                    break
 
-                        if m:
-                            goto last
+                x = load_aligned<v32>(a)
+                m = zmask32(x)
 
-                        store(d + off, p4[j])
-                        a += 32
-                        off += 32
-
-                    m = p4[3].zero_mask()
+                if m:
                     goto last
 
-                store(d + off, p4)
-                a += 128
-                off += 128
+            when isa == avx2:
+                px = load_aligned<pack4>(a)
+                m = px.min_reduce().eq(0).movemask()
 
-        label last:
-        nul = a + ctz(m)
-        assume(in_page(nul - 31, 32))
-        store(d + (nul - s) - 31, load<v32>(nul - 31))
-        return d
+                while not m:
+                    py = load_aligned<pack4>(a + 128)
+                    m = py.min_reduce().eq(0).movemask()
+                    store(d + off, px)
+                    a += 128
+                    off += 128
+
+                    if m:
+                        px = py
+                        break
+
+                    px = load_aligned<pack4>(a + 128)
+                    m = px.min_reduce().eq(0).movemask()
+                    store(d + off, py)
+                    a += 128
+                    off += 128
+
+                unroll for j in 0..3:
+                    mj = px[j].eq(0).movemask()
+
+                    if mj:
+                        m = mj
+                        goto last
+
+                    store(d + off, px[j])
+                    a += 32
+                    off += 32
+            else:
+                loop:
+                    p4 = load_aligned<pack4>(a)
+
+                    if p4.any_zero():
+                        unroll for j in 0..3:
+                            m = p4[j].zero_mask()
+
+                            if m:
+                                goto last
+
+                            store(d + off, p4[j])
+                            a += 32
+                            off += 32
+
+                        m = p4[3].zero_mask()
+                        goto last
+
+                    store(d + off, p4)
+                    a += 128
+                    off += 128
+
+            label last:
+            nul = a + ctz(m)
+
+            where in_page(nul - 31, 32):
+                store(d + (nul - s) - 31, load<v32>(nul - 31))
+
+            return d
 else:
     inline copy_le128(d: *mut u8, s: *u8, n: usize):
         if n <= 64:
             mstore_copy<v64>(d, s, n)
         else:
             copy_pair<v64>(d, s, n)
+
 
     @returns(d)
     kernel strcpy_long(d: *mut u8, s: *u8, known: *u8) -> *mut void:
@@ -198,10 +211,10 @@ else:
             if n <= 128:
                 copy_le128(d, s, n)
             else:
-                assume(span(s, n))
-                store(d, load<v64>(s))
-                store(d + 64, load<v64>(s + 64))
-                store(d + n - 64, load<v64>(s + n - 64))
+                where span(s, n):
+                    store(d, load<v64>(s))
+                    store(d + 64, load<v64>(s + 64))
+                    store(d + n - 64, load<v64>(s + n - 64))
 
             return d
 
@@ -214,26 +227,28 @@ else:
                 copy_le128(d, s, (a - s) + usize(ctz(m)) + 1)
                 return d
 
-            assume(span(s, 64))
-            store(d, load<v64>(s))
+            where span(s, 64):
+                store(d, load<v64>(s))
         else:
             off: usize = 0
 
-            step off += 64 while off < (a - s):
-                assume(in_page(s + off, 64))
-                store(d + off, load<v64>(s + off))
+            while off < (a - s):
+                step off += 64:
+                    where in_page(s + off, 64):
+                        store(d + off, load<v64>(s + off))
 
         store(d + (a - s), x)
         a += 64
 
-        step a += 64 until aligned(a, 256):
-            x = load_aligned<v64>(a)
-            m = x.zero_mask()
+        until aligned(a, 256):
+            step a += 64:
+                x = load_aligned<v64>(a)
+                m = x.zero_mask()
 
-            if m:
-                goto last
+                if m:
+                    goto last
 
-            store(d + (a - s), x)
+                store(d + (a - s), x)
 
         loop:
             p4 = load_aligned<pack4>(a)
@@ -258,9 +273,12 @@ else:
 
         label last:
         nul = a + ctz(m)
-        assume(in_page(nul - 63, 64))
-        store(d + (nul - s) - 63, load<v64>(nul - 63))
+
+        where in_page(nul - 63, 64):
+            store(d + (nul - s) - 63, load<v64>(nul - 63))
+
         return d
+
 
 when isa < avx2:
     @returns(dst)
@@ -284,24 +302,28 @@ elif isa == avx2:
 
             return d
 
-        assume(span(s, 32))
-        store(d, load<v32>(s))
+        where span(s, 32):
+            store(d, load<v32>(s))
+
         store(d + (a - s), y)
 
-        step a += 32 for 2:
-            y = load_aligned<v32>(a + 32)
-            m = y.eq(0).movemask()
+        unroll for _ in 0..2:
+            step a += 32:
+                y = load_aligned<v32>(a + 32)
+                m = y.eq(0).movemask()
 
-            if m:
-                n = (a + 32 - s) + usize(ctz(m)) + 1
-                assume(span(s, n))
-                assume(n >= 32)
-                store(d + n - 32, load<v32>(s + n - 32))
-                return d
+                if m:
+                    n = (a + 32 - s) + usize(ctz(m)) + 1
 
-            store(d + (a + 32 - s), y)
+                    where span(s, n), n >= 32:
+                        store(d + n - 32, load<v32>(s + n - 32))
+
+                    return d
+
+                store(d + (a + 32 - s), y)
 
         tail str_table.strcpy_long(d, s, a + 32)
+
 
     inline strcpy_tiny(d: *mut u8, s: *u8) -> bool:
         left = page_left(s)
@@ -319,11 +341,12 @@ elif isa == avx2:
 
                 if m2:
                     len = 16 + usize(ctz(m2))
-                    assume(span(s, len + 1))
-                    assume(len >= 16)
-                    t = load<v16>(s + len - 15)
-                    store(d, x0)
-                    store(d + len - 15, t)
+
+                    where span(s, len + 1), len >= 16:
+                        t = load<v16>(s + len - 15)
+                        store(d, x0)
+                        store(d + len - 15, t)
+
                     return true
             else:
                 a16 = align_down(s, 32) + 16
@@ -341,6 +364,7 @@ elif isa == avx2:
 
         return false
 
+
     @returns(dst)
     kernel strcpy(dst: *mut u8, src: cstr) -> *mut u8:
         likely if strcpy_tiny(dst, src):
@@ -352,6 +376,7 @@ else:
     @returns(d)
     fn simd_strcpy_long_tail(d: *mut u8, s: *u8) -> *mut void:
         return strcpy_page16(d, s)
+
 
     @returns(dst)
     kernel strcpy(dst: *mut u8, src: cstr) -> *mut u8:
@@ -374,18 +399,20 @@ else:
             store(d, v)
             a = align_down(s, W) + W
 
-            step a += W for 3:
-                y = load_aligned(a)
-                my = y.testn_mask(y)
+            unroll for _ in 0..3:
+                step a += W:
+                    y = load_aligned(a)
+                    my = y.testn_mask(y)
 
-                if my:
-                    n = (a - s) + usize(ctz(my)) + 1
-                    assume(span(s, n))
-                    assume(n >= W)
-                    store(d + n - W, load(s + n - W))
-                    return dst
+                    if my:
+                        n = (a - s) + usize(ctz(my)) + 1
 
-                store(d + (a - s), y)
+                        where span(s, n), n >= W:
+                            store(d + n - W, load(s + n - W))
+
+                        return dst
+
+                    store(d + (a - s), y)
 
             tail str_table.strcpy_long(d, s, a)
 
@@ -399,6 +426,7 @@ else:
                     return dst
 
         tail simd_strcpy_long_tail(d, s)
+
 
 @export_c(str_strcpy)
 @returns(d)

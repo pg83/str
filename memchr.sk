@@ -1,5 +1,6 @@
 # memchr, chr size-class kernels, and shared bounded byte-scan helper across all ISAs.
 
+
 spec memchr(p: *void, c: i32, n: usize) -> *mut void:
     s: *u8 = p
     target = u8(c)
@@ -13,8 +14,10 @@ spec memchr(p: *void, c: i32, n: usize) -> *mut void:
 
     return null
 
+
 inline simd_found_before(r: *u8, end: *u8) -> *mut void:
     return select(r < end, (*mut void)(r), null)
+
 
 inline scan_hit<R, const is_chr: bool>(s: *u8, i: usize, n: usize) -> R:
     when is_chr:
@@ -22,17 +25,20 @@ inline scan_hit<R, const is_chr: bool>(s: *u8, i: usize, n: usize) -> R:
     else:
         return min(i, n)
 
+
 inline scan_miss<R, const is_chr: bool>(n: usize) -> R:
     when is_chr:
         return null
     else:
         return n
 
+
 inline scan_eq<const is_chr: bool>(x: vec, v: vec) -> mask:
     when is_chr:
         return x == v
     else:
         return x == 0
+
 
 inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R:
     if not n:
@@ -127,20 +133,23 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
             off = a - s
 
             likely if n - off > 4 * W:
-                step a += W for 4:
-                    if i = first(load_aligned(a) == 0):
-                        return (a - s) + i
+                unroll for _ in 0..4:
+                    step a += W:
+                        if i = first(load_aligned(a) == 0):
+                            return (a - s) + i
 
                 tail str_table.strnlen_large(s, a - 32, n)
 
-            step a += W for 4:
-                if i = first(load_aligned(a) == 0):
-                    return min((a - s) + i, n)
+            unroll for _ in 0..4:
+                step a += W:
+                    if i = first(load_aligned(a) == 0):
+                        return min((a - s) + i, n)
 
-                if (a - s) + W >= n:
-                    return n
+                    if (a - s) + W >= n:
+                        return n
 
             return n
+
 
 when isa < avx2:
     @kernel(chr, 4..63)
@@ -150,28 +159,30 @@ when isa < avx2:
         end = s + n
         a = align_down(s + 32, 16)
 
-        step a += 16 while (usize(a) & 63) != 0 and end - a >= 16:
-            if i = first(load_aligned<v16>(a) == v):
-                return (*mut void)(a + i)
+        while (usize(a) & 63) != 0 and end - a >= 16:
+            step a += 16:
+                if i = first(load_aligned<v16>(a) == v):
+                    return (*mut void)(a + i)
 
         last = a + ((end - a) & ~63usize)
 
-        step a += 64 while a != last:
-            e = load_aligned<pack4>(a).eq(v)
+        while a != last:
+            step a += 64:
+                e = load_aligned<pack4>(a).eq(v)
 
-            if e.or_reduce().movemask():
-                m = u64(e[0].movemask()) | (u64(e[1].movemask()) << 16) | (u64(e[2].movemask()) << 32) | (u64(e[3].movemask()) << 48)
-                return (*mut void)(a + ctz(m))
+                if e.or_reduce().movemask():
+                    m = u64(e[0].movemask()) | (u64(e[1].movemask()) << 16) | (u64(e[2].movemask()) << 32) | (u64(e[3].movemask()) << 48)
+                    return (*mut void)(a + ctz(m))
 
-        step a += 16 while end - a >= 16:
-            if i = first(load_aligned<v16>(a) == v):
-                return (*mut void)(a + i)
+        while end - a >= 16:
+            step a += 16:
+                if i = first(load_aligned<v16>(a) == v):
+                    return (*mut void)(a + i)
 
         if a < end:
-            assume(in_page(end - 16, 16))
-
-            if i = first((load<v16>(end - 16) == v).after(16 - (end - a))):
-                return (*mut void)(a + i)
+            where in_page(end - 16, 16):
+                if i = first((load<v16>(end - 16) == v).after(16 - (end - a))):
+                    return (*mut void)(a + i)
 
         return null
 else:
@@ -193,32 +204,36 @@ else:
 
             a += W
 
-        step a += W while (usize(a) & (4 * W - 1)) != 0 and a < end:
-            if i = first(load_aligned(a) == v):
-                return simd_found_before(a + i, end)
-
-        step a += 4 * W while a < end:
-            when isa == avx2:
-                e = load_aligned<pack4>(a).eq(v)
-
-                if e.or_reduce().movemask():
-                    unroll for j in 0..3:
-                        mj = e[j].movemask()
-
-                        if mj:
-                            return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
-
-                    return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
-            else:
-                x = load_aligned<pack4>(a) ^ v
-
-                if i = first(x == 0):
+        while (usize(a) & (4 * W - 1)) != 0 and a < end:
+            step a += W:
+                if i = first(load_aligned(a) == v):
                     return simd_found_before(a + i, end)
+
+        while a < end:
+            step a += 4 * W:
+                when isa == avx2:
+                    e = load_aligned<pack4>(a).eq(v)
+
+                    if e.or_reduce().movemask():
+                        unroll for j in 0..3:
+                            mj = e[j].movemask()
+
+                            if mj:
+                                return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
+
+                        return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
+                else:
+                    x = load_aligned<pack4>(a) ^ v
+
+                    if i = first(x == 0):
+                        return simd_found_before(a + i, end)
 
         return null
 
+
 kernel memchr(p: *void, c: i32, n: usize) -> *mut void:
     return find_byte_bounded<*mut void, true>(p, u8(c), n)
+
 
 @export_c(str_memchr)
 fn str_memchr(s: *void, c: i32, n: usize) -> *mut void:

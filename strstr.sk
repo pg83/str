@@ -1,5 +1,6 @@
 # strstr / memmem substring search with SIMD fast paths and Two-Way fallback.
 
+
 fn maximal_suffix(n: *u8, l: usize, rev: bool) -> (usize, usize):
     a: usize = 0
     b: usize = 1
@@ -27,6 +28,7 @@ fn maximal_suffix(n: *u8, l: usize, rev: bool) -> (usize, usize):
             p = 1
 
     return (a, p)
+
 
 @noinline
 fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
@@ -97,23 +99,27 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
         h += p
         mem = mem0
 
+
 const CANDIDATE: usize = 8
 const BUDGET: usize = 256
+
 
 inline memmem_scalar_scan(h_in: *u8, last: *u8, n: *u8, off: usize, n0: u8, nlast: u8) -> ?*u8:
     h = h_in
 
-    step h += 1 while h <= last:
-        if h[0] == n0 and h[off] == nlast:
-            j: usize = 1
+    while h <= last:
+        step h += 1:
+            if h[0] == n0 and h[off] == nlast:
+                j: usize = 1
 
-            while j < off and h[j] == n[j]:
-                j += 1
+                while j < off and h[j] == n[j]:
+                    j += 1
 
-            if j == off:
-                return h
+                if j == off:
+                    return h
 
     return null
+
 
 @export_c(str_memmem)
 fn str_memmem(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut void:
@@ -140,38 +146,43 @@ fn str_memmem(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut void:
     last_v = splat<v16>(i8(n[off]))
     work: usize = 0
 
-    step h += 16 while last - h >= 15:
-        assume(in_page(h, 16))
-        assume(in_page(h + off, 16))
-        m = (load<v16>(h).eq(first_v) & load<v16>(h + off).eq(last_v)).movemask()
+    while last - h >= 15:
+        step h += 16:
+            m: u32
 
-        if m:
-            while m:
-                p = h + usize(ctz(m))
-                j: usize = 1
+            where in_page(h, 16), in_page(h + off, 16):
+                m = (load<v16>(h).eq(first_v) & load<v16>(h + off).eq(last_v)).movemask()
 
-                while j < off and p[j] == n[j]:
-                    j += 1
+            if m:
+                while m:
+                    p = h + usize(ctz(m))
+                    j: usize = 1
 
-                if j == off:
-                    return (*mut void)(p)
+                    while j < off and p[j] == n[j]:
+                        j += 1
 
-                work += CANDIDATE + j
-                m &= m - 1
+                    if j == off:
+                        return (*mut void)(p)
 
-            if work > ((h + 16) - start) + BUDGET:
-                tail (*mut void)(two_way(h + 16, last + off + 1, n, off + 1, false))
+                    work += CANDIDATE + j
+                    m &= m - 1
+
+                if work > ((h + 16) - start) + BUDGET:
+                    tail (*mut void)(two_way(h + 16, last + off + 1, n, off + 1, false))
 
     return (*mut void)(memmem_scalar_scan(h, last, n, off, n[0], n[off]))
+
 
 @noinline
 fn strstr_chr(h: *u8, c: u8) -> ?*u8:
     p = h + str_table.strcspn_1(h, h, c)
     return select(*p, p, null)
 
+
 @noinline
 fn strstr_two_way(h: *u8, n: cstr) -> ?*u8:
     tail two_way(h, h, n, str_strlen(n), true)
+
 
 inline strstr_match_tail(p: *u8, n: *u8, work: *mut usize) -> i32:
     n2 = n[2]
@@ -196,6 +207,7 @@ inline strstr_match_tail(p: *u8, n: *u8, work: *mut usize) -> i32:
     *work += CANDIDATE
     return 0
 
+
 inline strstr_drain_mask(h: *u8, n: *u8, m_in: u32, work: *mut usize) -> (bool, ?*u8):
     m = m_in
 
@@ -214,9 +226,12 @@ inline strstr_drain_mask(h: *u8, n: *u8, m_in: u32, work: *mut usize) -> (bool, 
 
     return (false, null)
 
-inline strstr_mask16(p: *u8, first_v: v16, second_v: v16, zero_v: v16) -> u32 where in_page(p, 17):
-    hv = load<v16>(p)
-    return ((hv.eq(first_v) & load<v16>(p + 1).eq(second_v)) | hv.eq(zero_v)).movemask()
+
+inline strstr_mask16(p: *u8, first_v: v16, second_v: v16, zero_v: v16) -> u32:
+    where in_page(p, 17):
+        hv = load<v16>(p)
+        return ((hv.eq(first_v) & load<v16>(p + 1).eq(second_v)) | hv.eq(zero_v)).movemask()
+
 
 @export_c(str_strstr)
 fn str_strstr(hay: cstr, needle: cstr) -> ?*mut u8:

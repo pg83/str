@@ -1,5 +1,6 @@
 # memcmp and cmp size-class kernels across SSE2, AVX2, EVEX-256, and EVEX-512.
 
+
 spec memcmp(pa: *void, pb: *void, n: usize) -> i32:
     a: *u8 = pa
     b: *u8 = pb
@@ -13,16 +14,20 @@ spec memcmp(pa: *void, pb: *void, n: usize) -> i32:
 
     return 0
 
+
 inline ne_mask16(a: v16, b: v16) -> u32:
     return a.eq(b).movemask() ^ 0xffff
 
+
 inline memcmp_answer(a: *u8, b: *u8, m: u64, n: usize) -> i32:
     return byte_diff(a, b, usize(ctz(m | (1u64 << (n - 1)))))
+
 
 inline memcmp_answer2(a: *u8, b: *u8, lo: u64, hi: u64, n: usize) -> i32:
     lo_i = usize(ctz(lo | (1u64 << 63)))
     hi_i = n - 64 + usize(ctz(hi | (1u64 << 63)))
     return byte_diff(a, b, select(lo, lo_i, hi_i))
+
 
 inline memcmp_le16(a: *u8[n], b: *u8[n], n: usize) -> i32:
     if both_in_page(a, b, 16):
@@ -34,99 +39,107 @@ inline memcmp_le16(a: *u8[n], b: *u8[n], n: usize) -> i32:
 
     return 0
 
-inline memcmp_17_32(a: *u8[n], b: *u8[n], n: usize) -> i32 where n >= 16:
-    m = u64(ne_mask16(load<v16>(a), load<v16>(b))) | (u64(ne_mask16(load<v16>(a + n - 16), load<v16>(b + n - 16))) << (n - 16))
-    return memcmp_answer(a, b, m, n)
+
+inline memcmp_17_32(a: *u8[n], b: *u8[n], n: usize) -> i32:
+    where n >= 16:
+        m = u64(ne_mask16(load<v16>(a), load<v16>(b))) | (u64(ne_mask16(load<v16>(a + n - 16), load<v16>(b + n - 16))) << (n - 16))
+        return memcmp_answer(a, b, m, n)
+
 
 when isa < evex512:
     inline ne_mask32(a: *u8, b: *u8) -> u64:
-        when isa < avx2:
-            assume(both_in_page(a, b, 32))
-            return u64(ne_mask16(load<v16>(a), load<v16>(b))) | (u64(ne_mask16(load<v16>(a + 16), load<v16>(b + 16))) << 16)
-        else:
-            assume(both_in_page(a, b, 32))
-            return u64((load<v32>(a) != load<v32>(b)).bits())
+        where both_in_page(a, b, 32):
+            when isa < avx2:
+                return u64(ne_mask16(load<v16>(a), load<v16>(b))) | (u64(ne_mask16(load<v16>(a + 16), load<v16>(b + 16))) << 16)
+            else:
+                return u64((load<v32>(a) != load<v32>(b)).bits())
+
 
 inline ne_mask64(a: *u8, b: *u8) -> u64:
     when isa == evex512:
-        assume(both_in_page(a, b, 64))
-        return (load<v64>(a) != load<v64>(b)).bits()
+        where both_in_page(a, b, 64):
+            return (load<v64>(a) != load<v64>(b)).bits()
     else:
         return ne_mask32(a, b) | (ne_mask32(a + 32, b + 32) << 32)
 
+
 inline cmp_vec(a: *u8, b: *u8, off: usize) -> ?i32:
-    assume(both_in_page(a + off, b + off, W))
-    m: mask
+    where both_in_page(a + off, b + off, W):
+        m: mask
 
-    when isa.EVEX:
-        m = load(a + off) != load(b + off)
-    else:
-        m = (load(a + off) == load(b + off)).clear()
+        when isa.EVEX:
+            m = load(a + off) != load(b + off)
+        else:
+            m = (load(a + off) == load(b + off)).clear()
 
-    if i = first(m):
-        return some(byte_diff(a, b, off + i))
-
-    return none
-
-inline load_pack4<const aligned: bool>(p: *u8) -> pack4:
-    when aligned:
-        assume(aligned(p, W))
-        return load_aligned<pack4>(p)
-    else:
-        assume(in_page(p, 4 * W))
-        return load<pack4>(p)
-
-when isa == avx2:
-    inline cmp_pack4_ptrs<const aligned: bool>(a: *u8, b: *u8, pa: *u8, pb: *u8) -> ?i32:
-        assume(in_page(pb, 4 * W))
-        e = load_pack4<aligned>(pa).eq(load<pack4>(pb))
-        m = e.and_reduce().movemask() + 1
-
-        if m:
-            base = pa - a
-
-            unroll for j in 0..3:
-                mj = e[j].movemask() + 1
-
-                if mj:
-                    return some(byte_diff(a, b, base + j * 32 + usize(ctz(mj))))
-
-            return some(byte_diff(a, b, base + 96 + usize(ctz(m))))
+        if i = first(m):
+            return some(byte_diff(a, b, off + i))
 
         return none
 
-when isa >= avx2:
-    inline cmp_pack4<const aligned: bool>(a: *u8, b: *u8, off: usize) -> ?i32:
-        assume(in_page(b + off, 4 * W))
 
-        when isa == avx2:
-            e = load_pack4<aligned>(a + off).eq(load<pack4>(b + off))
+inline load_pack4<const aligned: bool>(p: *u8) -> pack4:
+    when aligned:
+        where aligned(p, W):
+            return load_aligned<pack4>(p)
+    else:
+        where in_page(p, 4 * W):
+            return load<pack4>(p)
+
+
+when isa == avx2:
+    inline cmp_pack4_ptrs<const aligned: bool>(a: *u8, b: *u8, pa: *u8, pb: *u8) -> ?i32:
+        where in_page(pb, 4 * W):
+            e = load_pack4<aligned>(pa).eq(load<pack4>(pb))
             m = e.and_reduce().movemask() + 1
 
             if m:
+                base = pa - a
+
                 unroll for j in 0..3:
                     mj = e[j].movemask() + 1
 
                     if mj:
-                        return some(byte_diff(a, b, off + j * 32 + usize(ctz(mj))))
+                        return some(byte_diff(a, b, base + j * 32 + usize(ctz(mj))))
 
-                return some(byte_diff(a, b, off + 96 + usize(ctz(m))))
-        else:
-            x = load_pack4<aligned>(a + off) ^ load<pack4>(b + off)
+                return some(byte_diff(a, b, base + 96 + usize(ctz(m))))
 
-            if i = first(x != 0):
-                return some(byte_diff(a, b, off + i))
+            return none
 
-        return none
+
+when isa >= avx2:
+    inline cmp_pack4<const aligned: bool>(a: *u8, b: *u8, off: usize) -> ?i32:
+        where in_page(b + off, 4 * W):
+            when isa == avx2:
+                e = load_pack4<aligned>(a + off).eq(load<pack4>(b + off))
+                m = e.and_reduce().movemask() + 1
+
+                if m:
+                    unroll for j in 0..3:
+                        mj = e[j].movemask() + 1
+
+                        if mj:
+                            return some(byte_diff(a, b, off + j * 32 + usize(ctz(mj))))
+
+                    return some(byte_diff(a, b, off + 96 + usize(ctz(m))))
+            else:
+                x = load_pack4<aligned>(a + off) ^ load<pack4>(b + off)
+
+                if i = first(x != 0):
+                    return some(byte_diff(a, b, off + i))
+
+            return none
+
 
 @kernel(cmp, 7..63)
 fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
     when isa < avx2:
         i: usize = 0
 
-        step i += 16 while i + 16 < n:
-            if diff = cmp_vec(a, b, i):
-                return diff
+        while i + 16 < n:
+            step i += 16:
+                if diff = cmp_vec(a, b, i):
+                    return diff
 
         if diff = cmp_vec(a, b, n - 16):
             return diff
@@ -156,20 +169,23 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
                 end = a + n - 4 * W
 
                 @iv(separate)
-                step pa += 4 * W, pb += 4 * W while pa < end:
-                    if diff = cmp_pack4_ptrs<true>(a, b, pa, pb):
-                        return diff
+                while pa < end:
+                    step pa += 4 * W, pb += 4 * W:
+                        if diff = cmp_pack4_ptrs<true>(a, b, pa, pb):
+                            return diff
             else:
                 i = 64 - (usize(a) & (W - 1))
 
-                step i += 4 * W while i + 4 * W < n:
-                    if diff = cmp_pack4<true>(a, b, i):
-                        return diff
+                while i + 4 * W < n:
+                    step i += 4 * W:
+                        if diff = cmp_pack4<true>(a, b, i):
+                            return diff
 
         if diff = cmp_pack4<false>(a, b, n - 4 * W):
             return diff
 
         return 0
+
 
 kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
     a: *u8 = pa
@@ -213,6 +229,7 @@ kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
         return byte_diff(a, b, usize(ctz(lo)))
 
     return call_regime(str_table.cmp, str_table.cmp_cut, a, b, n)
+
 
 @export_c(str_memcmp)
 fn str_memcmp(a: *void, b: *void, n: usize) -> i32:

@@ -783,6 +783,9 @@ class Lower:
                     self.store(self.local(d), val, d.type)
         elif k == 'assume':
             self.emit('assume', [self.cond_bit(s.args[0])])
+        elif k == 'where':
+            self.stmt(s.args[0])
+            self.stmt(s.args[1])
         elif k == 'expr':
             self.expr(s.args[0])
             if s.value is not None:
@@ -858,8 +861,8 @@ class Lower:
             c, body = s.args
             step = None
         else:
-            body, c = s.args
-            step = None
+            body, c, *rest = s.args
+            step = rest[0] if rest else None
         loop_body = self.new_block('loop.body')
         head = loop_body if k == 'do' else self.new_block('loop.head')
         latch, done = self.new_block('loop.latch'), self.new_block('loop.end')
@@ -881,6 +884,7 @@ class Lower:
         self.loops.pop()
         self.block = latch
         if k == 'do':
+            self.expr(step)
             self.cond(c, loop_body, done)
         else:
             self.expr(step)

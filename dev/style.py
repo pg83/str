@@ -12,7 +12,8 @@ ONE_LINE_FUNCTION = re.compile(r'^(?P<sig>[A-Za-z_][^;{}=]*\))\s*\{(?P<body>[^{}
 
 
 TOP_BLOCK_SK = re.compile(r'^(?:fn|inline|kernel|spec|export|struct|enum|when)\b')
-STARTS_CONTROL_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:if|for|while|until|loop|do|step|when|unroll\s+for)\b')
+FN_DEF_SK = re.compile(r'^\s*(?:fn|inline|kernel|spec|export)\b')
+STARTS_CONTROL_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:if|for|while|until|loop|do|step|where|when|unroll\s+for)\b')
 ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+|label\s+\w+:)')
 CONT_CHAIN_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:elif|else)\b')
 
@@ -232,7 +233,7 @@ def _is_do_while_tail(line):
 def format_sk(text):
     raw_lines = [line.expandtabs(4).rstrip() for line in text.split('\n')]
 
-    # Pass 1: collapse consecutive blanks, strip leading/trailing blanks,
+    # Pass 1: collapse blank runs to 1, strip leading/trailing blanks,
     # strip blanks right after `:` (block opener) or right before `elif`/`else`/do-`while`.
     out = []
     for i, line in enumerate(raw_lines):
@@ -246,8 +247,8 @@ def format_sk(text):
     while out and out[-1] == '':
         out.pop()
 
-    # Pass 2: blank lines around control blocks, after dedents (closing indented blocks),
-    # and before top-level definitions.
+    # Pass 2: insert 2 blank lines around top-level definitions and function defs,
+    # and 1 blank line around nested control blocks / after dedents.
     lines, out = out, []
     pdepth = 0
     prev_code_indent = 0
@@ -263,24 +264,32 @@ def format_sk(text):
         is_cont = bool(CONT_CHAIN_SK.match(line)) or _is_do_while_tail(line)
 
         if not in_parens and out:
-            # Blank line after closing an indented block (dedent) or after `do ... while cond`.
-            need_blank_before = False
-            if cur_ind < prev_code_indent and not is_cont:
-                need_blank_before = True
+            n_blanks = 0
+            if TOP_BLOCK_SK.match(line) or FN_DEF_SK.match(line):
+                n_blanks = 2
+            elif cur_ind == 0 and prev_code_indent > 0 and not is_cont:
+                n_blanks = 2
+            elif cur_ind < prev_code_indent and not is_cont:
+                n_blanks = 1
             elif prev_was_do_while and not is_cont:
-                need_blank_before = True
-            elif TOP_BLOCK_SK.match(line):
-                need_blank_before = True
+                n_blanks = 1
             elif cur_ind > 0 and STARTS_CONTROL_SK.match(line) and not _is_do_while_tail(line):
-                need_blank_before = True
+                n_blanks = 1
 
-            if need_blank_before:
+            if n_blanks:
                 k = len(out)
                 # Keep attached decorators, comments, and `label foo:` glued to the block they introduce.
                 while k > 0 and out[k - 1] != '' and _sk_indent(out[k - 1]) == cur_ind and ATTACHED_SK.match(out[k - 1]):
                     k -= 1
-                if k > 0 and out[k - 1] != '' and not out[k - 1].endswith(':'):
-                    out.insert(k, '')
+                # Count existing blank lines immediately before k.
+                b = k
+                while b > 0 and out[b - 1] == '':
+                    b -= 1
+                if b > 0 and not out[b - 1].endswith(':'):
+                    have = k - b
+                    if have < n_blanks:
+                        for _ in range(n_blanks - have):
+                            out.insert(k, '')
 
         out.append(line)
         pdepth = max(0, pdepth + _sk_paren_delta(line))
@@ -288,18 +297,33 @@ def format_sk(text):
             prev_code_indent = cur_ind
             prev_was_do_while = _is_do_while_tail(line)
 
-    # Final cleanup: no duplicate blank lines, no blank after `:` or before chain continuations.
+    # Final cleanup: no trailing/leading blanks, no blank right after `:` or before chain continuations,
+    # cap blank runs at 2 (before functions/top-level blocks) or 1 (elsewhere).
     final = []
-    for i, line in enumerate(out):
-        if line == '':
-            if not final or final[-1] == '' or final[-1].endswith(':'):
-                continue
-            nxt = next((l for l in out[i + 1:] if l != ''), '')
-            if CONT_CHAIN_SK.match(nxt) or _is_do_while_tail(nxt):
-                continue
-        final.append(line)
-    while final and final[-1] == '':
-        final.pop()
+    i = 0
+    while i < len(out):
+        if out[i] != '':
+            final.append(out[i])
+            i += 1
+            continue
+        j = i
+        while j < len(out) and out[j] == '':
+            j += 1
+        if final and j < len(out) and not final[-1].endswith(':'):
+            nxt = out[j]
+            if not CONT_CHAIN_SK.match(nxt) and not _is_do_while_tail(nxt):
+                # Allow 2 blank lines when the run precedes a top-level/function definition (or its attached @/#).
+                m = j
+                nxt_ind = _sk_indent(nxt)
+                while m < len(out) and out[m] != '' and _sk_indent(out[m]) == nxt_ind and ATTACHED_SK.match(out[m]):
+                    m += 1
+                want_two = (
+                    (m < len(out) and (TOP_BLOCK_SK.match(out[m]) or FN_DEF_SK.match(out[m])))
+                    or (nxt_ind == 0 and _sk_indent(final[-1]) > 0)
+                )
+                keep = min(j - i, 2 if want_two else 1)
+                final.extend([''] * keep)
+        i = j
     result = '\n'.join(final)
     return result + '\n' if result else '\n'
 

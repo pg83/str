@@ -106,6 +106,10 @@ class DiffGraph:
     def add_le_const(self, u, k):
         self.add_le(u, '0', int(k))
 
+    def invalidate(self, var):
+        """Remove all difference constraints touching var."""
+        self.edges = {k: v for k, v in self.edges.items() if k[0] != var and k[1] != var}
+
     def query_diff_le(self, u, v):
         """Return tightest proven upper bound c on (u - v), or None."""
         if u == v:
@@ -660,7 +664,7 @@ class CapabilityChecker:
             tok.error('aligned/stream store requires %d-byte alignment, pointer has %d-byte alignment' % (aligned_req, pf.align))
         if pf.kind == 'span' and pf.limit is not None and pf.off is not None:
             if not self._prove_span(pf, nbytes, env):
-                tok.error('write of %d bytes not proven within buffer span (add bounds check or assume)' % nbytes)
+                tok.error('write of %d bytes not proven within buffer span (add bounds check or where block)' % nbytes)
 
     def _apply_cap_fact(self, env, fact):
         kind = fact[0]
@@ -1120,7 +1124,7 @@ class CapabilityChecker:
                     e.token.error('cannot write through read-only pointer (declare as *mut ...)')
                 if pf.kind == 'span' and pf.limit is not None and pf.off is not None:
                     if not self._prove_span(pf, esz, env):
-                        e.token.error('indexed write not proven within buffer span (add bounds check or assume)')
+                        e.token.error('indexed write not proven within buffer span (add bounds check or where block)')
             elif lhs.kind == 'member':
                 self._check_expr(lhs.args[0], env)
             return
@@ -1146,6 +1150,38 @@ class CapabilityChecker:
             return
         for a in e.args:
             self._check_expr(a, env)
+
+    def _enter_step_vars(self, body_env, step_vars):
+        frozen = set(body_env.frozen)
+        # Compute alignment invariants & pairwise sync for step IVs.
+        by_delta = {}
+        for decl, op_str, delta_e in step_vars:
+            frozen.add(decl.name)
+            dc = const(delta_e)
+            if decl.name in body_env.ptrs:
+                pf = body_env.ptrs[decl.name]
+                step_al = _gcd_pow2(pf.align, dc) if dc is not None else 1
+                step_pg = min(step_al, 4096) if step_al >= 16 else 0
+                sym_off = LinExpr.var('iv:' + decl.name)
+                body_env.ptrs[decl.name] = replace(
+                    pf, off=sym_off, align=step_al, page=step_pg,
+                    cstr_live=pf.cstr_live,
+                )
+                if pf.off is not None and dc is not None:
+                    sign_d = dc if op_str == '+=' else -dc
+                    if sign_d > 0:
+                        self._add_lin_cmp(body_env, pf.off, sym_off, '<=')
+                    elif sign_d < 0:
+                        self._add_lin_cmp(body_env, sym_off, pf.off, '<=')
+                    by_delta.setdefault(sign_d, []).append((decl.name, pf))
+        # Link synchronized pointer IVs moving by the same step (e.g. dp, sp in memcpy).
+        for _, group in by_delta.items():
+            if len(group) >= 2:
+                n0, pf0 = group[0]
+                for n1, pf1 in group[1:]:
+                    if pf0.off is not None and pf1.off is not None and (pf1.off - pf0.off).is_const:
+                        body_env.diffs.add_eq('iv:' + n1, 'iv:' + n0, (pf1.off - pf0.off).c)
+        body_env.frozen = frozenset(frozen)
 
     def _check_stmt(self, s, env):
         if s is None or not env.reachable:
@@ -1229,6 +1265,52 @@ class CapabilityChecker:
             self._apply_cond(env, s.args[0], True)
             if isinstance(s.value, tuple):
                 self._apply_cap_fact(env, s.value)
+        elif k == 'where':
+            pre_stmts, body = s.args
+            inner_env = env.copy()
+            self._check_stmt(pre_stmts, inner_env)
+            self._check_stmt(body, inner_env)
+            if not inner_env.reachable:
+                env.reachable = False
+            else:
+                modified = self._assigned_vars(body)
+                if modified:
+                    for name in modified:
+                        if name in env.ptrs:
+                            pf = env.ptrs[name]
+                            ipf = inner_env.ptrs.get(name)
+                            env.ptrs[name] = PtrFact(
+                                kind=pf.kind,
+                                limit=LinExpr.const(1) if pf.kind == 'ptr' else None,
+                                writable=pf.writable,
+                                nullable=ipf.nullable if ipf is not None else pf.nullable,
+                            )
+                        env.scalars.pop(name, None)
+                        env.diffs.invalidate(name)
+                        env.page_left_vars.pop(name, None)
+                        env.align_skews.pop(name, None)
+                        env.page_limits.pop(name, None)
+                        env.mask_covers.pop(name, None)
+                    env.scalars = {
+                        k2: v2 for k2, v2 in env.scalars.items()
+                        if not any(t in modified for t, _ in v2.terms)
+                    }
+                    env.ptrs = {
+                        k2: replace(
+                            pf,
+                            off=None if (pf.off is not None and any(t in modified for t, _ in pf.off.terms)) else pf.off,
+                            limit=None if (pf.limit is not None and any(t in modified for t, _ in pf.limit.terms)) else pf.limit,
+                        )
+                        for k2, pf in env.ptrs.items()
+                    }
+                    env.expr_pages = {
+                        (b, o): v2 for (b, o), v2 in env.expr_pages.items()
+                        if b not in modified and not (o is not None and any(t in modified for t, _ in o.terms))
+                    }
+                    env.expr_aligns = {
+                        (b, o): v2 for (b, o), v2 in env.expr_aligns.items()
+                        if b not in modified and not (o is not None and any(t in modified for t, _ in o.terms))
+                    }
         elif k == 'if':
             cond, yes, no = s.args
             self._check_expr(cond, env)
@@ -1265,37 +1347,7 @@ class CapabilityChecker:
                         elif not d.type.plain.signed:
                             body_env.diffs.add_ge_const(d.name, 0)
             if step_vars:
-                frozen = set(env.frozen)
-                # Compute alignment invariants & pairwise sync for step IVs.
-                by_delta = {}
-                for decl, op_str, delta_e in step_vars:
-                    frozen.add(decl.name)
-                    dc = const(delta_e)
-                    if decl.name in body_env.ptrs:
-                        pf = body_env.ptrs[decl.name]
-                        step_al = _gcd_pow2(pf.align, dc) if dc is not None else 1
-                        step_pg = min(step_al, 4096) if step_al >= 16 else 0
-                        # Loop offset becomes symbolic (unknown iteration count) unless preserved via sync.
-                        sym_off = LinExpr.var('iv:' + decl.name)
-                        body_env.ptrs[decl.name] = replace(
-                            pf, off=sym_off, align=step_al, page=step_pg,
-                            cstr_live=pf.cstr_live,
-                        )
-                        if pf.off is not None and dc is not None:
-                            sign_d = dc if op_str == '+=' else -dc
-                            if sign_d > 0:
-                                self._add_lin_cmp(body_env, pf.off, sym_off, '<=')
-                            elif sign_d < 0:
-                                self._add_lin_cmp(body_env, sym_off, pf.off, '<=')
-                            by_delta.setdefault(sign_d, []).append((decl.name, pf))
-                # Link synchronized pointer IVs moving by the same step (e.g. dp, sp in memcpy).
-                for _, group in by_delta.items():
-                    if len(group) >= 2:
-                        n0, pf0 = group[0]
-                        for n1, pf1 in group[1:]:
-                            if pf0.off is not None and pf1.off is not None and (pf1.off - pf0.off).is_const:
-                                body_env.diffs.add_eq('iv:' + n1, 'iv:' + n0, (pf1.off - pf0.off).c)
-                body_env.frozen = frozenset(frozen)
+                self._enter_step_vars(body_env, step_vars)
             if cond is not None:
                 self._check_expr(cond, body_env)
                 self._apply_cond(body_env, cond, True)
@@ -1323,12 +1375,66 @@ class CapabilityChecker:
             else:
                 self._apply_cond(env, cond, False)
         elif k == 'do':
-            body, cond = s.args
-            self._check_stmt(body, env)
-            self._check_expr(cond, env)
+            body, cond, *_ = s.args
+            meta = s.value if isinstance(s.value, dict) else {}
+            step_vars = meta.get('step_vars', ())
+            body_env = env.copy()
+            if step_vars:
+                self._enter_step_vars(body_env, step_vars)
+            self._check_stmt(body, body_env)
+            self._check_expr(cond, body_env)
             self._apply_cond(env, cond, False)
         elif k in ('break', 'continue', 'goto'):
             env.reachable = False
         elif k == 'label':
             env.reachable = True
             self._check_stmt(s.args[0], env)
+
+    @staticmethod
+    def _assigned_vars(root):
+        """Return names of outer variables modified or address-taken inside root."""
+        local_decls = set()
+        modified = set()
+
+        def walk_expr(e):
+            if e is None:
+                return
+            if e.kind in ('assign', 'compound_assign'):
+                lhs = e.args[0]
+                if lhs.kind == 'var' and lhs.value not in local_decls:
+                    modified.add(lhs.value.name)
+            elif e.kind == 'incdec':
+                arg = e.args[0]
+                if arg.kind == 'var' and arg.value not in local_decls:
+                    modified.add(arg.value.name)
+            elif e.kind == 'unary' and e.value == '&':
+                arg = e.args[0]
+                if arg.kind == 'var' and arg.value not in local_decls:
+                    modified.add(arg.value.name)
+            for a in e.args:
+                if isinstance(a, Expr):
+                    walk_expr(a)
+
+        def walk_stmt(s):
+            if s is None:
+                return
+            if s.kind == 'decl':
+                for d in s.value:
+                    local_decls.add(d)
+                    if d.init is not None and d.init.expr is not None:
+                        walk_expr(d.init.expr)
+                return
+            if s.kind == 'tuple_decl':
+                walk_expr(s.args[0])
+                for d in s.value:
+                    if d is not None:
+                        local_decls.add(d)
+                return
+            for a in s.args:
+                if isinstance(a, Stmt):
+                    walk_stmt(a)
+                elif isinstance(a, Expr):
+                    walk_expr(a)
+
+        walk_stmt(root)
+        return modified

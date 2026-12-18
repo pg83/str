@@ -63,7 +63,7 @@ _KEYWORDS = {
     'if', 'elif', 'else', 'likely', 'unlikely', 'when', 'unroll', 'for', 'in', 'while', 'until',
     'loop', 'do', 'step', 'return', 'tail', 'break', 'continue', 'goto', 'label', 'where',
     'and', 'or', 'not', 'mut', 'noalias', 'cstr', 'some', 'none', 'true', 'false', 'null',
-    'sizeof', 'comptime', 'assume',
+    'sizeof', 'comptime',
 }
 
 
@@ -313,9 +313,9 @@ class SKParser:
 
     def _demand(self, decl):
         if decl in self.lazy_bodies and decl not in self.parsed_bodies:
-            fpath, toks, body_idx, req_tok_groups = self.lazy_bodies[decl]
+            fpath, toks, body_idx = self.lazy_bodies[decl]
             self.parsed_bodies.add(decl)
-            self.work_bodies.append((fpath, toks, body_idx, decl, self.unit_isa, None, req_tok_groups, None, None))
+            self.work_bodies.append((fpath, toks, body_idx, decl, self.unit_isa, None, None, None))
         elif decl in self.lazy_globals:
             fpath, toks, start, storage, attrs, readonly, sym_name = self.lazy_globals.pop(decl)
             saved = (self.current_file, self.tokens, self.i, self.scopes)
@@ -770,7 +770,7 @@ class SKParser:
                 if kind != 'fn' or not attrs.get('kernel_root') or attrs.get('always_inline') or attrs.get('spec') or attrs.get('spec_kw'):
                     continue
                 self.current_file, self.tokens, self.i = fpath, toks, start
-                fn_name, fn_ty, name, params, fn_attrs, _, _, ct_params = self._parse_fn_sig(dict(attrs))
+                fn_name, fn_ty, name, params, fn_attrs, _, ct_params = self._parse_fn_sig(dict(attrs))
                 if ct_params:
                     continue
                 sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params], kernel=True, isa=target_isa)
@@ -838,7 +838,7 @@ class SKParser:
             self.parse_global(storage, attrs, readonly, scope=self.scopes[0], sym_name=sym_name)
 
         while self.work_bodies:
-            fpath, toks, body_idx, decl, target_isa, opt_w, req_tok_groups, ct_env, ct_types = self.work_bodies.pop(0)
+            fpath, toks, body_idx, decl, target_isa, opt_w, ct_env, ct_types = self.work_bodies.pop(0)
             self.current_file, self.tokens, self.i = fpath, toks, body_idx
             self.set_active_isa(target_isa, opt_w)
             saved_types = {}
@@ -849,7 +849,7 @@ class SKParser:
             if ct_env:
                 self.comptime_env.append(ct_env)
             try:
-                self._parse_fn_body(decl, req_tok_groups)
+                self._parse_fn_body(decl)
             finally:
                 if ct_env:
                     self.comptime_env.pop()
@@ -915,21 +915,6 @@ class SKParser:
                         attrs['kernel'] = (fam, lo, hi)
                     attrs['kernel_root'] = fam
                     self.expect(')')
-            elif name.text == 'requires':
-                self.expect('(')
-                start = self.i
-                depth = 1
-                while self.token.kind != 'eof' and depth > 0:
-                    if self.token.text == '(':
-                        depth += 1
-                    elif self.token.text == ')':
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    self.i += 1
-                end = self.i
-                self.expect(')')
-                attrs.setdefault('requires_toks', []).append(self.tokens[start:end])
             elif name.text == 'returns':
                 self.expect('(')
                 attrs['returns_name'] = self.ident().text
@@ -1149,6 +1134,8 @@ class SKParser:
                 if p_expr.kind == 'var' and p_expr.value.name in pnames:
                     idx = pnames[p_expr.value.name]
                     param_aligns[idx] = max(param_aligns.get(idx, 1), al)
+                else:
+                    cap_reqs.append(('aligned_expr', p_expr, al))
                 conds.append(e.args[1])
                 continue
             if e.kind == 'cap_only':
@@ -1162,7 +1149,7 @@ class SKParser:
         if is_spec_kw or attrs.get('spec'):
             if self.unit_name != 'sse2' and not is_owned:
                 return
-            fn_name, fn_ty, name, params, fn_attrs, req_tok_groups, has_body, _ = self._parse_fn_sig(attrs)
+            fn_name, fn_ty, name, params, fn_attrs, has_body, _ = self._parse_fn_sig(attrs)
             if is_spec_kw:
                 fn_attrs['spec'] = fn_name
                 spec_key = 'spec_' + fn_name
@@ -1175,17 +1162,17 @@ class SKParser:
                     self.declarations.append(d)
                 d.params = params
                 self.parsed_bodies.add(d)
-                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, None, None))
             return
 
         sig_idx = self.i
-        fn_name, fn_ty, name, params, fn_attrs, req_tok_groups, has_body, ct_params = self._parse_fn_sig(attrs)
+        fn_name, fn_ty, name, params, fn_attrs, has_body, ct_params = self._parse_fn_sig(attrs)
         if ct_params:
             if not has_body:
                 name.error('generic/comptime function %s must have a body' % fn_name)
             if not fn_attrs.get('always_inline'):
                 name.error('generic/comptime function %s must be inline' % fn_name)
-            fn_attrs['comptime_template'] = (fpath, toks, sig_idx, self.i, params, fn_ty.base, dict(fn_attrs), req_tok_groups, ct_params)
+            fn_attrs['comptime_template'] = (fpath, toks, sig_idx, self.i, params, fn_ty.base, dict(fn_attrs), ct_params)
             self.bind(Decl(fn_name, fn_ty, name, frozenset({'static', 'inline'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
             return
 
@@ -1203,7 +1190,7 @@ class SKParser:
             if d not in self.declarations:
                 self.declarations.append(d)
             d.params = params
-            self.lazy_bodies[d] = (fpath, toks, self.i, req_tok_groups)
+            self.lazy_bodies[d] = (fpath, toks, self.i)
             return
 
         cname = self._export_c_name(fn_name, fn_attrs)
@@ -1215,7 +1202,7 @@ class SKParser:
                     self.declarations.append(d)
                 d.params = params
                 self.parsed_bodies.add(d)
-                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, None, None))
             else:
                 d = self.bind(Decl(cname, fn_ty, name, frozenset({'extern'}), fn_attrs, params), scope=self.scopes[0], key=fn_name)
                 if d not in self.declarations:
@@ -1230,7 +1217,7 @@ class SKParser:
                     self.declarations.append(d)
                 d.params = params
                 self.parsed_bodies.add(d)
-                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, None, None))
             return
 
         if fn_attrs.get('kernel_root'):
@@ -1241,7 +1228,7 @@ class SKParser:
                     self.declarations.append(d)
                 d.params = params
                 self.parsed_bodies.add(d)
-                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+                self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, None, None))
             return
 
         sym = mangle.mangle_fn(fpath.stem, fn_name, [p.type for p in params],
@@ -1252,9 +1239,9 @@ class SKParser:
         d.params = params
         if is_owned and self.unit_name not in ISA_UNITS and self.unit_name != 'root':
             self.parsed_bodies.add(d)
-            self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, req_tok_groups, None, None))
+            self.work_bodies.append((fpath, toks, self.i, d, self.unit_isa, None, None, None))
         else:
-            self.lazy_bodies[d] = (fpath, toks, self.i, req_tok_groups)
+            self.lazy_bodies[d] = (fpath, toks, self.i)
 
     def _parse_fn_sig(self, attrs, ct_types=None):
         saved_tparams = {}
@@ -1328,25 +1315,11 @@ class SKParser:
                 for tp in auto_tparams:
                     if not any(n == tp for _, n, _ in ct_params):
                         ct_params.append(('auto_type', tp, None))
-            inline_req_toks = []
-            if self.take('where'):
-                start = self.i
-                depth = 0
-                while self.token.kind not in ('eof', 'newline', 'dedent'):
-                    if self.token.text in '([{':
-                        depth += 1
-                    elif self.token.text in ')]}':
-                        depth -= 1
-                    elif self.token.text == ':' and depth == 0:
-                        break
-                    self.i += 1
-                inline_req_toks.append(self.tokens[start:self.i])
-            req_tok_groups = attrs.pop('requires_toks', []) + inline_req_toks
             fn_ty = T.function(ret, [p.type for p in params])
             has_body = (self.token.text == ':')
             if not has_body:
                 self.expect_eol()
-            return fn_name, fn_ty, name, params, attrs, req_tok_groups, has_body, ct_params
+            return fn_name, fn_ty, name, params, attrs, has_body, ct_params
         finally:
             for k, old in saved_tparams.items():
                 if old is None:
@@ -1363,7 +1336,7 @@ class SKParser:
         finally:
             self.tokens, self.i = saved
 
-    def _parse_fn_body(self, d, req_tok_groups):
+    def _parse_fn_body(self, d):
         params = d.params
         self.func, self.labels, self.gotos = d, set(), []
         self.frozen_step_vars = set()
@@ -1383,44 +1356,10 @@ class SKParser:
                     p.cap['len'] = le.value.name
                 else:
                     p.cap['len'] = le
-        req_exprs = []
-        for tgroup in req_tok_groups:
-            if not tgroup:
-                continue
-            saved_stream = (self.tokens, self.i)
-            self.tokens = [*tgroup, Token('eof', '', str(self.current_file))]
-            self.i = 0
-            while self.token.kind != 'eof':
-                req_exprs.append(self._parse_where_pred())
-                if not self.take(','):
-                    break
-            self.tokens, self.i = saved_stream
-        # Parse function body, allowing leading `where ...` lines right after `:` + INDENT.
         tok = self.expect(':')
         body = []
         if self.take_kind('newline'):
             self.expect_kind('indent')
-            while True:
-                if self.take_kind('newline'):
-                    continue
-                if self.take('where'):
-                    while self.token.kind not in ('eof', 'newline', 'dedent'):
-                        req_exprs.append(self._parse_where_pred())
-                        if not self.take(','):
-                            break
-                    self.expect_eol()
-                    continue
-                break
-            if req_exprs:
-                conds, disj, p_aligns, cap_reqs = self._parse_requires_list(req_exprs, params)
-                if disj:
-                    d.attrs['disjoint'] = list(d.attrs.get('disjoint', ())) + disj
-                for idx, al in p_aligns.items():
-                    params[idx].attrs['aligned'] = max(params[idx].attrs.get('aligned', 1), al)
-                if conds:
-                    d.attrs['requires'] = conds
-                if cap_reqs:
-                    d.attrs['cap_requires'] = cap_reqs
             while not self.take_kind('dedent'):
                 if self.token.kind == 'eof':
                     self.token.error('unfinished block')
@@ -1432,22 +1371,34 @@ class SKParser:
                 else:
                     body.append(s)
         else:
-            if req_exprs:
-                conds, disj, p_aligns, cap_reqs = self._parse_requires_list(req_exprs, params)
-                if disj:
-                    d.attrs['disjoint'] = list(d.attrs.get('disjoint', ())) + disj
-                for idx, al in p_aligns.items():
-                    params[idx].attrs['aligned'] = max(params[idx].attrs.get('aligned', 1), al)
-                if conds:
-                    d.attrs['requires'] = conds
-                if cap_reqs:
-                    d.attrs['cap_requires'] = cap_reqs
             s = self.stmt()
             if isinstance(s, list):
                 body.extend(s)
             else:
                 body.append(s)
-        d.body = Stmt('block', tok, tuple(body))
+        # A `where ...:` block that wraps the entire function body lifts into the function contract.
+        cur = Stmt('block', tok, tuple(body))
+        req_exprs = []
+        while True:
+            if cur.kind == 'block' and len(cur.args) == 1 and cur.args[0].kind in ('block', 'where'):
+                cur = cur.args[0]
+                continue
+            if cur.kind == 'where':
+                req_exprs.extend(cur.value)
+                cur = cur.args[1]
+                continue
+            break
+        if req_exprs:
+            conds, disj, p_aligns, cap_reqs = self._parse_requires_list(req_exprs, params)
+            if disj:
+                d.attrs['disjoint'] = list(d.attrs.get('disjoint', ())) + disj
+            for idx, al in p_aligns.items():
+                params[idx].attrs['aligned'] = max(params[idx].attrs.get('aligned', 1), al)
+            if conds:
+                d.attrs['requires'] = conds
+            if cap_reqs:
+                d.attrs['cap_requires'] = cap_reqs
+        d.body = cur if cur.kind == 'block' else Stmt('block', tok, (cur,))
         # Run flow-sensitive capability checker before accepting the function!
         caps.CapabilityChecker(d, active_w=self.active_w, strict=True).check()
         self.definitions.append(d)
@@ -1750,8 +1701,8 @@ class SKParser:
             return self.block()
         return None
 
-    def _parse_step(self, tok):
-        """Parse `step v1 += d1, v2 -= d2 [for N | while cond | until cond]:`."""
+    def _parse_step_clause(self):
+        """Parse `v1 += d1, v2 -= d2, ...` after `step` keyword."""
         steps = []
         while True:
             vtok = self.ident()
@@ -1766,72 +1717,79 @@ class SKParser:
             steps.append((d, vtok, op_tok, delta))
             if not self.take(','):
                 break
-        mode = 'loop'
-        cond = None
-        count = None
-        until_aligned = None
-        if self.take('for'):
-            mode = 'for'
-            nval = self.eval_comptime()
-            if not isinstance(nval, int) or isinstance(nval, (_IsaRank, bool)) or nval < 0:
-                tok.error('step ... for N requires a nonnegative compile-time integer')
-            count = int(nval)
-        elif self.take('while'):
-            mode = 'while'
-            cond = self.parse_cond()
-        elif self.take('until'):
-            mode = 'until'
-            raw_cond = self.parse_cond()
-            if raw_cond.kind == 'domain_aligned' and raw_cond.args[0].kind == 'var':
-                until_aligned = (raw_cond.args[0].value.name, raw_cond.value)
-                raw_cond = raw_cond.args[1]
-            cond = Expr('unary', T.BOOL, tok, (raw_cond,), '!')
+        exprs = []
+        for d, vtok, op_tok, delta in steps:
+            vref = Expr('var', d.type, vtok, value=d)
+            sub_op = replace(op_tok, text=op_tok.text[:-1])
+            rhs = self.binary(sub_op, vref, delta)
+            exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, cast(rhs, d.type.plain))))
+        return steps, exprs
 
-        def make_step_exprs():
-            exprs = []
-            for d, vtok, op_tok, delta in steps:
-                vref = Expr('var', d.type, vtok, value=d)
-                sub_op = replace(op_tok, text=op_tok.text[:-1])
-                rhs = self.binary(sub_op, vref, delta)
-                exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, cast(rhs, d.type.plain))))
-            return exprs
+    def _combine_step_exprs(self, tok, exprs):
+        comb = exprs[0]
+        for se in exprs[1:]:
+            comb = Expr('binary', se.type, tok, (comb, se), ',')
+        return comb
 
-        step_names = {d.name for d, _, _, _ in steps}
-        if mode == 'for':
-            # Compile-time unroll `count` iterations, stepping variables after each iteration.
-            body_start = self.i
-            self.skip_indented_block()
-            body_end = self.i
-            out = []
-            saved_frozen = set(self.frozen_step_vars)
-            self.frozen_step_vars |= step_names
+    def _parse_loop_body(self, in_loop=True):
+        """Parse a loop body, optionally containing a sole `step ...:` block.
+
+        Returns (body_stmt, step_meta_or_None, step_exprs_or_None).
+        """
+        tok = self.expect(':')
+        if self.take_kind('newline'):
+            self.expect_kind('indent')
+            self.skip_newlines()
+            if self.take('step'):
+                steps, step_exprs = self._parse_step_clause()
+                step_names = {d.name for d, _, _, _ in steps}
+                saved_frozen = set(self.frozen_step_vars)
+                self.frozen_step_vars |= step_names
+                if in_loop:
+                    self.loops += 1
+                try:
+                    body = self.block(new_scope=True)
+                finally:
+                    if in_loop:
+                        self.loops -= 1
+                    self.frozen_step_vars = saved_frozen
+                self.skip_newlines()
+                if not self.take_kind('dedent'):
+                    self.token.error('step must be the sole block of a loop (no sibling statements allowed)')
+                step_meta = [(d, op_tok.text, delta) for d, _, op_tok, delta in steps]
+                return body, step_meta, step_exprs
+            self.scopes.append({})
+            if in_loop:
+                self.loops += 1
+            body = []
             try:
-                for _ in range(count):
-                    self.i = body_start
-                    blk = self.block(new_scope=True)
-                    out.append(blk)
-                    for se in make_step_exprs():
-                        out.append(Stmt('expr', tok, (se,)))
+                while not self.take_kind('dedent'):
+                    if self.token.kind == 'eof':
+                        self.token.error('unfinished block')
+                    if self.take_kind('newline'):
+                        continue
+                    s = self.stmt()
+                    if isinstance(s, list):
+                        body.extend(s)
+                    else:
+                        body.append(s)
             finally:
-                self.frozen_step_vars = saved_frozen
-            self.i = body_end
-            return Stmt('block', tok, tuple(out)) if out else Stmt('empty', tok)
-
-        step_exprs = make_step_exprs()
-        step_comb = step_exprs[0]
-        for se in step_exprs[1:]:
-            step_comb = Expr('binary', se.type, tok, (step_comb, se), ',')
-        saved_frozen = set(self.frozen_step_vars)
-        self.frozen_step_vars |= step_names
+                if in_loop:
+                    self.loops -= 1
+                self.scopes.pop()
+            return Stmt('block', tok, tuple(body)), None, None
+        # Single-line suite: `while cond: body`
+        self.scopes.append({})
+        if in_loop:
+            self.loops += 1
         try:
-            body = self.loop_body()
+            s = self.stmt()
         finally:
-            self.frozen_step_vars = saved_frozen
-        meta = {
-            'step_vars': [(d, op_tok.text, delta) for d, _, op_tok, delta in steps],
-            'until_aligned': until_aligned,
-        }
-        return Stmt('for', tok, (None, cond, step_comb, body), value=meta)
+            if in_loop:
+                self.loops -= 1
+            self.scopes.pop()
+        stmts = tuple(s) if isinstance(s, list) else (s,)
+        return Stmt('block', tok, stmts), None, None
 
     def stmt(self):
         self.skip_newlines()
@@ -1866,22 +1824,43 @@ class SKParser:
             no = self._parse_else_chain()
             return Stmt('if', t, (cond, yes, no), value=hint)
         if self.take('step'):
-            return self._parse_step(t)
+            t.error('step must be the sole block of a loop')
         if self.take('while'):
-            return Stmt('while', t, (self.parse_cond(), self.loop_body()))
+            cond = self.parse_cond()
+            body, step_meta, step_exprs = self._parse_loop_body()
+            if step_meta is not None:
+                return Stmt('for', t, (None, cond, self._combine_step_exprs(t, step_exprs), body),
+                            value={'step_vars': step_meta})
+            return Stmt('while', t, (cond, body))
         if self.take('until'):
             rc = self.parse_cond()
+            until_aligned = None
             if rc.kind == 'domain_aligned':
+                if rc.args[0].kind == 'var':
+                    until_aligned = (rc.args[0].value.name, rc.value)
                 rc = rc.args[1]
-            return Stmt('while', t, (Expr('unary', T.BOOL, t, (rc,), '!'), self.loop_body()))
+            cond = Expr('unary', T.BOOL, t, (rc,), '!')
+            body, step_meta, step_exprs = self._parse_loop_body()
+            if step_meta is not None or until_aligned is not None:
+                step_comb = self._combine_step_exprs(t, step_exprs) if step_exprs else None
+                return Stmt('for', t, (None, cond, step_comb, body),
+                            value={'step_vars': step_meta or (), 'until_aligned': until_aligned})
+            return Stmt('while', t, (cond, body))
         if self.take('loop'):
-            return Stmt('while', t, (None, self.loop_body()))
+            body, step_meta, step_exprs = self._parse_loop_body()
+            if step_meta is not None:
+                return Stmt('for', t, (None, None, self._combine_step_exprs(t, step_exprs), body),
+                            value={'step_vars': step_meta})
+            return Stmt('while', t, (None, body))
         if self.take('do'):
-            body = self.loop_body()
+            body, step_meta, step_exprs = self._parse_loop_body()
             self.skip_newlines()
             self.expect('while')
             cond = self.parse_cond()
             self.expect_eol()
+            if step_meta is not None:
+                return Stmt('do', t, (body, cond, self._combine_step_exprs(t, step_exprs)),
+                            value={'step_vars': step_meta})
             return Stmt('do', t, (body, cond))
         if self.take('for'):
             return self.parse_for(t)
@@ -1927,19 +1906,17 @@ class SKParser:
                 t.error('return needs a value')
             self.expect_eol()
             return Stmt('return', t, (val,))
-        if t.text == 'assume' and self.peek().text == '(':
-            self.i += 1
-            self.expect('(')
-            args = []
-            if not self.take(')'):
-                while True:
-                    args.append(self._parse_where_pred())
-                    if self.take(')'):
-                        break
-                    self.expect(',')
-            self.expect_eol()
+        if self.take('where'):
+            preds = []
+            while self.token.kind not in ('eof', 'newline', 'dedent') and self.token.text != ':':
+                preds.append(self._parse_where_pred())
+                if not self.take(','):
+                    break
+            if not preds:
+                t.error('where requires at least one predicate')
+            body = self.block(new_scope=True)
             stmts = []
-            for a in args:
+            for a in preds:
                 if a.kind == 'domain_aligned':
                     p_e, al = a.args[0], a.value
                     cap_v = ('aligned', p_e.value.name, al) if p_e.kind == 'var' else ('aligned_expr', p_e, al)
@@ -1948,7 +1925,7 @@ class SKParser:
                     stmts.append(Stmt('assume', t, (Expr('int', T.BOOL, t, value=1),), value=a.value))
                 elif a.kind != 'domain_disjoint':
                     stmts.append(Stmt('assume', t, (a,)))
-            return stmts if len(stmts) != 1 else stmts[0]
+            return Stmt('where', t, (Stmt('block', t, tuple(stmts)), body), value=tuple(preds))
         if t.text in ('break', 'continue'):
             self.i += 1
             if not self.loops:
@@ -2174,19 +2151,25 @@ class SKParser:
                     t.error('unroll for destructuring mismatch: expected %d values' % len(vars_))
                 vals = item
             for vt, val in zip(vars_, vals):
+                if vt.text == '_':
+                    continue
                 if isinstance(val, tuple):
                     vt.error('nested tuple binding not supported in unroll for')
                 vty = T.BOOL if isinstance(val, bool) else T.integer_type(str(val), int(val))
                 env[vt.text] = (val, vty)
             self.i = body_start
             self.comptime_env.append(env)
-            blocks.append(self.block(new_scope=True))
+            blk, step_meta, step_exprs = self._parse_loop_body(in_loop=False)
             self.comptime_env.pop()
+            blocks.append(blk)
+            if step_exprs:
+                for se in step_exprs:
+                    blocks.append(Stmt('expr', t, (se,)))
         self.i = body_end
         return Stmt('block', t, tuple(blocks)) if blocks else Stmt('empty', t)
 
     def _call_generic_fn(self, tmpl_decl, op, explicit_ct_args=None):
-        tfpath, ttoks, tsig_idx, tbody_idx, all_params, ret_ty, tattrs, treq_toks, ct_params = tmpl_decl.attrs['comptime_template']
+        tfpath, ttoks, tsig_idx, tbody_idx, all_params, ret_ty, tattrs, ct_params = tmpl_decl.attrs['comptime_template']
         raw_rt_args = self.arg_list()
         if len(raw_rt_args) != len(all_params):
             op.error('expected %d arguments, got %d' % (len(all_params), len(raw_rt_args)))
@@ -2231,7 +2214,7 @@ class SKParser:
             saved_stream = (self.current_file, self.tokens, self.i)
             self.current_file, self.tokens, self.i = tfpath, ttoks, tsig_idx
             try:
-                _, inst_fn_ty, _, inst_params, inst_attrs, _, _, _ = self._parse_fn_sig(dict(tattrs), ct_types=ct_types)
+                _, inst_fn_ty, _, inst_params, inst_attrs, _, _ = self._parse_fn_sig(dict(tattrs), ct_types=ct_types)
                 inst_ret_ty = inst_fn_ty.base
             finally:
                 self.current_file, self.tokens, self.i = saved_stream
@@ -2243,7 +2226,7 @@ class SKParser:
             spec_decl = Decl(spec_name, spec_ty, tmpl_decl.token, frozenset({'static', 'inline'}), spec_attrs, rt_params)
             self.declarations.append(spec_decl)
             self.comptime_specs[spec_key] = spec_decl
-            self.work_bodies.append((tfpath, ttoks, tbody_idx, spec_decl, self.active_isa, self.active_w, treq_toks, ct_env or None, ct_types or None))
+            self.work_bodies.append((tfpath, ttoks, tbody_idx, spec_decl, self.active_isa, self.active_w, ct_env or None, ct_types or None))
         rt_args = [cast(coerce_untyped(a, p.type), p.type) for a, p in zip(raw_rt_args, spec_decl.params)]
         callee = decay(Expr('var', spec_decl.type, op, value=spec_decl))
         return Expr('call', spec_decl.type.base, op, (callee, *rt_args), None)
@@ -2287,8 +2270,11 @@ class SKParser:
         init = Stmt('decl', vtok, value=[d])
         cond = Expr('binary', T.BOOL, vtok, (vref, cast(hi, vty)), '<')
         step = Expr('assign', vty, vtok, (vref, Expr('binary', vty, vtok, (vref, Expr('int', vty, vtok, value=1)), '+')))
-        body = self.loop_body()
+        body, step_meta, step_exprs = self._parse_loop_body()
         self.scopes.pop()
+        if step_meta is not None:
+            comb = self._combine_step_exprs(vtok, [step, *step_exprs])
+            return Stmt('for', t, (init, cond, comb, body), value={'step_vars': step_meta})
         return Stmt('for', t, (init, cond, step, body))
 
     def string(self):

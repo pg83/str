@@ -11,12 +11,14 @@ enum:
     STR_FZRM = 512
     STR_L3_INCL = 1024
 
+
 enum:
     TIKHONOV_MODE_F = 54
     TIKHONOV_HW_F = 7
     TIKHONOV_K_HI = 24
     TIKHONOV_EVEX_BAR = 82
     TIKHONOV_STRIDE = 24
+
 
 struct str_cpuid:
     max_leaf: u32
@@ -39,12 +41,14 @@ struct str_cpuid:
     l3_sharing: u32
     cache_flags: u32
 
+
 struct str_facts:
     bits: u32
     l1_log2: u32
     l2_log2: u32
     l3_log2: u32
     l3_share_log2: u32
+
 
 struct str_bundle:
     name: *i8
@@ -73,10 +77,12 @@ struct str_bundle:
     cmp_fixed: cmp_fn
     chr_fixed: chr_fn
 
+
 struct str_config:
     name: *i8
     needs: u32
     table: str_table
+
 
 struct str_kernel:
     name: *i8
@@ -89,8 +95,10 @@ struct str_kernel:
     cmp: cmp_fn
     chr: chr_fn
 
+
 inline bit(word: u32, i: u32) -> bool:
     return ((word >> i) & 1) != 0
+
 
 fn read_caches(c: *mut str_cpuid, leaf: u32):
     r: [4]u32
@@ -124,6 +132,7 @@ fn read_caches(c: *mut str_cpuid, leaf: u32):
 
             if incl:
                 c.cache_flags |= 2
+
 
 @export_c(str_cpuid_read, STR_TEST)
 fn str_cpuid_read(c: *mut str_cpuid):
@@ -192,23 +201,29 @@ fn str_cpuid_read(c: *mut str_cpuid):
         if not c.l3_kb:
             c.l3_kb = (r[3] >> 18) * 512
 
+
 fn is_intel(c: *str_cpuid) -> bool:
     return c.vendor_ebx == 0x756e_6547 and c.vendor_edx == 0x4965_6e69 and c.vendor_ecx == 0x6c65_746e
 
+
 fn is_amd(c: *str_cpuid) -> bool:
     return c.vendor_ebx == 0x6874_7541 and c.vendor_edx == 0x6974_6e65 and c.vendor_ecx == 0x444d_4163
+
 
 fn family_of(c: *str_cpuid) -> u32:
     f = (c.eax1 >> 8) & 0xf
     return select(f == 0xf, f + ((c.eax1 >> 20) & 0xff), f)
 
+
 fn model_of(c: *str_cpuid) -> u32:
     return ((c.eax1 >> 4) & 0xf) | ((c.eax1 >> 12) & 0xf0)
+
 
 const jcc_erratum: []u32 = [
     0x406e3, 0x506e3, 0x50654, 0x50657, 0x806e9, 0x806ea, 0x806eb, 0x806ec,
     0x906e9, 0x906ea, 0x906eb, 0x906ec, 0x906ed, 0xa0652, 0xa0653, 0xa0660,
 ]
+
 
 @export_c(str_host_of, STR_TEST)
 fn str_host_of(c: *str_cpuid) -> u32:
@@ -267,6 +282,7 @@ fn str_host_of(c: *str_cpuid) -> u32:
 
     return have
 
+
 when defined(STR_TEST):
     @export_c(str_host)
     fn str_host() -> u32:
@@ -274,12 +290,14 @@ when defined(STR_TEST):
         str_cpuid_read(&c)
         return str_host_of(&c)
 
+
 fn log2_kb_bytes(kb: u32, fallback: u32) -> u32:
     if not kb:
         return fallback
 
     b = u64(kb) << 10
     return 63u32 - clz(b + (b >> 1))
+
 
 fn l3_share_kb_of(c: *str_cpuid) -> u32:
     kb = c.l3_kb
@@ -292,6 +310,7 @@ fn l3_share_kb_of(c: *str_cpuid) -> u32:
             kb = kb / c.l3_sharing
 
     return max(kb, c.l2_kb)
+
 
 @export_c(str_facts_of, STR_TEST)
 fn str_facts_of(c: *str_cpuid, f: *mut str_facts):
@@ -306,6 +325,7 @@ fn str_facts_of(c: *str_cpuid, f: *mut str_facts):
     f.l3_log2 = log2_kb_bytes(c.l3_kb, 24)
     f.l3_share_log2 = log2_kb_bytes(l3_share_kb_of(c), 20)
 
+
 inline tikhonov_clamp(x: i32, lo: i32, hi: i32) -> i32:
     if x < lo:
         return lo
@@ -315,11 +335,13 @@ inline tikhonov_clamp(x: i32, lo: i32, hi: i32) -> i32:
 
     return x
 
+
 inline tikhonov_flag(bits: u32, mask: u32) -> i32:
     if bits & mask:
         return 1
 
     return 0
+
 
 fn tikhonov_hw_bits(bits: u32, b: *mut i32):
     b[0] = tikhonov_flag(bits, u32(STR_ERMS))
@@ -328,6 +350,7 @@ fn tikhonov_hw_bits(bits: u32, b: *mut i32):
     b[3] = tikhonov_flag(bits, u32(STR_FZRM))
     b[4] = tikhonov_flag(bits, u32(STR_L3_INCL))
     b[5] = tikhonov_flag(bits, u32(STR_AMD))
+
 
 @noinline
 fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
@@ -401,6 +424,7 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
         x[base + 4] = bv * s_l3p
         x[base + 5] = bv * s_l3p2
 
+
 @noinline
 fn tikhonov_dot(w: *i16[n], x: *i32[n], n: u32) -> i64:
     acc: i64 = 0
@@ -409,6 +433,7 @@ fn tikhonov_dot(w: *i16[n], x: *i32[n], n: u32) -> i64:
         acc += i64(w[i]) * i64(x[i])
 
     return acc
+
 
 @noinline
 fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
@@ -424,6 +449,7 @@ fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
         x[1 + j] = b[j] * 4
 
     return tikhonov_dot(w, &x[0], u32(TIKHONOV_HW_F)) > i64(TIKHONOV_EVEX_BAR)
+
 
 @noinline
 fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, out_cost: *mut i64) -> u32:
@@ -446,11 +472,13 @@ fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, 
     *out_cost = best_c
     return best_m
 
+
 struct tikhonov_spec:
     gen_lo: u32
     n_modes: u32
     seg_pen: i64
     weights: *i16
+
 
 @noinline
 fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, out_modes: *mut u32, out_cuts: *mut usize):
@@ -459,26 +487,25 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     weights = spec.weights
     seg_pen = spec.seg_pen
     n = u32(TIKHONOV_K_HI) - gen_lo
-    assume(n_modes <= 5)
-    assume(n <= 23)
     pref: [120]i64
     feat: [54]i32
     p = &pref[0]
 
-    for m in 0u32..n_modes:
-        p[m * u32(TIKHONOV_STRIDE)] = 0
-
-    for i in 0u32..n:
-        tikhonov_mode_feat(f, gen_lo + i, &feat[0])
-
+    where n_modes <= 5, n <= 23:
         for m in 0u32..n_modes:
-            if not ((legal_mask >> m) & 1):
-                continue
+            p[m * u32(TIKHONOV_STRIDE)] = 0
 
-            row = m * u32(TIKHONOV_STRIDE)
-            w_off = m * u32(TIKHONOV_MODE_F)
-            cost = tikhonov_dot(&weights[w_off], &feat[0], u32(TIKHONOV_MODE_F))
-            p[row + i + 1] = p[row + i] + cost
+        for i in 0u32..n:
+            tikhonov_mode_feat(f, gen_lo + i, &feat[0])
+
+            for m in 0u32..n_modes:
+                if not ((legal_mask >> m) & 1):
+                    continue
+
+                row = m * u32(TIKHONOV_STRIDE)
+                w_off = m * u32(TIKHONOV_MODE_F)
+                cost = tikhonov_dot(&weights[w_off], &feat[0], u32(TIKHONOV_MODE_F))
+                p[row + i + 1] = p[row + i] + cost
 
     best_tot: i64 = 0
     m0 = tikhonov_best_seg(p, n_modes, legal_mask, 0, n, &best_tot)
@@ -540,8 +567,10 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     out_cuts[0] = c0
     out_cuts[1] = c1
 
+
 var chosen_cfg: str_config
 var chosen_ready: u32
+
 
 @export_c(str_dispatch)
 fn str_dispatch():
@@ -556,12 +585,14 @@ fn str_dispatch():
     str_table = chosen_cfg.table
     chosen_ready = 1
 
+
 @export_c(str_choose)
 fn str_choose() -> *str_config:
     if not chosen_ready:
         str_dispatch()
 
     return &chosen_cfg
+
 
 @ctor
 fn select_table():

@@ -1209,10 +1209,11 @@ fn g(x: i32) -> i32:
             tdir = Path(tmp)
             (tdir / 'common.sk').write_text('')
             (tdir / 'demo.sk').write_text("""@noinline
-fn scan_helper(p: *u8) -> usize where in_page(p, W):
-    if i = first(load(p) == 0):
-        return i
-    return W
+fn scan_helper(p: *u8) -> usize:
+    where in_page(p, W):
+        if i = first(load(p) == 0):
+            return i
+        return W
 
 kernel demo(p: *u8) -> usize:
     tail scan_helper(p)
@@ -1302,19 +1303,20 @@ when isa.EVEX:
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            (tdir / 'common.sk').write_text("""inline copy_pair<T>(d: *mut u8[n], s: *u8[n], n: usize) where n >= T.BYTES:
-    h = load<T>(s)
-    t = load<T>(s + n - T.BYTES)
-    store(d, h)
-    store(d + n - T.BYTES, t)
+            (tdir / 'common.sk').write_text("""inline copy_pair<T>(d: *mut u8[n], s: *u8[n], n: usize):
+    where n >= T.BYTES:
+        h = load<T>(s)
+        t = load<T>(s + n - T.BYTES)
+        store(d, h)
+        store(d + n - T.BYTES, t)
 
 inline load_p4<const aligned: bool>(p: *u8) -> pack4:
     when aligned:
-        assume(aligned(p, W))
-        return load_aligned<pack4>(p)
+        where aligned(p, W):
+            return load_aligned<pack4>(p)
     else:
-        assume(in_page(p, 4 * W))
-        return load<pack4>(p)
+        where in_page(p, 4 * W):
+            return load<pack4>(p)
 
 inline low_m<T>(n: usize) -> mask<T.BYTES>:
     all: mask<T.BYTES> = T.MASK_ALL
@@ -1464,23 +1466,51 @@ fn str_tok_demo(x: usize) -> usize:
             (tdir / 'ok.sk').write_text("""inline align_down(p: *void, a: usize) -> *u8:
     return (*u8)(usize(p) & ~(a - 1))
 
-inline maybe_diff(a: *u8[n], b: *u8[n], n: usize) -> ?i32 where n >= 16:
-    if i = first(load<v16>(a) != load<v16>(b)):
-        return some(i32(a[i]) - i32(b[i]))
-    return none
+inline maybe_diff(a: *u8[n], b: *u8[n], n: usize) -> ?i32:
+    where n >= 16:
+        if i = first(load<v16>(a) != load<v16>(b)):
+            return some(i32(a[i]) - i32(b[i]))
+        return none
 
 kernel scan_demo(s: cstr) -> usize:
     a = align_down(s, W)
     if i = first((load_aligned(a) == 0) >> (s - a)):
         return i
     a += W
-    step a += W until aligned(a, 4 * W):
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
-    step a += 4 * W:
-        g = load_aligned<pack4>(a)
-        if i = first(g == 0):
-            return (a - s) + i
+    until aligned(a, 4 * W):
+        step a += W:
+            if i = first(load_aligned(a) == 0):
+                return (a - s) + i
+    loop:
+        step a += 4 * W:
+            g = load_aligned<pack4>(a)
+            if i = first(g == 0):
+                return (a - s) + i
+
+@export_c(do_step_demo)
+fn do_step_demo(p: *u8[n], n: usize) -> usize:
+    where n >= 16:
+        q = p
+        rem = n / 16
+        acc: usize = 0
+        if rem:
+            do:
+                step q += 16, rem -= 1:
+                    acc += usize(q[0])
+            while rem
+        return acc
+
+@export_c(contract_where_demo)
+fn contract_where_demo(d: *mut u8[n], s: *u8[n], n: usize):
+    where nonoverlap(d, s), aligned(d, 32), n >= 32:
+        store_aligned(d, load<v32>(s))
+
+@export_c(scoped_where_demo)
+fn scoped_where_demo(p: *u8) -> usize:
+    res: usize = 0
+    where in_page(p, 32):
+        res = (load<v32>(p) == 0).first()
+    return res
 
 @export_c(use_opt)
 fn use_opt(a: *u8[n], b: *u8[n], n: usize) -> i32:
@@ -1502,6 +1532,10 @@ fn ptr_diff_signed(a: *u8, b: *u8) -> bool:
             pdiff_fn = next(f for f in m_root.functions.values() if f.name == 'ptr_diff_signed')
             preds = [o.attrs.get('pred') for b in pdiff_fn.blocks for o in b.ops if o.kind == 'icmp']
             self.assertEqual(preds, ['sge'])
+            # Sole-block `where` lifts disjoint & param alignment into the function contract.
+            cw_fn = next(f for f in m_root.functions.values() if f.name == 'contract_where_demo')
+            self.assertIn((0, 1), cw_fn.attrs.get('disjoint', ()))
+            self.assertEqual(cw_fn.params[0].op.attrs.get('align'), 32)
 
         # 2. Strict compile-time rejections for every capability violation.
         neg_cases = [
@@ -1511,7 +1545,16 @@ fn ptr_diff_signed(a: *u8, b: *u8) -> bool:
             ('unaligned_stream', 'fn f(p: *mut u8[64]):\n    stream(p, zero())\n', 'aligned/stream store requires'),
             ('unguarded_load', 'fn f(p: *u8) -> usize:\n    return (load(p) == 0).first()\n', 'unaligned load of'),
             ('oob_span_write', 'fn f(p: *mut u8[n], n: usize):\n    p[n] = 0\n', 'within buffer span'),
-            ('mutate_step_var', 'fn f(p: *u8[64]) -> usize:\n    a = p\n    step a += 16 for 2:\n        a += 1\n    return a - p\n', 'step variable'),
+            ('mutate_step_var', 'fn f(p: *u8[64]) -> usize:\n    a = p\n    unroll for _ in 0..2:\n        step a += 16:\n            a += 1\n    return a - p\n', 'step variable'),
+            ('mutate_do_step_var', 'fn f(n: usize) -> usize:\n    i = n\n    do:\n        step i -= 1:\n            i = 0\n    while i\n    return i\n', 'step variable'),
+            ('step_outside_loop', 'fn f(x: usize) -> usize:\n    i = x\n    step i += 1:\n        i = x\n    return i\n', 'sole block of a loop'),
+            ('step_sibling_before', 'fn f(n: usize) -> usize:\n    i: usize = 0\n    while i < n:\n        x = i\n        step i += 1:\n            y = x\n    return i\n', 'sole block of a loop'),
+            ('step_sibling_after', 'fn f(n: usize) -> usize:\n    i: usize = 0\n    while i < n:\n        step i += 1:\n            x = i\n        y = i\n    return i\n', 'sole block of a loop'),
+            ('where_no_leak', 'fn f(p: *u8) -> usize:\n    r: usize = 0\n    where in_page(p, 32):\n        r = (load<v32>(p) == 0).first()\n    return r + (load<v32>(p) == 0).first()\n', 'unaligned load of'),
+            ('where_aligned_no_leak', 'fn f(p: *u8) -> usize:\n    r: usize = 0\n    where aligned(p, 32):\n        r = (load_aligned<v32>(p) == 0).first()\n    return r + (load_aligned<v32>(p) == 0).first()\n', 'load_aligned requires'),
+            ('where_outer_mut_invalidates', 'inline in_page(p: *void, n: usize) -> bool:\n    return (u32(usize(p)) & 4095) <= u32(4096 - n)\nfn f(p: *u8, q: *u8) -> usize:\n    r = p\n    if in_page(r, 32):\n        where in_page(q, 32):\n            r += 16\n        return (load<v32>(r) == 0).first()\n    return 0\n', 'unaligned load of'),
+            ('assume_removed', 'fn f(p: *u8) -> usize:\n    assume(in_page(p, 32))\n    return (load<v32>(p) == 0).first()\n', 'undeclared identifier assume'),
+            ('sig_where_removed', 'fn f(p: *u8) -> usize where in_page(p, 32):\n    return (load<v32>(p) == 0).first()\n', "got 'where'"),
             ('cstr_skip_nul', 'inline in_page(p: *void, n: usize) -> bool:\n    return (u32(usize(p)) & 4095) <= u32(4096 - n)\nfn f(s: cstr) -> usize:\n    if in_page(s, 64):\n        return (load(s + 16) == 0).first()\n    return 0\n', 'proven live position'),
             ('tabs_rejected', 'fn f() -> i32:\n\treturn 0\n', 'tabs are not allowed'),
         ]

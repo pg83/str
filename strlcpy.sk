@@ -1,5 +1,6 @@
 # strlcpy / strlcat bounded C-string copy and concatenation.
 
+
 inline copy_cstr_tail(d: *mut u8, s: cstr, k: usize):
     likely if k <= 32:
         copy_small(d, s, k)
@@ -8,22 +9,26 @@ inline copy_cstr_tail(d: *mut u8, s: cstr, k: usize):
 
     d[k] = 0
 
+
 inline copy_cstr_full(d: *mut u8, s: cstr, n: usize):
     likely if n <= 32:
         copy_small(d, s, n)
     else:
         str_memcpy(d, s, n)
 
+
 @noinline
-fn strlcpy_long(d: *mut u8, s: cstr, n: usize, skip: usize) -> usize where skip <= len(s):
-    l = skip + str_strlen(s + skip)
+fn strlcpy_long(d: *mut u8, s: cstr, n: usize, skip: usize) -> usize:
+    where skip <= len(s):
+        l = skip + str_strlen(s + skip)
 
-    likely if l < n:
-        copy_cstr_full(d, s, l + 1)
-    elif n:
-        copy_cstr_tail(d, s, n - 1)
+        likely if l < n:
+            copy_cstr_full(d, s, l + 1)
+        elif n:
+            copy_cstr_tail(d, s, n - 1)
 
-    return l
+        return l
+
 
 @export_c(str_strlcpy)
 fn str_strlcpy(d: *mut u8[n], s: cstr, n: usize) -> usize:
@@ -45,6 +50,7 @@ fn str_strlcpy(d: *mut u8[n], s: cstr, n: usize) -> usize:
         tail strlcpy_long(d, s, n, 16)
 
     tail strlcpy_long(d, s, n, 0)
+
 
 @export_c(str_strlcat)
 fn str_strlcat(d: *mut u8[n], s: cstr, n: usize) -> usize:

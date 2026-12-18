@@ -1,5 +1,6 @@
 # bcopy.
 
+
 @export_c(str_bcopy)
 fn str_bcopy(s: *void, d: *mut void, n: usize):
     tail str_memmove(d, s, n)
