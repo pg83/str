@@ -88,7 +88,7 @@ inline load_pack4<const aligned: bool>(p: *u8) -> pack4:
 when isa == avx2:
     inline cmp_pack4_ptrs<const aligned: bool>(a: *u8, b: *u8, pa: *u8, pb: *u8) -> ?i32:
         where in_page(pb, 4 * W):
-            e = load_pack4<aligned>(pa).eq(load(pb))
+            e = load<pack4>(pb).eq(load_pack4<aligned>(pa))
             m = e.and_reduce().movemask() + 1
 
             if m:
@@ -109,7 +109,7 @@ when isa >= avx2:
     inline cmp_pack4<const aligned: bool>(a: *u8, b: *u8, off: usize) -> ?i32:
         where in_page(b + off, 4 * W):
             when isa == avx2:
-                e = load_pack4<aligned>(a + off).eq(load(b + off))
+                e = load<pack4>(b + off).eq(load_pack4<aligned>(a + off))
                 m = e.and_reduce().movemask() + 1
 
                 if m:
@@ -121,7 +121,7 @@ when isa >= avx2:
 
                     return some(byte_diff(a, b, off + 96 + usize(ctz(m))))
             else:
-                x = load_pack4<aligned>(a + off) ^ load(b + off)
+                x = load<pack4>(b + off) ^ load_pack4<aligned>(a + off)
 
                 if i = first(x != 0):
                     return some(byte_diff(a, b, off + i))
@@ -173,8 +173,9 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
                             return diff
             else:
                 i = 64 - (usize(a) & (W - 1))
+                lim = n - 4 * W
 
-                while i + 4 * W < n:
+                while i < lim:
                     step i += 4 * W:
                         if diff = cmp_pack4<true>(a, b, i):
                             return diff

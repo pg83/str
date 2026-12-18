@@ -113,6 +113,9 @@ TIKHONOV_FIXED_SEG_PEN = 5734  # 0.350 * SCALE * FEAT_SCALE (cmp/chr: splitting 
 
 # Tikhonov regularization strengths alpha (diagonal D = diag(alpha_int, alpha_slope, ...)).
 TIKHONOV_ALPHA_MODE = 10.0
+TIKHONOV_ALPHA_MODE_VENDOR = 0.5         # lighter penalty on AMD bit so AMD/Intel ERMS differences do not bleed into intercept
+TIKHONOV_ALPHA_MODE_VENDOR_INTER = 2.0   # lighter penalty on AMD x size-regime interactions
+TIKHONOV_REGRET_CAP = 0.20     # Winsorize mode regret so +150% small-k nt / AMD rep outliers do not distort decision boundaries
 TIKHONOV_ALPHA_EVEX = 0.5
 TIKHONOV_ALPHA_SCALAR_INT = 2.0
 TIKHONOV_ALPHA_SCALAR_SLOPE = 15.0
@@ -410,7 +413,7 @@ def _solve_linear(A, b):
     return [M[i][n] for i in range(n)]
 
 
-def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None):
+def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None, alpha_diag=None):
     """Weighted Tikhonov regularization: min sum_i w_i (x_i . beta - y_i)^2 + ||D beta||^2."""
     if not X:
         return []
@@ -428,8 +431,23 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None)
     for j in range(p):
         for l in range(j):
             A[j][l] = A[l][j]
-        A[j][j] += a0 if j == 0 else alpha
+        if alpha_diag is not None:
+            A[j][j] += alpha_diag[j]
+        else:
+            A[j][j] += a0 if j == 0 else alpha
     return _solve_linear(A, b)
+
+
+def _mode_alpha_diag():
+    """Diagonal Tikhonov penalties for the 54-feature mode model."""
+    diag = [TIKHONOV_ALPHA_MODE] * TIKHONOV_MODE_F
+    diag[0] = 1e-9
+    amd_idx = TIKHONOV_HW_BITS.index('AMD')
+    diag[1 + amd_idx] = TIKHONOV_ALPHA_MODE_VENDOR
+    base = 1 + len(TIKHONOV_HW_BITS) + 11 + amd_idx * 6
+    for j in range(base, base + 6):
+        diag[j] = TIKHONOV_ALPHA_MODE_VENDOR_INTER
+    return diag
 
 
 def quantize_i16(beta):
@@ -769,11 +787,11 @@ def fit_model(src, hosts, wls, train_machines, include_glibc=False):
                     d, se, _ = row[best_c]
                     X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(hosts[m], k)])
                     bias = 0.015 if (fam in BUNDLE_FIXED_FAMILIES and md == 'w256' and 'AVX512' in hosts[m]['bits']) else 0.0
-                    y.append(d + bias)
+                    y.append(min(d, TIKHONOV_REGRET_CAP) + bias)
                     # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
                     w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
             if X:
-                beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, penalize_intercept=False)
+                beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, alpha_diag=_mode_alpha_diag())
                 mode_weights.append(quantize_i16(beta))
             else:
                 # Bootstrap / unmeasured mode prior: canonical mode (index 0) = 0, others = +1.0.

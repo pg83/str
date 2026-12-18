@@ -189,25 +189,22 @@ else:
         v = splat(i8(c))
         end = s + n
 
-        a = when isa == avx2:
-            align_down(s + 32, 32)
-        else:
-            from = align_down(s + 32, 16)
-            a0 = align_down(from, W)
+        when isa == avx2:
+            a0 = align_down(s + 32, 32)
 
-            if i = first((load_aligned(a0) == v).clear_low(from - a0)):
-                return simd_found_before(a0 + i, end)
+            unroll for j in 0..4:
+                p = a0 + j * 32
 
-            a0 + W
+                if p >= end:
+                    return null
 
-        while (usize(a) & (4 * W - 1)) != 0 and a < end:
-            step a += W:
-                if i = first(load_aligned(a) == v):
-                    return simd_found_before(a + i, end)
+                if i = first(load_aligned(p) == v):
+                    return simd_found_before(p + i, end)
 
-        while a < end:
-            step a += 4 * W:
-                when isa == avx2:
+            a = align_down(a0 + 128, 128)
+
+            while a < end:
+                step a += 128:
                     e = load_aligned<pack4>(a).eq(v)
 
                     if e.or_reduce().movemask():
@@ -218,7 +215,22 @@ else:
                                 return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
 
                         return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
-                else:
+        else:
+            from = align_down(s + 32, 16)
+            a0 = align_down(from, W)
+
+            if i = first((load_aligned(a0) == v).clear_low(from - a0)):
+                return simd_found_before(a0 + i, end)
+
+            a = a0 + W
+
+            while (usize(a) & (4 * W - 1)) != 0 and a < end:
+                step a += W:
+                    if i = first(load_aligned(a) == v):
+                        return simd_found_before(a + i, end)
+
+            while a < end:
+                step a += 4 * W:
                     x = load_aligned<pack4>(a) ^ v
 
                     if i = first(x == 0):
