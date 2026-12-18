@@ -767,6 +767,10 @@ class LabTest(unittest.TestCase):
             fleet_cli.derive_slug_and_tag(Path('amd-epyc-7763-64-core-gha.s07.txt.xz')),
             ('amd-epyc-7763-gha', 's07'),
         )
+        self.assertEqual(
+            fleet_cli.derive_slug_and_tag(Path('intel-xeon-platinum-8370c-2-80ghz-gha.s06.txt.xz')),
+            ('intel-xeon-platinum-8370c-gha', 's06'),
+        )
 
         # Import two copies of an existing valid fleet file under a new slug into a temp fleet dir.
         manifest_paths = fleet_cli.ensure_manifest_files(DEV.parent)
@@ -831,6 +835,60 @@ class LabTest(unittest.TestCase):
                 sorted(got_m),
                 ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.s01.txt.xz', 'new-bdw-gha.s02.txt.xz'],
             )
+
+            # --append keeps existing runs, disambiguates tags, and adds new unique runs.
+            inbox_app = troot / 'inbox_app'
+            inbox_app.mkdir()
+            raw_txt = fleet_cli.read_raw_bytes(sample_xz).decode('utf-8')
+            # Slightly alter started timestamp (same HW metadata) so SHA-256 differs from existing runs.
+            raw_txt2 = raw_txt.replace('F key=started value=', 'F key=started value=1', 1)
+            (inbox_app / 'new-bdw-gha.s01.txt').write_text(raw_txt2)
+            uploaded.clear()
+            with patch.object(fleet_cli, 'upload_to_view', side_effect=fake_upload):
+                self.assertEqual(
+                    fleet_cli.import_paths([inbox_app], manifest_path=mpath, cache_dir=cdir, apply=True, append=True, tag_prefix='r2'),
+                    0,
+                )
+            self.assertEqual(uploaded, ['new-bdw-gha.r2-s01.txt.xz'])
+            got_m2 = fleet_cli.load_manifest(mpath)
+            self.assertEqual(
+                sorted(got_m2),
+                ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.r2-s01.txt.xz', 'new-bdw-gha.s01.txt.xz', 'new-bdw-gha.s02.txt.xz'],
+            )
+
+        # 4. ZMM tier separates AMD vs Intel evex/evex512 without leaking redundant AMD checks.
+        z_hosts = {
+            'amd_zmm': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'AMD'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
+            'intel_zmm': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS'}), 'l1_log2': 16, 'l2_log2': 21, 'l3_log2': 29, 'l3_share_log2': 26},
+        }
+        z_cands = ['copy_no_loop_sse2', 'copy_no_loop_avx2', 'copy_no_loop_evex', 'copy_no_loop_evex512']
+        z_needs = {
+            'copy_no_loop_sse2': frozenset(),
+            'copy_no_loop_avx2': frozenset({'SSE42', 'AVX2'}),
+            'copy_no_loop_evex': frozenset({'SSE42', 'AVX2', 'AVX512'}),
+            'copy_no_loop_evex512': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'}),
+        }
+        z_wls = {'amd_zmm': {}, 'intel_zmm': {}}
+        for k in range(9, 24):
+            z_wls['amd_zmm']['copy_no.%d' % k] = {
+                'copy_no_loop_evex': (0.0, 0.005, 0.0),
+                'copy_no_loop_evex512': (0.04, 0.005, 0.03),
+            }
+            z_wls['intel_zmm']['copy_no.%d' % k] = {
+                'copy_no_loop_evex': (0.06, 0.005, 0.05),
+                'copy_no_loop_evex512': (0.0, 0.005, 0.0),
+            }
+        tc, mtrees = rules.resolve_mode_isa_map('copy_no', z_cands, z_needs, z_hosts, z_wls, ['amd_zmm', 'intel_zmm'], 9)
+        self.assertEqual(tc[('loop', 'evex512')], 'copy_no_loop_evex512')
+        self.assertEqual(tc[('loop', 'evex512_amd')], 'copy_no_loop_evex')
+        self.assertEqual(mtrees['loop'].predict(z_hosts['amd_zmm']), 'copy_no_loop_evex')
+        self.assertEqual(mtrees['loop'].predict(z_hosts['intel_zmm']), 'copy_no_loop_evex512')
+        # When composed under an outer AMD split, inner redundant AMD checks are pruned.
+        outer = rules.Node(pred=('bit', 'AMD'), yes=rules.Node(choice='loop'), no=rules.Node(choice='loop'))
+        comp = rules.compose_mode_and_isa(outer, mtrees)
+        self.assertEqual(comp.predict(z_hosts['amd_zmm']), 'copy_no_loop_evex')
+        self.assertEqual(comp.predict(z_hosts['intel_zmm']), 'copy_no_loop_evex512')
+        self.assertEqual(comp.dump_why().count('if AMD:'), 1)
 
     def test_two_stage_dp_and_mode_isa_orthogonality(self):
         # 1. Canonical ISA prior must never downgrade AVX2 -> SSE2 or EVEX -> AVX2 on noise (LCB == 0).

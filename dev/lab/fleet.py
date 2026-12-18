@@ -220,6 +220,7 @@ def clean_slug(raw):
     s = re.sub(r'[^a-z0-9_-]+', '-', s)
     s = re.sub(r'\b(intel|xeon|core|amd|epyc|ryzen)-(?:r|tm)(?=-|$)', r'\1', s)
     s = re.sub(r'-\d+-core(?=-|$)', '', s)
+    s = re.sub(r'-\d+(?:-\d+)?ghz(?=-|$)', '', s)
     s = re.sub(r'-(?:cpu|processor)(?=-|$)', '', s)
     s = re.sub(r'-{2,}', '-', s).strip('-')
     return s
@@ -399,7 +400,7 @@ def cmd_status(args):
 
 def import_paths(input_paths, fleet_dir=None, forced_slug=None, apply=False,
                  manifest_path=None, upload_url=DEFAULT_UPLOAD_URL, cache_dir=None,
-                 verify_public=True):
+                 verify_public=True, append=False, tag_prefix=''):
     objective, rules = _imports()
     dir_mode = fleet_dir is not None
     fdir = Path(fleet_dir).resolve() if dir_mode else None
@@ -423,38 +424,7 @@ def import_paths(input_paths, fleet_dir=None, forced_slug=None, apply=False,
     if errors:
         raise SystemExit('validation failed for imported run(s):\n  ' + '\n  '.join(errors))
 
-    planned = {}  # slug -> [(src_path, dst_name)]
-    for slug, items in sorted(grouped.items()):
-        sig0 = hw_signature(items[0][2])
-        for f, _, run in items[1:]:
-            sig = hw_signature(run)
-            if sig != sig0:
-                diffs = []
-                if run.facts != items[0][2].facts:
-                    diffs.append('facts %#x vs %#x' % (items[0][2].facts, run.facts))
-                for k in HW_KEYS:
-                    if run.meta.get(k) != items[0][2].meta.get(k):
-                        diffs.append('%s %s vs %s' % (k, items[0][2].meta.get(k), run.meta.get(k)))
-                raise SystemExit(
-                    'hardware mismatch within slug %s (%s vs %s): %s\n'
-                    'Use --slug to separate distinct hardware configurations.'
-                    % (slug, items[0][0].name, f.name, ', '.join(diffs))
-                )
-
-        if len(items) == 1:
-            planned[slug] = [(items[0][0], '%s.txt.xz' % slug)]
-        else:
-            used_tags = set()
-            out_items = []
-            for idx, (f, tag, _) in enumerate(items):
-                t = tag or ('r%d' % idx)
-                while t in used_tags:
-                    t = '%s_%d' % (t, idx)
-                used_tags.add(t)
-                out_items.append((f, '%s.%s.txt.xz' % (slug, t)))
-            planned[slug] = out_items
-
-    # Load existing fleet files to stage merged fleet and compute dispatch diff.
+    # Load existing fleet files early so --append can check hardware consistency and tags.
     old_state = None
     existing_files = []
     old_manifest = {}
@@ -469,13 +439,73 @@ def import_paths(input_paths, fleet_dir=None, forced_slug=None, apply=False,
                 existing_files = ensure_manifest_files(ROOT, manifest_path=mpath, cache_dir=cdir)
                 old_state = rules.decide(ROOT, fleet_files=existing_files)
 
+    existing_by_slug = collections.defaultdict(list)
+    for ef in existing_files:
+        em = objective.machine_of(strip_run_ext(ef.name))
+        existing_by_slug[em].append(ef)
+
+    planned = {}  # slug -> [(src_path, dst_name)]
+    kept_existing = collections.defaultdict(list)
+    skipped_dups = collections.defaultdict(int)
+    for slug, items in sorted(grouped.items()):
+        ref_run = items[0][2]
+        ref_name = items[0][0].name
+        if append and existing_by_slug.get(slug):
+            ef0 = existing_by_slug[slug][0]
+            ref_run = objective.Run(ef0)
+            ref_name = ef0.name
+            kept_existing[slug] = list(existing_by_slug[slug])
+
+        sig0 = hw_signature(ref_run)
+        for f, _, run in items:
+            sig = hw_signature(run)
+            if sig != sig0:
+                diffs = []
+                if run.facts != ref_run.facts:
+                    diffs.append('facts %#x vs %#x' % (ref_run.facts, run.facts))
+                for k in HW_KEYS:
+                    if run.meta.get(k) != ref_run.meta.get(k):
+                        diffs.append('%s %s vs %s' % (k, ref_run.meta.get(k), run.meta.get(k)))
+                raise SystemExit(
+                    'hardware mismatch within slug %s (%s vs %s): %s\n'
+                    'Use --slug to separate distinct hardware configurations.'
+                    % (slug, ref_name, f.name, ', '.join(diffs))
+                )
+
+        existing_shas = set()
+        used_names = set()
+        if append and existing_by_slug.get(slug):
+            for ef in existing_by_slug[slug]:
+                used_names.add(ef.name)
+                existing_shas.add(sha256_file(ef))
+
+        total_runs = len(kept_existing[slug]) + len(items)
+        if total_runs == 1:
+            planned[slug] = [(items[0][0], '%s.txt.xz' % slug)]
+        else:
+            out_items = []
+            for idx, (f, tag, _) in enumerate(items):
+                if append and f.name.endswith('.xz') and sha256_file(f) in existing_shas:
+                    skipped_dups[slug] += 1
+                    continue
+                base_tag = tag or ('r%d' % idx)
+                t = ('%s-%s' % (tag_prefix, base_tag)) if tag_prefix else base_tag
+                dst_name = '%s.%s.txt.xz' % (slug, t)
+                suffix = 1
+                while dst_name in used_names:
+                    dst_name = '%s.%s_%d.txt.xz' % (slug, t, suffix)
+                    suffix += 1
+                used_names.add(dst_name)
+                out_items.append((f, dst_name))
+            planned[slug] = out_items
+
     replaced = collections.defaultdict(list)
     target_label = str(fdir if dir_mode else mpath)
     with tempfile.TemporaryDirectory(prefix='str-fleet-stage-') as tmp:
         stage = Path(tmp)
         for existing in existing_files:
             em = objective.machine_of(strip_run_ext(existing.name))
-            if em in planned:
+            if em in planned and not append:
                 replaced[em].append(existing.name)
                 continue
             shutil.copy2(existing, stage / existing.name)
@@ -492,10 +522,16 @@ def import_paths(input_paths, fleet_dir=None, forced_slug=None, apply=False,
         print('Planned import into %s:' % target_label)
         for slug, items in sorted(planned.items()):
             h = new_hosts[slug]
-            action = 'replace %d file(s)' % len(replaced[slug]) if replaced[slug] else 'add'
-            names = ', '.join(dst for _, dst in items)
-            print('  %-28s [%s -> %d run(s)] arch=%x/%x l2=%dK l3sh=%dK (%s)' % (
-                slug, action, len(items), h['family'], h['model'], h['l2_kb'], h['l3_share_kb'], names,
+            if append and kept_existing[slug]:
+                action = 'append +%d -> %d run(s)' % (len(items), len(kept_existing[slug]) + len(items))
+            elif replaced[slug]:
+                action = 'replace %d -> %d run(s)' % (len(replaced[slug]), len(items))
+            else:
+                action = 'add -> %d run(s)' % len(items)
+            dup_note = (' (skipped %d identical)' % skipped_dups[slug]) if skipped_dups[slug] else ''
+            names = ', '.join(dst for _, dst in items) or '(none)'
+            print('  %-28s [%s%s] arch=%x/%x l2=%dK l3sh=%dK (%s)' % (
+                slug, action, dup_note, h['family'], h['model'], h['l2_kb'], h['l3_share_kb'], names,
             ))
 
         print('')
@@ -577,6 +613,8 @@ def cmd_import(args):
         apply=args.apply,
         manifest_path=args.manifest,
         upload_url=args.upload_url,
+        append=args.append,
+        tag_prefix=args.tag_prefix,
     )
 
 
@@ -601,6 +639,7 @@ def cmd_import_gha(args):
             ['gh', 'run', 'download', rid, '-p', 'probe-*', '-D', tmp],
             cwd=ROOT, check=True,
         )
+        prefix = args.tag_prefix or (rid if args.append else '')
         return import_paths(
             [tmp],
             fleet_dir=args.fleet or None,
@@ -608,6 +647,8 @@ def cmd_import_gha(args):
             apply=args.apply,
             manifest_path=args.manifest,
             upload_url=args.upload_url,
+            append=args.append,
+            tag_prefix=prefix,
         )
 
 
@@ -634,6 +675,8 @@ def main():
     sp_im.add_argument('--manifest', default=str(MANIFEST), help='fleet manifest JSON (default dev/lab/fleet.json)')
     sp_im.add_argument('--fleet', default='', help='write into a local fleet directory instead of view.homelab.cam + manifest')
     sp_im.add_argument('--upload-url', default=DEFAULT_UPLOAD_URL, help='artifact CAS upload endpoint')
+    sp_im.add_argument('--append', action='store_true', help='append new runs to existing machines instead of replacing')
+    sp_im.add_argument('--tag-prefix', default='', help='optional prefix for run tags (useful with --append)')
     sp_im.add_argument('--apply', action='store_true', help='upload and update manifest (default dry-run)')
     sp_im.set_defaults(func=cmd_import)
 
@@ -644,6 +687,8 @@ def main():
     sp_gh.add_argument('--manifest', default=str(MANIFEST), help='fleet manifest JSON (default dev/lab/fleet.json)')
     sp_gh.add_argument('--fleet', default='', help='write into a local fleet directory instead of view.homelab.cam + manifest')
     sp_gh.add_argument('--upload-url', default=DEFAULT_UPLOAD_URL, help='artifact CAS upload endpoint')
+    sp_gh.add_argument('--append', action='store_true', help='append new runs to existing machines instead of replacing')
+    sp_gh.add_argument('--tag-prefix', default='', help='optional prefix for run tags (default run ID when --append)')
     sp_gh.add_argument('--apply', action='store_true', help='upload and update manifest (default dry-run)')
     sp_gh.set_defaults(func=cmd_import_gha)
 

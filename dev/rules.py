@@ -706,6 +706,41 @@ def fit_scalar_optimal(samples, hosts, all_cands, cand_needs, lam, max_depth=4,
 # Stage 1: Mode -> ISA resolution & Exact DP Per-Machine Curve Smoother
 # ---------------------------------------------------------------------------
 
+def _pick_evex_variant(fam, mode, gen_lo, canon, other, rel_machines, wls):
+    """Compare evex vs evex512 across rel_machines with equal weight per machine."""
+    if not rel_machines:
+        return canon
+    k_lo = 20 if mode in ('nt', 'nt2') else gen_lo
+    mach_means, mach_vars = [], []
+    for m in rel_machines:
+        wsum, wd = 0.0, 0.0
+        for k in range(k_lo, 26):
+            row = wls[m].get('%s.%d' % (fam, k), {})
+            if canon in row and other in row:
+                diff = row[canon][0] - row[other][0]  # >0 means other is faster than canon
+                se = math.hypot(max(row[canon][1], 0.005), max(row[other][1], 0.005))
+                w = 1.0 / (se * se)
+                wsum += w
+                wd += w * diff
+        if wsum > 0:
+            mach_means.append(wd / wsum)
+            mach_vars.append(1.0 / wsum)
+    if not mach_means:
+        return canon
+    nm = len(mach_means)
+    mean_adv = sum(mach_means) / nm
+    pool_se = math.sqrt(sum(mach_vars)) / nm
+    lcb_adv = mean_adv - 2.0 * pool_se
+    return other if lcb_adv > ISA_EVEX_DROP_BAR else canon
+
+
+def _tier_key(tier_choice, mode, host):
+    tier = isa_tier_of(host['bits'])
+    if tier == 'evex512' and 'AMD' in host['bits'] and (mode, 'evex512_amd') in tier_choice:
+        return 'evex512_amd'
+    return tier
+
+
 def resolve_mode_isa_map(fam, gcands, cand_needs, hosts, wls, train_machines, gen_lo):
     """Determine the canonical ISA kernel for each (mode, isa_tier) in a size-class family.
 
@@ -769,37 +804,25 @@ def resolve_mode_isa_map(fam, gcands, cand_needs, hosts, wls, train_machines, ge
             if 'AVX512' in tbits:
                 evex_cands = [c for c in legal if isa_of_kernel(c) in ('evex', 'evex512')]
                 if len(evex_cands) >= 2:
-                    # Compare evex vs evex512 across training hosts of this exact tier
-                    # with equal weight per machine (never let a low-SE host drown out another!).
                     rel_machines = [
                         m for m in train_machines
                         if isa_tier_of(hosts[m]['bits']) == tname
                     ]
                     if rel_machines:
                         other = next(c for c in evex_cands if c != canon)
-                        # Focus on buckets where this mode is relevant (all buckets for loop; k>=20 for nt).
-                        k_lo = 20 if mode in ('nt', 'nt2') else gen_lo
-                        mach_means, mach_vars = [], []
-                        for m in rel_machines:
-                            wsum, wd = 0.0, 0.0
-                            for k in range(k_lo, 26):
-                                row = wls[m].get('%s.%d' % (fam, k), {})
-                                if canon in row and other in row:
-                                    diff = row[canon][0] - row[other][0]  # >0 means other is faster than canon
-                                    se = math.hypot(max(row[canon][1], 0.005), max(row[other][1], 0.005))
-                                    w = 1.0 / (se * se)
-                                    wsum += w
-                                    wd += w * diff
-                            if wsum > 0:
-                                mach_means.append(wd / wsum)
-                                mach_vars.append(1.0 / wsum)
-                        if mach_means:
-                            nm = len(mach_means)
-                            mean_adv = sum(mach_means) / nm
-                            pool_se = math.sqrt(sum(mach_vars)) / nm
-                            lcb_adv = mean_adv - 2.0 * pool_se
-                            if lcb_adv > ISA_EVEX_DROP_BAR:
-                                pick = other
+                        if tname == 'evex512':
+                            amd_ms = [m for m in rel_machines if 'AMD' in hosts[m]['bits']]
+                            intel_ms = [m for m in rel_machines if 'AMD' not in hosts[m]['bits']]
+                            if amd_ms and intel_ms:
+                                pick_intel = _pick_evex_variant(fam, mode, gen_lo, canon, other, intel_ms, wls)
+                                pick_amd = _pick_evex_variant(fam, mode, gen_lo, canon, other, amd_ms, wls)
+                                pick = pick_intel
+                                if pick_amd != pick_intel:
+                                    tier_choice[(mode, 'evex512_amd')] = pick_amd
+                            else:
+                                pick = _pick_evex_variant(fam, mode, gen_lo, canon, other, rel_machines, wls)
+                        else:
+                            pick = _pick_evex_variant(fam, mode, gen_lo, canon, other, rel_machines, wls)
             tier_choice[(mode, tname)] = pick
         mode_trees[mode] = _tree_from_tier_map(tier_choice, mode, cand_needs, gcands)
 
@@ -808,7 +831,9 @@ def resolve_mode_isa_map(fam, gcands, cand_needs, hosts, wls, train_machines, ge
 
 def _tree_from_tier_map(tier_choice, mode, cand_needs, all_cands):
     """Build exact capability-safe ISA ladder tree from a {tier -> kernel} mapping."""
-    need_zmm = tier_choice[(mode, 'evex512')] != tier_choice[(mode, 'evex')]
+    pick_zmm = tier_choice[(mode, 'evex512')]
+    pick_zmm_amd = tier_choice.get((mode, 'evex512_amd'), pick_zmm)
+    need_zmm = (pick_zmm != tier_choice[(mode, 'evex')]) or (pick_zmm_amd != tier_choice[(mode, 'evex')])
     need_avx512 = need_zmm or tier_choice[(mode, 'evex')] != tier_choice[(mode, 'avx2')]
     need_avx2 = need_avx512 or tier_choice[(mode, 'avx2')] != tier_choice[(mode, 'sse42')]
     need_sse42 = tier_choice[(mode, 'sse42')] != tier_choice[(mode, 'sse2')]
@@ -839,7 +864,17 @@ def _tree_from_tier_map(tier_choice, mode, cand_needs, all_cands):
 
     n_no512 = build_low(ISA_FORBIDS['AVX512'])
     if need_zmm:
-        n_zmm = leaf('evex512', ISA_IMPLIES['ZMM'], frozenset(), frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'}))
+        zmm_bits = frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'})
+        if pick_zmm_amd != pick_zmm:
+            n_zmm = Node(
+                pred=('bit', 'AMD'),
+                yes=leaf('evex512_amd', ISA_IMPLIES['ZMM'], frozenset(), zmm_bits | {'AMD'}),
+                no=leaf('evex512', ISA_IMPLIES['ZMM'], frozenset(), zmm_bits),
+                known_isa=ISA_IMPLIES['ZMM'],
+                known_bits=zmm_bits,
+            )
+        else:
+            n_zmm = leaf('evex512', ISA_IMPLIES['ZMM'], frozenset(), zmm_bits)
         n_noz = leaf('evex', ISA_IMPLIES['AVX512'], ISA_FORBIDS['ZMM'], frozenset({'SSE42', 'AVX2', 'AVX512'}))
         n_512 = Node(pred=('bit', 'ZMM'), yes=n_zmm, no=n_noz, known_isa=ISA_IMPLIES['AVX512'], known_bits=frozenset({'SSE42', 'AVX2', 'AVX512'}))
     else:
@@ -847,12 +882,12 @@ def _tree_from_tier_map(tier_choice, mode, cand_needs, all_cands):
     return simplify_tree(Node(pred=('bit', 'AVX512'), yes=n_512, no=n_no512))
 
 
-def _mode_bucket_stats(wls_m, fam, k, legal_modes, tier, tier_choice):
+def _mode_bucket_stats(wls_m, fam, k, legal_modes, host, tier_choice):
     """Return {mode: (delta_vs_best_mode, se)} for bucket k on one machine."""
     row = wls_m.get('%s.%d' % (fam, k), {})
     raw = {}
     for mode in legal_modes:
-        c = tier_choice.get((mode, tier))
+        c = tier_choice.get((mode, _tier_key(tier_choice, mode, host)))
         if c and c in row:
             raw[mode] = (row[c][0], max(row[c][1], 0.004))
     if not raw:
@@ -869,11 +904,10 @@ def smooth_family_dp(fam, ks, host, wls_m, legal_modes, tier_choice,
       segments = [(k0, k1, mode), ...]
       smoothed_bucket_regrets[k][mode] = (regret_lcb, raw_diff_vs_dp_mode, se)
     """
-    tier = isa_tier_of(host['bits'])
     bstats = {}
     valid_ks = []
     for k in ks:
-        st = _mode_bucket_stats(wls_m, fam, k, legal_modes, tier, tier_choice)
+        st = _mode_bucket_stats(wls_m, fam, k, legal_modes, host, tier_choice)
         if st:
             bstats[k] = st
             valid_ks.append(k)
@@ -1261,22 +1295,23 @@ def fit_mode_tree(fam, samples, hosts, all_modes, lam, max_depth=4, min_hw_machi
     return simplify_tree(tree)
 
 
-def compose_mode_and_isa(mode_node, mode_trees, known_bits=frozenset(), known_isa=frozenset(), forbidden_isa=frozenset()):
+def compose_mode_and_isa(mode_node, mode_trees, known_bits=frozenset(), forbidden_bits=frozenset(), known_isa=frozenset(), forbidden_isa=frozenset()):
     """Substitute each abstract mode leaf with its capability-safe ISA ladder subtree."""
     if mode_node.choice is not None:
         sub = mode_trees[mode_node.choice]
-        return _stamp_context(sub, known_bits=known_bits, known_isa=known_isa, forbidden_isa=forbidden_isa)
+        return _stamp_context(sub, known_bits=known_bits, forbidden_bits=forbidden_bits, known_isa=known_isa, forbidden_isa=forbidden_isa)
     p = mode_node.pred
     yk_bits = known_bits | ({p[1]} if p[0] == 'bit' else frozenset())
+    nf_bits = forbidden_bits | ({p[1]} if p[0] == 'bit' else frozenset())
     yk_isa = known_isa | (ISA_IMPLIES[p[1]] if p[0] == 'bit' and p[1] in ISA_IMPLIES else frozenset())
     nf_isa = forbidden_isa | (ISA_FORBIDS[p[1]] if p[0] == 'bit' and p[1] in ISA_FORBIDS else frozenset())
-    yn = compose_mode_and_isa(mode_node.yes, mode_trees, yk_bits, yk_isa, forbidden_isa)
-    nn = compose_mode_and_isa(mode_node.no, mode_trees, known_bits, known_isa, nf_isa)
+    yn = compose_mode_and_isa(mode_node.yes, mode_trees, yk_bits, forbidden_bits, yk_isa, forbidden_isa)
+    nn = compose_mode_and_isa(mode_node.no, mode_trees, known_bits, nf_bits, known_isa, nf_isa)
     return simplify_tree(Node(pred=p, yes=yn, no=nn, known_isa=known_isa, forbidden_isa=forbidden_isa, known_bits=known_bits))
 
 
-def _stamp_context(node, known_bits=frozenset(), known_isa=frozenset(), forbidden_isa=frozenset()):
-    """Propagate outer branch facts (AMD, ERMS, etc.) into leaf metadata for clean JCC emission."""
+def _stamp_context(node, known_bits=frozenset(), forbidden_bits=frozenset(), known_isa=frozenset(), forbidden_isa=frozenset()):
+    """Propagate outer branch facts (AMD, ERMS, etc.) into leaf metadata and prune redundant bit tests."""
     if node.choice is not None:
         return Node(
             choice=node.choice,
@@ -1287,18 +1322,24 @@ def _stamp_context(node, known_bits=frozenset(), known_isa=frozenset(), forbidde
             stats=node.stats,
         )
     p = node.pred
+    if p[0] == 'bit':
+        if p[1] in known_bits:
+            return _stamp_context(node.yes, known_bits, forbidden_bits, known_isa, forbidden_isa)
+        if p[1] in forbidden_bits:
+            return _stamp_context(node.no, known_bits, forbidden_bits, known_isa, forbidden_isa)
     yk_bits = known_bits | ({p[1]} if p[0] == 'bit' else frozenset())
+    nf_bits = forbidden_bits | ({p[1]} if p[0] == 'bit' else frozenset())
     yk_isa = known_isa | (ISA_IMPLIES[p[1]] if p[0] == 'bit' and p[1] in ISA_IMPLIES else frozenset())
     nf_isa = forbidden_isa | (ISA_FORBIDS[p[1]] if p[0] == 'bit' and p[1] in ISA_FORBIDS else frozenset())
-    return Node(
+    return simplify_tree(Node(
         pred=p,
-        yes=_stamp_context(node.yes, yk_bits, yk_isa, forbidden_isa),
-        no=_stamp_context(node.no, known_bits, known_isa, nf_isa),
+        yes=_stamp_context(node.yes, yk_bits, forbidden_bits, yk_isa, forbidden_isa),
+        no=_stamp_context(node.no, known_bits, nf_bits, known_isa, nf_isa),
         loss=node.loss,
         known_isa=node.known_isa | known_isa,
         forbidden_isa=node.forbidden_isa | forbidden_isa,
         known_bits=node.known_bits | known_bits,
-    )
+    ))
 
 
 def fit_model(src, hosts, wls, train_machines):
@@ -2148,7 +2189,7 @@ def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None):
             tot_raw, tot_lcb, n_k = 0.0, 0.0, 0
             parts = []
             for k0, k1, mode in segs:
-                c = tier_choice[(mode, tier)]
+                c = tier_choice[(mode, _tier_key(tier_choice, mode, h))]
                 parts.append('%d..%d:%s(%s)' % (k0, k1, mode, isa_of_kernel(c)))
                 for k in range(k0, k1 + 1):
                     row = wls[m].get('%s.%d' % (fam, k), {})

@@ -102,7 +102,7 @@ jobs:
           chmod +x bench
 
           MODEL=$(awk -F': *' '/^model name/{print $2; exit}' /proc/cpuinfo || echo unknown)
-          SLUG=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed -E 's/\((r|tm)\)//g; s/[^a-z0-9]+/-/g; s/-[0-9]+-core(-|$)/\1/g; s/-(cpu|processor|with-radeon.*)//g; s/-+/-/g; s/^-|-$//g')
+          SLUG=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed -E 's/\((r|tm)\)//g; s/[^a-z0-9]+/-/g; s/-[0-9]+-core(-|$)/\1/g; s/-[0-9]+(-[0-9]+)?ghz(-|$)/\2/g; s/-(cpu|processor|with-radeon.*)//g; s/-+/-/g; s/^-|-$//g')
           [ -n "$SLUG" ] || SLUG="unknown-x86-64"
           echo "=== slot=$PROBE_SLOT os=$PROBE_OS nproc=$(nproc) model=$MODEL slug=$SLUG ==="
           lscpu | grep -E 'Model name|Vendor|Family|Model:|Stepping|CPU\(s\)|Thread|Core|L1d|L2|L3|Flags' || true
