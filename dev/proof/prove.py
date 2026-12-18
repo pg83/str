@@ -1321,7 +1321,7 @@ class StrCat(Writer):
             st.pc.append(S.ule(scanned, r))
         st.facts = getattr(st, 'facts', []) + [('d', const(64, 0), r)]
         st.dfront = r
-        X.call_return(st, r, 'c%d_' % self.calls, preserved=preserved_gprs(prover.img, st.rip))
+        X.call_return(st, r, 'c%d_' % self.calls, preserved=preserved_gprs(prover.mach.image, st.rip))
 
     def copy_call(self, prover, st, what):
         dst, src = st.gpr['rdi'], st.gpr['rsi']
@@ -1347,7 +1347,7 @@ class StrCat(Writer):
         st.regions[0] = (self.base, S.lam(x, S.ite(S.and_(S.ule(q, x), S.ult(x, S.add(q, n))),
                                                   S.select(self.S, S.add(S.sub(self.s, self.sbase), S.sub(x, q))), S.select(old, x))))
         st.stores.append((dst, n, st.rip, S.TRUE, ('movs', src, self.S, S.sub(src, self.sbase))))
-        X.call_return(st, dst, 'c%d_' % self.calls, preserved=preserved_gprs(prover.img, st.rip))
+        X.call_return(st, dst, 'c%d_' % self.calls, preserved=preserved_gprs(prover.mach.image, st.rip))
         return L
 
     def c_strcpy(self, prover, st):
@@ -1940,7 +1940,7 @@ class TruffleScan32:
         if st.gpr['rsp'] is X.RSP0:
             return tail_call(self, prover, st, pre)
         prover.later(prover.prove, st, pre, self.show())
-        X.call_return(st, self.r, 'c_', preserved=preserved_gprs(prover.img, st.rip))
+        X.call_return(st, self.r, 'c_', preserved=preserved_gprs(prover.mach.image, st.rip))
 
     def early(self, a, n):
         return nonempty(n)
@@ -2080,7 +2080,7 @@ class Over:
 
     def returns(self, prover, st, rax):
         self.calls += 1
-        X.call_return(st, rax, 'c%d_' % self.calls, preserved=preserved_gprs(prover.img, st.rip))
+        X.call_return(st, rax, 'c%d_' % self.calls, preserved=preserved_gprs(prover.mach.image, st.rip))
 
     def tail(self, st):
         return st.gpr['rsp'] is X.RSP0
@@ -2295,13 +2295,41 @@ class OverStrlcpy(Over):
         self.d, self.s = self.buffer('d', self.n), self.string('s')
         return [self.d.base, self.s.base, self.n]
 
+    def early(self, a, n):
+        o, off = self.owner_of(a)
+        if o is None:
+            raise Failure('a load of no object: %r' % a)
+        if o is self.s:
+            return S.and_(nonempty(n), S.or_(
+                S.ult(page(a), page(o.base)),
+                S.ult(page(S.add(o.base, o.stop)), page(last_of(a, n))),
+            ))
+        return S.not_(fits(off, const(64, n), o.read))
+
     def obligations(self, st):
-        L = self.one(st, 'strlen')[3]
+        L_fast = const(64, 16)
+        for j in range(15, -1, -1):
+            L_fast = S.ite(S.is_zero(S.select(self.s.arr, const(64, j))), const(64, j), L_fast)
+        calls = self.calls_of(st, 'strlen')
+        extra = []
+        if not calls:
+            L = L_fast
+            extra.append(('fast path only when a NUL lies in the first 16 bytes', [S.not_(S.ult(L_fast, const(64, 16)))]))
+        else:
+            _, o, off, r = self.one(st, 'strlen')
+            if o is not self.s:
+                raise Failure('strlen of %s, not s' % o.name)
+            L = S.add(off, r)
+            extra.append(('strlen starts at 0 or past 16 non-NUL bytes', [S.not_(S.or_(
+                S.is_zero(off),
+                S.and_(S.eq(off, const(64, 16)), S.eq(L_fast, const(64, 16))),
+            ))]))
         last = S.sub(self.n, const(64, 1))
         k = S.ite(S.ult(L, last), L, last)
         want = lambda x: S.ite(S.is_zero(self.n), S.select(self.d.arr, x), S.ite(S.ult(x, k), S.select(self.s.arr, x),
                                S.ite(S.eq(x, k), const(8, 0), S.select(self.d.arr, x))))
-        return (self.answer(st, L, 'the answer s\'s length') + self.memory_is(st, self.d, want, 'd: s\'s first k bytes and a NUL, nothing else')
+        return (extra + self.answer(st, L, 'the answer s\'s length')
+                + self.memory_is(st, self.d, want, 'd: s\'s first k bytes and a NUL, nothing else')
                 + self.unchanged(st, self.d)), self.show()
 
 

@@ -13,9 +13,9 @@ def entries(slot, sse42='sse2', avx2='avx2', evex='evex512', evex512='evex512'):
     return out
 
 
-def kernels(name, evex='evex512', evex512='evex512'):
+def kernels(name, sse42='sse2', evex='evex512', evex512='evex512'):
     """Shared kernels use jcc.* symbols for the padded copies."""
-    tiers = ('sse2', 'sse2', 'avx2', 'avx2', evex, evex, evex512)
+    tiers = ('sse2', sse42, 'avx2', 'avx2', evex, evex, evex512)
     return {c: ('jcc.' if c.endswith('_jcc') else '') + name + '_' + t for c, t in zip(CONFIGS, tiers)}
 
 
@@ -31,7 +31,7 @@ FUNCS = {
     'strcpy': entries('strcpy', evex='evex'),
     'strcat': entries('strcat', evex='evex'),
     'strspn': entries('strspn', sse42='sse42', evex='evex', evex512='evex'),
-    'strcspn': entries('strcspn', sse42='sse42', avx2='avx2_flags', evex='evex', evex512='evex'),
+    'strcspn': entries('strcspn', sse42='sse42', evex='evex', evex512='evex'),
     'strlen_tail': kernels('strlen_tail'),
     'strnlen_large': kernels('strnlen_large'),
     'strcmp_tail': kernels('strcmp_tail'),
@@ -40,7 +40,7 @@ FUNCS = {
     'copy_no': kernels('copy_no_loop', evex='avx2', evex512='avx2'),
     'fill_large': kernels('fill_loop', evex='evex', evex512='evex'),
     'memcmp_large': kernels('cmp_loop'),
-    'memchr_large': kernels('chr_loop'),
+    'memchr_large': kernels('chr_loop', sse42='sse42'),
 }
 for spec in ('strspn', 'strcspn'):
     FUNCS[spec + '_long'] = dict(FUNCS[spec])
@@ -140,7 +140,7 @@ SMOKE = (
     ('truffle_scan32_avx2_jcc', 'avx2_jcc.truffle_scan32_jcc', 'truffle_scan32', ('--induct', '--classes', '1')),
     ('copy_no_loop_sse2', 'copy_no_loop_sse2', 'copy_no', ('--induct', '--class-lo', '9', '--align', '0')),
     ('copy_no_loop_avx2', 'copy_no_loop_avx2', 'copy_no', ('--induct', '--class-lo', '9', '--align', '0')),
-    ('copy_ob_loop_evex', 'copy_ob_loop_evex', 'copy_ob', ('--max', '384', '--class-lo', '9', '--align', '0')),
+    ('copy_ob_loop_evex', 'copy_ob_loop_evex', 'copy_ob', ('--max', '640', '--class-lo', '9', '--align', '0')),
     ('fill_loop_evex', 'fill_loop_evex', 'fill_large', ('--induct', '--class-lo', '9', '--align', '0')),
     ('derived_bcmp', 'str_bcmp', 'bcmp', ('--induct', '--classes', '1')),
     ('derived_mempcpy', 'str_mempcpy', 'mempcpy', ('--induct', '--classes', '1')),

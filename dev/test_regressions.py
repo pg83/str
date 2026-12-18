@@ -95,6 +95,44 @@ class CodegenTest(unittest.TestCase):
                 ('u', 'sse2', SimpleNamespace(name='caller_bad'), False, 0x500, caller_code, unaligned_mf, [(1, 'R_X86_64_PC32', 'a16', -4)]),
             ])
 
+    def test_collect_slot_targets_includes_resolve_and_skips_direct_calls(self):
+        from opt.library import collect_slot_targets
+
+        def make_sym(name, uses):
+            v = SimpleNamespace(op=SimpleNamespace(attrs={'name': name}), uses=[])
+            for kind, is_callee in uses:
+                v.uses.append(SimpleNamespace(kind=kind, args=[v] if is_callee else [None, v]))
+            return v
+
+        v_kern = make_sym('jcc.copy_no_nt2_evex512', [('ret', False)])
+        v_help = make_sym('tikhonov_prefer_evex', [('call', True)])
+        v_data = make_sym('tikhonov_copy_no_w', [('load', False)])
+        v_other = make_sym('fill_nt_evex512', [('select', False)])
+        fn_res = SimpleNamespace(
+            name='_SKN7configs20resolve_copy_no_modeEPK9str_factsj',
+            consts={
+                ('p', 'sym', 'k'): v_kern,
+                ('p', 'sym', 'h'): v_help,
+                ('p', 'sym', 'd'): v_data,
+            },
+        )
+        fn_any = SimpleNamespace(
+            name='_SKN7configs13custom_pickerEPK9str_facts',
+            consts={('p', 'sym', 'o'): v_other},
+        )
+        dispatch = SimpleNamespace(
+            functions={'res': fn_res, 'any': fn_any},
+            data=SimpleNamespace(sections={}, symbols=[]),
+            ast=SimpleNamespace(records={}),
+        )
+        table_fields = [
+            ('copy_no', SimpleNamespace(size=24), 0),
+            ('fill', SimpleNamespace(size=24), 24),
+        ]
+        _, slot_targets = collect_slot_targets(dispatch, [], table_fields, data_names={'tikhonov_copy_no_w'})
+        self.assertEqual(slot_targets['copy_no'], {'jcc.copy_no_nt2_evex512'})
+        self.assertEqual(slot_targets['fill'], {'fill_nt_evex512'})
+
 
 class BuildTest(unittest.TestCase):
     def test_share_only_equal_tables(self):
@@ -402,6 +440,31 @@ class ProofTest(unittest.TestCase):
                 lemma = p.no_stop_below(st, smt.const(64, len(bits)))
                 self.assertEqual(lemma is not None, last == 'unsat')
                 self.assertEqual(seen, set(bits))
+
+    def test_symbolic_str_table_load(self):
+        from proof import machine, smt
+
+        sec = SimpleNamespace(flags=3)  # SHF_WRITE | SHF_ALLOC
+        tb = 0x404000
+        img = SimpleNamespace(
+            section_at=lambda a: sec if tb <= a < tb + 408 else None,
+            symbols={'str_table': tb},
+            object_sizes={'str_table': 408},
+            byte=lambda a: (a - tb) & 0xff,
+        )
+        m = SimpleNamespace(image=img)
+
+        # Symbolic execution: returns read-only symbolic str_table_* bytes without recording caller loads.
+        st_sym = SimpleNamespace(cmem=None, loads=[], win=[], regions=[], stack={})
+        got_sym = machine.load(m, st_sym, smt.const(64, tb + 0x10), 8, 0x1000)
+        self.assertEqual(st_sym.loads, [])
+        self.assertEqual([b.op for b in got_sym], ['var'] * 8)
+        self.assertEqual([b.args[0] for b in got_sym], ['str_table_%x' % (0x10 + i) for i in range(8)])
+
+        # Concrete replay: still returns the image bytes directly.
+        st_conc = SimpleNamespace(cmem=(0x800000, b'\x00' * 16), loads=[], win=[], regions=[], stack={})
+        got_conc = machine.load(m, st_conc, smt.const(64, tb + 0x10), 4, 0x1000)
+        self.assertEqual([b.val for b in got_conc], [0x10, 0x11, 0x12, 0x13])
 
 
 class LabTest(unittest.TestCase):

@@ -551,10 +551,16 @@ def collect_slot_targets(dispatch, configs, table_fields, data_names=()):
     families = ('copy_no', 'copy_of', 'copy_ob', 'fill', 'cmp', 'chr')
     for fn in dispatch.functions.values():
         lname = mangle.logical_name(fn.name)
+        taken = [sym for sym in address_taken_syms(fn) if sym not in data_names]
         for fam in families:
-            if lname == 'pick_' + fam or lname.startswith('pick_' + fam + '_'):
-                for sym in referenced(fn):
-                    if sym not in data_names:
+            if (lname == 'pick_' + fam or lname.startswith('pick_' + fam + '_')
+                    or lname == 'resolve_' + fam or lname.startswith('resolve_' + fam + '_')):
+                slot_targets[fam].update(taken)
+            else:
+                for sym in taken:
+                    sbase = mangle.logical_name(sym)
+                    sbase = sbase[4:] if sbase.startswith('jcc.') else sbase
+                    if sbase.startswith(fam + '_'):
                         slot_targets[fam].add(sym)
     cand_sec = _find_data_section(dispatch, 'str_candidates')
     if cand_sec is not None and 'str_config' in dispatch.ast.records:
@@ -797,6 +803,14 @@ def build_library(source, archive, out, defines, phases, abi, variants=None, inc
 
 def referenced(fn):
     return [v.op.attrs['name'] for (_, *k), v in fn.consts.items() if k and k[0] == 'sym' and v.uses]
+
+
+def address_taken_syms(fn):
+    return [
+        v.op.attrs['name']
+        for (_, *k), v in fn.consts.items()
+        if k and k[0] == 'sym' and any(u.kind != 'call' or u.args[0] is not v for u in v.uses)
+    ]
 
 
 def api_names(modules):

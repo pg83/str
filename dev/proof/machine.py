@@ -375,10 +375,15 @@ def load(m, st, addr, n, rip, conds=None):
     sec = m.image.section_at(addr.val) if S.is_const(addr) else None
     if sec is not None and not sec.flags & 1:
         return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
-    if st.cmem is not None and sec is not None and 'str_table' in m.image.symbols:
+    if sec is not None and 'str_table' in m.image.symbols:
         tb = m.image.symbols['str_table']
         if tb <= addr.val and addr.val + n <= tb + m.image.object_sizes.get('str_table', 0):
-            return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
+            if st.cmem is not None:
+                return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
+            # str_table is populated at startup by str_choose() with runtime
+            # cut thresholds and pointers: model each byte as a read-only
+            # symbolic constant disjoint from caller buffers.
+            return [var('str_table_%x' % (addr.val + i - tb), 8) for i in range(n)]
     if st.cmem is not None:
         base, buf = st.cmem
         if not S.is_const(addr) or not base <= addr.val <= addr.val + n <= base + len(buf):
