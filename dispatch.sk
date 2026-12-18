@@ -1,148 +1,133 @@
-enum {
-    STR_SSE42 = 1,
-    STR_AVX2 = 2,
-    STR_AVX512 = 4,
-    STR_ZMM = 8,
-    STR_ERMS = 16,
-    STR_AMD = 32,
-    STR_JCC = 64,
-    STR_FSRM = 128,
-    STR_FSRS = 256,
-    STR_FZRM = 512,
-    STR_L3_INCL = 1024,
-}
+enum:
+    STR_SSE42 = 1
+    STR_AVX2 = 2
+    STR_AVX512 = 4
+    STR_ZMM = 8
+    STR_ERMS = 16
+    STR_AMD = 32
+    STR_JCC = 64
+    STR_FSRM = 128
+    STR_FSRS = 256
+    STR_FZRM = 512
+    STR_L3_INCL = 1024
 
-enum {
-    TIKHONOV_MODE_F = 54,
-    TIKHONOV_HW_F = 7,
-    TIKHONOV_K_HI = 24,
-    TIKHONOV_EVEX_BAR = 82,
-    TIKHONOV_STRIDE = 24,
-}
+enum:
+    TIKHONOV_MODE_F = 54
+    TIKHONOV_HW_F = 7
+    TIKHONOV_K_HI = 24
+    TIKHONOV_EVEX_BAR = 82
+    TIKHONOV_STRIDE = 24
 
-struct str_cpuid {
-    max_leaf: u32,
-    vendor_ebx: u32,
-    vendor_edx: u32,
-    vendor_ecx: u32,
-    eax1: u32,
-    ecx1: u32,
-    ebx7: u32,
-    ecx7: u32,
-    edx7: u32,
-    eax7_1: u32,
-    ecx81: u32,
-    eax821: u32,
-    xcr0: u32,
-    translated: u32,
-    l1d_kb: u32,
-    l2_kb: u32,
-    l3_kb: u32,
-    l3_sharing: u32,
-    cache_flags: u32,
-}
+struct str_cpuid:
+    max_leaf: u32
+    vendor_ebx: u32
+    vendor_edx: u32
+    vendor_ecx: u32
+    eax1: u32
+    ecx1: u32
+    ebx7: u32
+    ecx7: u32
+    edx7: u32
+    eax7_1: u32
+    ecx81: u32
+    eax821: u32
+    xcr0: u32
+    translated: u32
+    l1d_kb: u32
+    l2_kb: u32
+    l3_kb: u32
+    l3_sharing: u32
+    cache_flags: u32
 
-struct str_facts {
-    bits: u32,
-    l1_log2: u32,
-    l2_log2: u32,
-    l3_log2: u32,
-    l3_share_log2: u32,
-}
+struct str_facts:
+    bits: u32
+    l1_log2: u32
+    l2_log2: u32
+    l3_log2: u32
+    l3_share_log2: u32
 
-struct str_bundle {
-    name: *const i8,
-    needs: u32,
-    memcpy: fn(*void, *const void, usize) -> *void,
-    memmove: fn(*void, *const void, usize) -> *void,
-    memset: fn(*void, i32, usize) -> *void,
-    memcmp: fn(*const void, *const void, usize) -> i32,
-    strlen: fn(*const u8) -> usize,
-    strcpy: fn(*u8, *const u8) -> *u8,
-    strcat: fn(*u8, *const u8) -> *u8,
-    strcmp: fn(*const u8, *const u8) -> i32,
-    strspn: fn(*const u8, *const u8) -> usize,
-    strcspn: fn(*const u8, *const u8) -> usize,
-    memchr: fn(*const void, i32, usize) -> *void,
-    strnlen: fn(*const u8, usize) -> usize,
-    strlen_tail: fn(a: *const u8, s: *const u8) -> usize,
-    strcmp_tail: fn(a: *const u8, b: *const u8) -> i32,
-    strcpy_long: fn(d: *u8, s: *const u8, a: *const u8) -> *void,
-    strnlen_large: fn(s: *const u8, from: *const u8, n: usize) -> usize,
-    strspn_1: fn(from: *const u8, s: *const u8, c: u8) -> usize,
-    strspn_2: fn(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize,
-    strcspn_1: fn(from: *const u8, s: *const u8, c: u8) -> usize,
-    strcspn_2: fn(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize,
-    scan_tables: usize,
-    cmp_fixed: cmp_fn,
-    chr_fixed: chr_fn,
-}
+struct str_bundle:
+    name: *i8
+    needs: u32
+    memcpy: fn(*mut void, *void, usize) -> *mut void
+    memmove: fn(*mut void, *void, usize) -> *mut void
+    memset: fn(*mut void, i32, usize) -> *mut void
+    memcmp: fn(*void, *void, usize) -> i32
+    strlen: fn(*u8) -> usize
+    strcpy: fn(*mut u8, *u8) -> *mut u8
+    strcat: fn(*mut u8, *u8) -> *mut u8
+    strcmp: fn(*u8, *u8) -> i32
+    strspn: fn(*u8, *u8) -> usize
+    strcspn: fn(*u8, *u8) -> usize
+    memchr: fn(*void, i32, usize) -> *mut void
+    strnlen: fn(*u8, usize) -> usize
+    strlen_tail: fn(a: *u8, s: *u8) -> usize
+    strcmp_tail: fn(a: *u8, b: *u8) -> i32
+    strcpy_long: fn(d: *mut u8, s: *u8, a: *u8) -> *mut void
+    strnlen_large: fn(s: *u8, from: *u8, n: usize) -> usize
+    strspn_1: fn(from: *u8, s: *u8, c: u8) -> usize
+    strspn_2: fn(from: *u8, s: *u8, c0: u8, c1: u8) -> usize
+    strcspn_1: fn(from: *u8, s: *u8, c: u8) -> usize
+    strcspn_2: fn(from: *u8, s: *u8, c0: u8, c1: u8) -> usize
+    scan_tables: usize
+    cmp_fixed: cmp_fn
+    chr_fixed: chr_fn
 
-struct str_config {
-    name: *const i8,
-    needs: u32,
-    table: str_table,
-}
+struct str_config:
+    name: *i8
+    needs: u32
+    table: str_table
 
-struct str_kernel {
-    name: *const i8,
-    needs: u32,
-    from: u32,
-    to: u32,
-    family: u32,
-    copy: copy_fn,
-    fill: fill_fn,
-    cmp: cmp_fn,
-    chr: chr_fn,
-}
+struct str_kernel:
+    name: *i8
+    needs: u32
+    from: u32
+    to: u32
+    family: u32
+    copy: copy_fn
+    fill: fill_fn
+    cmp: cmp_fn
+    chr: chr_fn
 
-@inline
-fn bit(word: u32, i: u32) -> bool {
-    return (word >> i) & 1
-}
+inline bit(word: u32, i: u32) -> bool:
+    return ((word >> i) & 1) != 0
 
-fn read_caches(c: *str_cpuid, leaf: u32) {
-    var r: [4]u32
+fn read_caches(c: *mut str_cpuid, leaf: u32):
+    r: [4]u32
 
-    for var sub: u32 = 0; sub < 16; sub += 1 {
+    for sub in 0u32..16u32:
         cpuid(leaf, sub, r)
-        let ctype = r[0] & 0x1fu32
+        ctype = r[0] & 0x1f
 
-        if !ctype {
+        if not ctype:
             break
-        }
 
-        let level = (r[0] >> 5) & 7u32
-        let sharing = ((r[0] >> 14) & 0xfffu32) + 1u32
-        let incl = (r[3] >> 1) & 1u32
-        let line = u64((r[1] & 0xfffu32) + 1)
-        let parts = u64(((r[1] >> 12) & 0x3ffu32) + 1)
-        let ways = u64(((r[1] >> 22) & 0x3ffu32) + 1)
-        let sets = u64(r[2]) + 1
-        let kb = u32((line * parts * ways * sets) >> 10)
+        level = (r[0] >> 5) & 7
+        sharing = ((r[0] >> 14) & 0xfff) + 1
+        incl = (r[3] >> 1) & 1
+        line = u64((r[1] & 0xfff) + 1)
+        parts = u64(((r[1] >> 12) & 0x3ff) + 1)
+        ways = u64(((r[1] >> 22) & 0x3ff) + 1)
+        sets = u64(r[2]) + 1
+        kb = u32((line * parts * ways * sets) >> 10)
 
-        if level == 1 && (ctype == 1 || ctype == 3) {
+        if level == 1 and (ctype == 1 or ctype == 3):
             c.l1d_kb = kb
-        } else if level == 2 {
+        elif level == 2:
             c.l2_kb = kb
 
-            if incl {
-                c.cache_flags |= 1u32
-            }
-        } else if level == 3 {
+            if incl:
+                c.cache_flags |= 1
+        elif level == 3:
             c.l3_kb = kb
             c.l3_sharing = sharing
 
-            if incl {
-                c.cache_flags |= 2u32
-            }
-        }
-    }
-}
+            if incl:
+                c.cache_flags |= 2
 
 @export_c(str_cpuid_read, STR_TEST)
-fn str_cpuid_read(c: *str_cpuid) {
-    var r: [4]u32
+fn str_cpuid_read(c: *mut str_cpuid):
+    r: [4]u32
     cpuid(0, 0, r)
     c.max_leaf = r[0]
     c.vendor_ebx = r[1]
@@ -156,17 +141,15 @@ fn str_cpuid_read(c: *str_cpuid) {
     c.edx7 = 0
     c.eax7_1 = 0
 
-    if c.max_leaf >= 7 {
+    if c.max_leaf >= 7:
         cpuid(7, 0, r)
         c.ebx7 = r[1]
         c.ecx7 = r[2]
         c.edx7 = r[3]
 
-        if r[0] >= 1 {
+        if r[0] >= 1:
             cpuid(7, 1, r)
             c.eax7_1 = r[0]
-        }
-    }
 
     cpuid(0x8000_0001u32, 0, r)
     c.ecx81 = r[2]
@@ -177,492 +160,409 @@ fn str_cpuid_read(c: *str_cpuid) {
     c.l3_kb = 0
     c.l3_sharing = 0
     c.cache_flags = 0
-    var ext: [4]u32
-    var brand: [4]u32
+    ext: [4]u32
+    brand: [4]u32
     cpuid(0x8000_0000u32, 0, ext)
 
-    if ext[0] >= 0x8000_0021u32 {
+    if ext[0] >= 0x8000_0021u32:
         cpuid(0x8000_0021u32, 0, r)
         c.eax821 = r[0]
-    }
 
     cpuid(0x8000_0002u32, 0, brand)
-    c.translated = u32((ext[0] >= 0x8000_0004u32) & (brand[0] == 0x7472_6956u32) &
-                    (brand[1] == 0x416c_6175u32) & (brand[2] == 0x656c_7070u32))
+    c.translated = u32((ext[0] >= 0x8000_0004u32) & (brand[0] == 0x7472_6956) & (brand[1] == 0x416c_6175) & (brand[2] == 0x656c_7070))
 
-    if bit(c.ecx1, 27) {
+    if bit(c.ecx1, 27):
         c.xcr0 = xgetbv(0)
-    }
 
-    if is_amd(c) && ext[0] >= 0x8000_001du32 && bit(c.ecx81, 22) {
+    if is_amd(c) and ext[0] >= 0x8000_001du32 and bit(c.ecx81, 22):
         read_caches(c, 0x8000_001du32)
-    } else if c.max_leaf >= 4 {
-        read_caches(c, 4u32)
-    }
+    elif c.max_leaf >= 4:
+        read_caches(c, 4)
 
-    if !c.l1d_kb && ext[0] >= 0x8000_0005u32 {
+    if not c.l1d_kb and ext[0] >= 0x8000_0005u32:
         cpuid(0x8000_0005u32, 0, r)
         c.l1d_kb = r[2] >> 24
-    }
 
-    if (!c.l2_kb || !c.l3_kb) && ext[0] >= 0x8000_0006u32 {
+    if (not c.l2_kb or not c.l3_kb) and ext[0] >= 0x8000_0006u32:
         cpuid(0x8000_0006u32, 0, r)
 
-        if !c.l2_kb {
-            c.l2_kb = (r[2] >> 16) & 0xffffu32
-        }
+        if not c.l2_kb:
+            c.l2_kb = (r[2] >> 16) & 0xffff
 
-        if !c.l3_kb {
-            c.l3_kb = (r[3] >> 18) * 512u32
-        }
-    }
-}
+        if not c.l3_kb:
+            c.l3_kb = (r[3] >> 18) * 512
 
-fn is_intel(c: *const str_cpuid) -> bool {
-    return c.vendor_ebx == 0x756e_6547u32 && c.vendor_edx == 0x4965_6e69u32 && c.vendor_ecx == 0x6c65_746eu32
-}
+fn is_intel(c: *str_cpuid) -> bool:
+    return c.vendor_ebx == 0x756e_6547 and c.vendor_edx == 0x4965_6e69 and c.vendor_ecx == 0x6c65_746e
 
-fn is_amd(c: *const str_cpuid) -> bool {
-    return c.vendor_ebx == 0x6874_7541u32 && c.vendor_edx == 0x6974_6e65u32 && c.vendor_ecx == 0x444d_4163u32
-}
+fn is_amd(c: *str_cpuid) -> bool:
+    return c.vendor_ebx == 0x6874_7541 and c.vendor_edx == 0x6974_6e65 and c.vendor_ecx == 0x444d_4163
 
-fn family_of(c: *const str_cpuid) -> u32 {
-    let f = (c.eax1 >> 8) & 0xf
+fn family_of(c: *str_cpuid) -> u32:
+    f = (c.eax1 >> 8) & 0xf
     return select(f == 0xf, f + ((c.eax1 >> 20) & 0xff), f)
-}
 
-fn model_of(c: *const str_cpuid) -> u32 {
+fn model_of(c: *str_cpuid) -> u32:
     return ((c.eax1 >> 4) & 0xf) | ((c.eax1 >> 12) & 0xf0)
-}
 
-const jcc_erratum: []u32 = {
+const jcc_erratum: []u32 = [
     0x406e3, 0x506e3, 0x50654, 0x50657, 0x806e9, 0x806ea, 0x806eb, 0x806ec,
     0x906e9, 0x906ea, 0x906eb, 0x906ec, 0x906ed, 0xa0652, 0xa0653, 0xa0660,
-}
+]
 
 @export_c(str_host_of, STR_TEST)
-fn str_host_of(c: *const str_cpuid) -> u32 {
-    var have: u32 = select(is_amd(c), u32(STR_AMD), 0u32)
+fn str_host_of(c: *str_cpuid) -> u32:
+    have: u32 = select(is_amd(c), u32(STR_AMD), 0)
 
-    if c.max_leaf < 7 {
+    if c.max_leaf < 7:
         return have
-    }
 
-    let intel = is_intel(c)
-    let family = family_of(c)
-    let model = model_of(c)
-    let ecx1 = c.ecx1
-    let ebx7 = c.ebx7
-    let ecx81 = c.ecx81
+    intel = is_intel(c)
+    family = family_of(c)
+    model = model_of(c)
+    ecx1 = c.ecx1
+    ebx7 = c.ebx7
+    ecx81 = c.ecx81
 
-    if bit(ebx7, 9) {
+    if bit(ebx7, 9):
         have |= u32(STR_ERMS)
-    }
 
-    if bit(c.edx7, 4) {
+    if bit(c.edx7, 4):
         have |= u32(STR_FSRM)
-    }
 
-    if bit(c.eax7_1, 10) {
+    if bit(c.eax7_1, 10):
         have |= u32(STR_FSRS)
-    }
 
-    if bit(c.eax7_1, 12) {
+    if bit(c.eax7_1, 12):
         have |= u32(STR_FZRM)
-    }
 
-    if c.cache_flags & 2u32 {
+    if c.cache_flags & 2:
         have |= u32(STR_L3_INCL)
-    }
 
-    if intel {
-        for var i: u32 = 0; i < u32(len(jcc_erratum)); i += 1 {
-            if (c.eax1 & 0xfff0fffu32) == jcc_erratum[i] {
+    if intel:
+        for i in 0u32..u32(len(jcc_erratum)):
+            if (c.eax1 & 0xfff0fff) == jcc_erratum[i]:
                 have |= u32(STR_JCC)
-            }
-        }
-    }
 
-    if !(bit(ecx1, 0) && bit(ecx1, 9) && bit(ecx1, 19) && bit(ecx1, 20) && bit(ecx1, 23) && bit(ecx1, 13) && bit(ecx81, 0)) {
+    if not (bit(ecx1, 0) and bit(ecx1, 9) and bit(ecx1, 19) and bit(ecx1, 20) and bit(ecx1, 23) and bit(ecx1, 13) and bit(ecx81, 0)):
         return have
-    }
 
     have |= u32(STR_SSE42)
 
-    if !(bit(ecx1, 27) && bit(ecx1, 28) && bit(ecx1, 29) && bit(ecx1, 12) && bit(ecx1, 22) &&
-         bit(ebx7, 5) && bit(ebx7, 3) && bit(ebx7, 8) && bit(ecx81, 5)) {
+    if not (bit(ecx1, 27) and bit(ecx1, 28) and bit(ecx1, 29) and bit(ecx1, 12) and bit(ecx1, 22) and bit(ebx7, 5) and bit(ebx7, 3) and bit(ebx7, 8) and bit(ecx81, 5)):
         return have
-    }
 
-    if (c.xcr0 & 0x06) != 0x06 {
+    if (c.xcr0 & 0x06) != 0x06:
         return have
-    }
 
     have |= u32(STR_AVX2)
 
-    if !(bit(ebx7, 16) && bit(ebx7, 30) && bit(ebx7, 28) && bit(ebx7, 17) && bit(ebx7, 31) && (c.xcr0 & 0xe0) == 0xe0) {
+    if not (bit(ebx7, 16) and bit(ebx7, 30) and bit(ebx7, 28) and bit(ebx7, 17) and bit(ebx7, 31) and (c.xcr0 & 0xe0) == 0xe0):
         return have
-    }
 
     have |= u32(STR_AVX512)
 
-    if !(intel && family == 6 && model == 0x55) {
+    if not (intel and family == 6 and model == 0x55):
         have |= u32(STR_ZMM)
-    }
 
     return have
-}
 
-comptime if defined(STR_TEST) {
+when defined(STR_TEST):
     @export_c(str_host)
-    fn str_host() -> u32 {
-        var c: str_cpuid
+    fn str_host() -> u32:
+        c: str_cpuid
         str_cpuid_read(&c)
         return str_host_of(&c)
-    }
-}
 
-fn log2_kb_bytes(kb: u32, fallback: u32) -> u32 {
-    if !kb {
+fn log2_kb_bytes(kb: u32, fallback: u32) -> u32:
+    if not kb:
         return fallback
-    }
 
-    let b = u64(kb) << 10
+    b = u64(kb) << 10
     return 63u32 - clz(b + (b >> 1))
-}
 
-fn l3_share_kb_of(c: *const str_cpuid) -> u32 {
-    var kb = c.l3_kb
+fn l3_share_kb_of(c: *str_cpuid) -> u32:
+    kb = c.l3_kb
 
-    if kb {
-        if bit(c.ecx1, 31) {
-            if kb >= 8192 {
+    if kb:
+        if bit(c.ecx1, 31):
+            if kb >= 8192:
                 kb = kb >> 3
-            }
-        } else if c.l3_sharing {
+        elif c.l3_sharing:
             kb = kb / c.l3_sharing
-        }
-    }
 
     return max(kb, c.l2_kb)
-}
 
 @export_c(str_facts_of, STR_TEST)
-fn str_facts_of(c: *const str_cpuid, f: *str_facts) {
-    var bits = str_host_of(c)
+fn str_facts_of(c: *str_cpuid, f: *mut str_facts):
+    bits = str_host_of(c)
 
-    if c.translated {
+    if c.translated:
         bits &= ~u32(STR_SSE42 | STR_AVX2 | STR_AVX512 | STR_ZMM)
-    }
 
     f.bits = bits
-    f.l1_log2 = log2_kb_bytes(c.l1d_kb, 15u32)
-    f.l2_log2 = log2_kb_bytes(c.l2_kb, 18u32)
-    f.l3_log2 = log2_kb_bytes(c.l3_kb, 24u32)
-    f.l3_share_log2 = log2_kb_bytes(l3_share_kb_of(c), 20u32)
-}
+    f.l1_log2 = log2_kb_bytes(c.l1d_kb, 15)
+    f.l2_log2 = log2_kb_bytes(c.l2_kb, 18)
+    f.l3_log2 = log2_kb_bytes(c.l3_kb, 24)
+    f.l3_share_log2 = log2_kb_bytes(l3_share_kb_of(c), 20)
 
-@inline
-fn tikhonov_clamp(x: i32, lo: i32, hi: i32) -> i32 {
-    if x < lo {
+inline tikhonov_clamp(x: i32, lo: i32, hi: i32) -> i32:
+    if x < lo:
         return lo
-    }
 
-    if x > hi {
+    if x > hi:
         return hi
-    }
 
     return x
-}
 
-@inline
-fn tikhonov_flag(bits: u32, mask: u32) -> i32 {
-    if bits & mask {
-        return 1i32
-    }
+inline tikhonov_flag(bits: u32, mask: u32) -> i32:
+    if bits & mask:
+        return 1
 
-    return 0i32
-}
+    return 0
 
-fn tikhonov_hw_bits(bits: u32, b: *i32) {
+fn tikhonov_hw_bits(bits: u32, b: *mut i32):
     b[0] = tikhonov_flag(bits, u32(STR_ERMS))
     b[1] = tikhonov_flag(bits, u32(STR_FSRM))
     b[2] = tikhonov_flag(bits, u32(STR_FSRS))
     b[3] = tikhonov_flag(bits, u32(STR_FZRM))
     b[4] = tikhonov_flag(bits, u32(STR_L3_INCL))
     b[5] = tikhonov_flag(bits, u32(STR_AMD))
-}
 
 @noinline
-fn tikhonov_mode_feat(f: *const str_facts, k: u32, x: *i32) {
-    var b: [6]i32
+fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
+    b: [6]i32
     tikhonov_hw_bits(f.bits, &b[0])
-    let ki = i32(k)
-    let l1 = i32(f.l1_log2)
-    let l2 = i32(f.l2_log2)
-    let l3s = i32(f.l3_share_log2)
-    var s_small: i32 = 0i32
-    var s_l1: i32 = 0i32
-    var s_l2m: i32 = 0i32
-    var s_l2: i32 = 0i32
-    var s_l3m: i32 = 0i32
-    var s_l3: i32 = 0i32
-    var s_l3p: i32 = 0i32
-    var s_l3p2: i32 = 0i32
-    var r_mid: i32 = 0i32
+    ki = i32(k)
+    l1 = i32(f.l1_log2)
+    l2 = i32(f.l2_log2)
+    l3s = i32(f.l3_share_log2)
+    s_small: i32 = 0
+    s_l1: i32 = 0
+    s_l2m: i32 = 0
+    s_l2: i32 = 0
+    s_l3m: i32 = 0
+    s_l3: i32 = 0
+    s_l3p: i32 = 0
+    s_l3p2: i32 = 0
+    r_mid: i32 = 0
 
-    if ki <= 11i32 {
-        s_small = 1i32
-    }
+    if ki <= 11:
+        s_small = 1
 
-    if ki >= l1 - 1i32 {
-        s_l1 = 1i32
-    }
+    if ki >= l1 - 1:
+        s_l1 = 1
 
-    if ki >= l2 - 4i32 {
-        s_l2m = 1i32
-    }
+    if ki >= l2 - 4:
+        s_l2m = 1
 
-    if ki >= l2 {
-        s_l2 = 1i32
-    }
+    if ki >= l2:
+        s_l2 = 1
 
-    if ki >= l3s - 1i32 {
-        s_l3m = 1i32
-    }
+    if ki >= l3s - 1:
+        s_l3m = 1
 
-    if ki >= l3s {
-        s_l3 = 1i32
-    }
+    if ki >= l3s:
+        s_l3 = 1
 
-    if ki >= l3s + 1i32 {
-        s_l3p = 1i32
-    }
+    if ki >= l3s + 1:
+        s_l3p = 1
 
-    if ki >= l3s + 2i32 {
-        s_l3p2 = 1i32
-    }
+    if ki >= l3s + 2:
+        s_l3p2 = 1
 
-    if ki >= 12i32 && ki < l3s {
-        r_mid = 1i32
-    }
+    if ki >= 12 and ki < l3s:
+        r_mid = 1
 
-    x[0] = 4i32
+    x[0] = 4
 
-    for var j: u32 = 0u32; j < 6u32; j += 1 {
-        x[1u32 + j] = b[j] * 4i32
-    }
+    for j in 0u32..6u32:
+        x[1 + j] = b[j] * 4
 
-    x[7] = s_small * 4i32
-    x[8] = s_l1 * 4i32
-    x[9] = s_l2m * 4i32
-    x[10] = s_l2 * 4i32
-    x[11] = s_l3m * 4i32
-    x[12] = s_l3 * 4i32
-    x[13] = s_l3p * 4i32
-    x[14] = s_l3p2 * 4i32
-    x[15] = tikhonov_clamp(ki - l1, 0i32, 8i32)
-    x[16] = tikhonov_clamp(ki - l2, 0i32, 6i32)
-    x[17] = tikhonov_clamp(ki - l3s, 0i32, 4i32)
+    x[7] = s_small * 4
+    x[8] = s_l1 * 4
+    x[9] = s_l2m * 4
+    x[10] = s_l2 * 4
+    x[11] = s_l3m * 4
+    x[12] = s_l3 * 4
+    x[13] = s_l3p * 4
+    x[14] = s_l3p2 * 4
+    x[15] = tikhonov_clamp(ki - l1, 0, 8)
+    x[16] = tikhonov_clamp(ki - l2, 0, 6)
+    x[17] = tikhonov_clamp(ki - l3s, 0, 4)
 
-    for var j: u32 = 0u32; j < 6u32; j += 1 {
-        let bv = b[j] * 4i32
-        let base = 18u32 + j * 6u32
+    for j in 0u32..6u32:
+        bv = b[j] * 4
+        base = 18u32 + j * 6
         x[base] = bv * s_small
-        x[base + 1u32] = bv * r_mid
-        x[base + 2u32] = bv * s_l2
-        x[base + 3u32] = bv * s_l3
-        x[base + 4u32] = bv * s_l3p
-        x[base + 5u32] = bv * s_l3p2
-    }
-}
+        x[base + 1] = bv * r_mid
+        x[base + 2] = bv * s_l2
+        x[base + 3] = bv * s_l3
+        x[base + 4] = bv * s_l3p
+        x[base + 5] = bv * s_l3p2
 
 @noinline
-fn tikhonov_dot(w: *const i16, x: *const i32, n: u32) -> i64 {
-    var acc: i64 = 0i64
+fn tikhonov_dot(w: *i16[n], x: *i32[n], n: u32) -> i64:
+    acc: i64 = 0
 
-    for var i: u32 = 0u32; i < n; i += 1 {
+    for i in 0u32..n:
         acc += i64(w[i]) * i64(x[i])
-    }
 
     return acc
-}
 
 @noinline
-fn tikhonov_prefer_evex(f: *const str_facts, w: *const i16) -> bool {
-    if !(f.bits & u32(STR_AVX512)) {
+fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
+    if not (f.bits & u32(STR_AVX512)):
         return false
-    }
 
-    var b: [6]i32
+    b: [6]i32
     tikhonov_hw_bits(f.bits, &b[0])
-    var x: [7]i32
-    x[0] = 4i32
+    x: [7]i32
+    x[0] = 4
 
-    for var j: u32 = 0u32; j < 6u32; j += 1 {
-        x[1u32 + j] = b[j] * 4i32
-    }
+    for j in 0u32..6u32:
+        x[1 + j] = b[j] * 4
 
     return tikhonov_dot(w, &x[0], u32(TIKHONOV_HW_F)) > i64(TIKHONOV_EVEX_BAR)
-}
 
 @noinline
-fn tikhonov_best_seg(pref: *const i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, out_cost: *i64) -> u32 {
-    var best_m: u32 = 0u32
-    var best_c: i64 = 0i64
-    var have: u32 = 0u32
+fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, out_cost: *mut i64) -> u32:
+    best_m: u32 = 0
+    best_c: i64 = 0
+    have: u32 = 0
 
-    for var m: u32 = 0u32; m < n_modes; m += 1 {
-        if !((legal_mask >> m) & 1u32) {
+    for m in 0u32..n_modes:
+        if not ((legal_mask >> m) & 1):
             continue
-        }
 
-        let row = m * u32(TIKHONOV_STRIDE)
-        let c = pref[row + b] - pref[row + a]
+        row = m * u32(TIKHONOV_STRIDE)
+        c = pref[row + b] - pref[row + a]
 
-        if !have || c < best_c {
-            have = 1u32
+        if not have or c < best_c:
+            have = 1
             best_c = c
             best_m = m
-        }
-    }
 
     *out_cost = best_c
     return best_m
-}
 
-struct tikhonov_spec {
-    gen_lo: u32,
-    n_modes: u32,
-    seg_pen: i64,
-    weights: *const i16,
-}
+struct tikhonov_spec:
+    gen_lo: u32
+    n_modes: u32
+    seg_pen: i64
+    weights: *i16
 
 @noinline
-fn tikhonov_solve_regimes(f: *const str_facts, spec: *const tikhonov_spec, legal_mask: u32, out_modes: *u32, out_cuts: *usize) {
-    let gen_lo = spec.gen_lo
-    let n_modes = spec.n_modes
-    let weights = spec.weights
-    let seg_pen = spec.seg_pen
-    let n = u32(TIKHONOV_K_HI) - gen_lo
-    var pref: [120]i64
-    var feat: [54]i32
+fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, out_modes: *mut u32, out_cuts: *mut usize):
+    gen_lo = spec.gen_lo
+    n_modes = spec.n_modes
+    weights = spec.weights
+    seg_pen = spec.seg_pen
+    n = u32(TIKHONOV_K_HI) - gen_lo
+    assume(n_modes <= 5)
+    assume(n <= 23)
+    pref: [120]i64
+    feat: [54]i32
+    p = &pref[0]
 
-    for var m: u32 = 0u32; m < n_modes; m += 1 {
-        pref[m * u32(TIKHONOV_STRIDE)] = 0i64
-    }
+    for m in 0u32..n_modes:
+        p[m * u32(TIKHONOV_STRIDE)] = 0
 
-    for var i: u32 = 0u32; i < n; i += 1 {
+    for i in 0u32..n:
         tikhonov_mode_feat(f, gen_lo + i, &feat[0])
 
-        for var m: u32 = 0u32; m < n_modes; m += 1 {
-            if !((legal_mask >> m) & 1u32) {
+        for m in 0u32..n_modes:
+            if not ((legal_mask >> m) & 1):
                 continue
-            }
 
-            let row = m * u32(TIKHONOV_STRIDE)
-            let w_off = m * u32(TIKHONOV_MODE_F)
-            let cost = tikhonov_dot(&weights[w_off], &feat[0], u32(TIKHONOV_MODE_F))
-            pref[row + i + 1u32] = pref[row + i] + cost
-        }
-    }
+            row = m * u32(TIKHONOV_STRIDE)
+            w_off = m * u32(TIKHONOV_MODE_F)
+            cost = tikhonov_dot(&weights[w_off], &feat[0], u32(TIKHONOV_MODE_F))
+            p[row + i + 1] = p[row + i] + cost
 
-    var best_tot: i64 = 0i64
-    var m0 = tikhonov_best_seg(&pref[0], n_modes, legal_mask, 0u32, n, &best_tot)
-    var m1 = m0
-    var m2 = m0
-    var c0 = SIZE_MAX
-    var c1 = SIZE_MAX
+    best_tot: i64 = 0
+    m0 = tikhonov_best_seg(p, n_modes, legal_mask, 0, n, &best_tot)
+    m1 = m0
+    m2 = m0
+    c0 = SIZE_MAX
+    c1 = SIZE_MAX
 
-    for var i: u32 = 1u32; i < n; i += 1 {
-        var ca: i64 = 0i64
-        var cb: i64 = 0i64
-        let ma = tikhonov_best_seg(&pref[0], n_modes, legal_mask, 0u32, i, &ca)
-        let mb = tikhonov_best_seg(&pref[0], n_modes, legal_mask, i, n, &cb)
+    for i in 1u32..n:
+        ca: i64 = 0
+        cb: i64 = 0
+        ma = tikhonov_best_seg(p, n_modes, legal_mask, 0, i, &ca)
+        mb = tikhonov_best_seg(p, n_modes, legal_mask, i, n, &cb)
 
-        if ma == mb {
+        if ma == mb:
             continue
-        }
 
-        let tot = ca + cb + seg_pen
+        tot = ca + cb + seg_pen
 
-        if tot < best_tot {
+        if tot < best_tot:
             best_tot = tot
             m0 = ma
             m1 = mb
             m2 = mb
             c0 = 1usize << usize(gen_lo + i)
             c1 = SIZE_MAX
-        }
-    }
 
-    for var i: u32 = 1u32; i + 1u32 < n; i += 1 {
-        var ca: i64 = 0i64
-        let ma = tikhonov_best_seg(&pref[0], n_modes, legal_mask, 0u32, i, &ca)
+    if n >= 2:
+        for i in 1u32..(n - 1):
+            ca: i64 = 0
+            ma = tikhonov_best_seg(p, n_modes, legal_mask, 0, i, &ca)
 
-        for var j: u32 = i + 1u32; j < n; j += 1 {
-            var cb: i64 = 0i64
-            let mb = tikhonov_best_seg(&pref[0], n_modes, legal_mask, i, j, &cb)
+            for j in (i + 1)..n:
+                cb: i64 = 0
+                mb = tikhonov_best_seg(p, n_modes, legal_mask, i, j, &cb)
 
-            if mb == ma {
-                continue
-            }
+                if mb == ma:
+                    continue
 
-            var cc: i64 = 0i64
-            let mc = tikhonov_best_seg(&pref[0], n_modes, legal_mask, j, n, &cc)
+                cc: i64 = 0
+                mc = tikhonov_best_seg(p, n_modes, legal_mask, j, n, &cc)
 
-            if mc == mb {
-                continue
-            }
+                if mc == mb:
+                    continue
 
-            let tot = ca + cb + cc + 2i64 * seg_pen
+                tot = ca + cb + cc + 2 * seg_pen
 
-            if tot < best_tot {
-                best_tot = tot
-                m0 = ma
-                m1 = mb
-                m2 = mc
-                c0 = 1usize << usize(gen_lo + i)
-                c1 = 1usize << usize(gen_lo + j)
-            }
-        }
-    }
+                if tot < best_tot:
+                    best_tot = tot
+                    m0 = ma
+                    m1 = mb
+                    m2 = mc
+                    c0 = 1usize << usize(gen_lo + i)
+                    c1 = 1usize << usize(gen_lo + j)
 
     out_modes[0] = m0
     out_modes[1] = m1
     out_modes[2] = m2
     out_cuts[0] = c0
     out_cuts[1] = c1
-}
 
 var chosen_cfg: str_config
 var chosen_ready: u32
 
 @export_c(str_dispatch)
-fn str_dispatch() {
-    var c: str_cpuid
+fn str_dispatch():
+    c: str_cpuid
     str_cpuid_read(&c)
-    var f: str_facts
+    f: str_facts
     str_facts_of(&c, &f)
-    let b = &str_bundles[str_pick_bundle(&f)]
+    b = &str_bundles[str_pick_bundle(&f)]
     chosen_cfg.name = b.name
     chosen_cfg.needs = b.needs
     str_build_table(&chosen_cfg.table, &f, b)
     str_table = chosen_cfg.table
     chosen_ready = 1
-}
 
 @export_c(str_choose)
-fn str_choose() -> *const str_config {
-    if !chosen_ready {
+fn str_choose() -> *str_config:
+    if not chosen_ready:
         str_dispatch()
-    }
 
     return &chosen_cfg
-}
 
 @ctor
-fn select_table() {
-    @tail
-    str_dispatch()
-}
+fn select_table():
+    tail str_dispatch()

@@ -1,359 +1,264 @@
-// strcmp across SSE2, AVX2, EVEX-256, and EVEX-512.
+# strcmp across SSE2, AVX2, EVEX-256, and EVEX-512.
 
-@spec(strcmp)
-fn spec_strcmp(a: *const u8, b: *const u8) -> i32 {
-    var i: usize = 0
+spec strcmp(a: *u8, b: *u8) -> i32:
+    i: usize = 0
 
-    while a[i] && a[i] == b[i] {
+    while a[i] and a[i] == b[i]:
         i += 1
-    }
 
     return i32(a[i]) - i32(b[i])
-}
 
-comptime if isa <= avx2 {
-    @inline
-    fn diff_or_zero_mask16(a: v16, b: v16) -> u32 {
-        return (a.eq(b).movemask() ^ 0xffffu32) | zero_mask16(a)
-    }
+when isa <= avx2:
+    inline diff_or_zero_mask16(a: v16, b: v16) -> u32:
+        return (a.eq(b).movemask() ^ 0xffff) | zero_mask16(a)
 
-    @inline
-    fn strcmp_block16(pa: **const u8, pb: **const u8, result: *i32) -> bool {
-        let a = *pa
-        let b = *pb
+    inline strcmp_block16(pa: *mut *u8, pb: *mut *u8) -> ?i32:
+        a = *pa
+        b = *pb
 
-        if !both_in_page(a, b, 16) {
-            return false
-        }
+        if not both_in_page(a, b, 16):
+            return none
 
-        let m = diff_or_zero_mask16(v16.load(a), v16.load(b))
+        m = diff_or_zero_mask16(load<v16>(a), load<v16>(b))
 
-        if m {
-            *result = byte_diff(a, b, usize(ctz(m)))
-            return true
-        }
+        if m:
+            return some(byte_diff(a, b, usize(ctz(m))))
 
         *pa = a + 16
         *pb = b + 16
-        return false
-    }
+        return none
 
-    @inline
-    fn strcmp_to_page_end(pa: **const u8, pb: **const u8, result: *i32) -> bool {
-        let a = *pa
-        let b = *pb
-        let n = min(page_left(a), page_left(b))
-        var i: usize = 0
+    inline strcmp_to_page_end(pa: *mut *u8, pb: *mut *u8) -> ?i32:
+        a = *pa
+        b = *pb
+        n = min(page_left(a), page_left(b))
+        i: usize = 0
 
-        while i + 8 <= n {
-            let x = u64.load(a + i)
-            let y = u64.load(b + i)
-            let stop = ((x - 0x0101_0101_0101_0101u64) & ~x & 0x8080_8080_8080_8080u64) | (x ^ y)
+        while i + 8 <= n:
+            x = load<u64>(a + i)
+            y = load<u64>(b + i)
+            stop = ((x - 0x0101_0101_0101_0101u64) & ~x & 0x8080_8080_8080_8080u64) | (x ^ y)
 
-            if stop {
-                let j = i + usize(ctz(stop)) / 8
-                *result = byte_diff(a, b, j)
-                return true
-            }
+            if stop:
+                j = i + usize(ctz(stop)) / 8
+                return some(byte_diff(a, b, j))
 
             i += 8
-        }
 
-        while i < n {
-            if a[i] != b[i] {
-                *result = byte_diff(a, b, i)
-                return true
-            }
+        while i < n:
+            if a[i] != b[i]:
+                return some(byte_diff(a, b, i))
 
-            if !a[i] {
-                *result = 0
-                return true
-            }
+            if not a[i]:
+                return some(0)
 
             i += 1
-        }
 
         *pa = a + n
         *pb = b + n
-        return false
-    }
-}
+        return none
 
-comptime if isa == avx2 {
-    @inline
-    fn stop_v16(a: *const u8, b: *const u8) -> u32 {
-        let x = v16.load(a)
-        return x.eq(0).andnot(x.eq(v16.load(b))).movemask() ^ 0xffffu32
-    }
-}
+when isa == avx2:
+    inline stop_v16(a: *u8, b: *u8) -> u32:
+        assume(both_in_page(a, b, 16))
+        x = load<v16>(a)
+        return x.eq(0).andnot(x.eq(load<v16>(b))).movemask() ^ 0xffff
 
-comptime if isa >= avx2 {
-    @inline
-    fn stop_vec(comptime V: type, a: *const u8, b: *const u8) -> mask<V.BYTES> {
-        let x = V.load(a)
+when isa >= avx2:
+    inline stop_vec<V>(a: *u8, b: *u8) -> mask<V.BYTES>:
+        assume(both_in_page(a, b, V.BYTES))
+        x = load<V>(a)
 
-        comptime if isa == avx2 {
-            let m: mask<V.BYTES> = x.eq(0).andnot(x.eq(V.load(b))).movemask()
+        when isa == avx2:
+            m: mask<V.BYTES> = x.eq(0).andnot(x.eq(load<V>(b))).movemask()
             return m.clear()
-        } else {
-            let m: mask<V.BYTES> = x.eq_mask(V.load(b), x.nonzero_mask())
+        else:
+            m: mask<V.BYTES> = x.eq_mask(load<V>(b), x.nonzero_mask())
             return m.clear()
-        }
-    }
-}
 
-comptime if isa.EVEX {
-    @inline
-    fn stop_masked(comptime V: type, a: *const u8, b: *const u8, n: usize, out: *i32) -> bool {
-        let km = low_mask(V, n)
-        let x = V.mload(a, km)
-        let m0: mask<V.BYTES> = x.eq_mask(V.mload(b, km), x.nonzero_mask())
-        let m = m0.clear()
+when isa.EVEX:
+    inline stop_masked<V>(a: *u8, b: *u8, n: usize) -> ?i32:
+        km = low_mask<V>(n)
+        x = mload<V>(a, km)
+        m0: mask<V.BYTES> = x.eq_mask(mload<V>(b, km), x.nonzero_mask())
 
-        if m.any() {
-            let i = m.first()
+        if i = first(m0.clear()):
+            if i < n:
+                return some(byte_diff(a, b, i))
 
-            if i < n {
-                *out = byte_diff(a, b, i)
-                return true
-            }
-        }
+        return none
 
-        return false
-    }
-}
+when isa < avx2:
+    kernel strcmp(left: cstr, right: cstr) -> i32:
+        a: *u8 = left
+        b: *u8 = right
 
-comptime if isa < avx2 {
-    @kernel
-    fn strcmp(left: *const u8, right: *const u8) -> i32 {
-        var a = left
-        var b = right
-        var result: i32
+        if res = strcmp_block16(&a, &b):
+            return res
 
-        if strcmp_block16(&a, &b, &result) {
-            return result
-        }
+        tail str_table.strcmp_tail(a, b)
+else:
+    kernel strcmp(left: cstr, right: cstr) -> i32:
+        a: *u8 = left
+        b: *u8 = right
 
-        @tail
-        return str_table.strcmp_tail(a, b)
-    }
-} else {
-    @kernel
-    fn strcmp(left: *const u8, right: *const u8) -> i32 {
-        var a = left
-        var b = right
+        loop:
+            likely if both_in_page(a, b, 32):
+                when isa == avx2:
+                    m0 = stop_v16(a, b)
 
-        loop {
-            likely if both_in_page(a, b, 32) {
-                comptime if isa == avx2 {
-                    let m0 = stop_v16(a, b)
-
-                    likely if m0 {
+                    likely if m0:
                         return byte_diff(a, b, usize(ctz(m0)))
-                    }
 
-                    let m1 = stop_v16(a + 16, b + 16)
+                    m1 = stop_v16(a + 16, b + 16)
 
-                    likely if m1 {
+                    likely if m1:
                         return byte_diff(a, b, 16 + usize(ctz(m1)))
-                    }
-                } else {
-                    let m0 = stop_vec(v32, a, b)
+                else:
+                    likely if i = first(stop_vec<v32>(a, b)):
+                        return byte_diff(a, b, i)
 
-                    likely if m0.any() {
-                        return byte_diff(a, b, m0.first())
-                    }
-                }
+                if both_in_page(a, b, 32 + 3 * W):
+                    unroll for k in 0..3:
+                        off = 32 + k * W
 
-                if both_in_page(a, b, 32 + 3 * isa.BYTES) {
-                    comptime for step in 0..3 {
-                        let off = 32 + step * isa.BYTES
-                        let m = stop_vec(vec, a + off, b + off)
+                        if i = first(stop_vec<vec>(a + off, b + off)):
+                            return byte_diff(a, b, off + i)
 
-                        if m.any() {
-                            return byte_diff(a, b, off + m.first())
-                        }
-                    }
-
-                    let next = align_down(a + (32 + 3 * isa.BYTES), isa.BYTES)
+                    next = align_down(a + (32 + 3 * W), W)
                     b += next - a
                     a = next
-                } else {
+                else:
                     a += 32
                     b += 32
-                }
 
-                @tail
-                return str_table.strcmp_tail(a, b)
-            }
+                tail str_table.strcmp_tail(a, b)
 
-            var result: i32
+            when isa == avx2:
+                if res = strcmp_block16(&a, &b):
+                    return res
 
-            comptime if isa == avx2 {
-                if strcmp_block16(&a, &b, &result) {
-                    return result
-                }
+                tail str_table.strcmp_tail(a, b)
+            else:
+                n = min(min(page_left(a), page_left(b)), 32usize)
 
-                @tail
-                return str_table.strcmp_tail(a, b)
-            } else {
-                let n = min(min(page_left(a), page_left(b)), 32usize)
-
-                if stop_masked(v32, a, b, n, &result) {
-                    return result
-                }
+                if res = stop_masked<v32>(a, b, n):
+                    return res
 
                 a += n
                 b += n
-            }
-        }
-    }
-}
 
-comptime if isa < avx2 {
-    @kernel
-    fn strcmp_tail(a_in: *const u8, b_in: *const u8) -> i32 {
-        var a = a_in
-        var b = b_in
-        var result: i32
+when isa < avx2:
+    kernel strcmp_tail(a_in: *u8, b_in: *u8) -> i32:
+        a = a_in
+        b = b_in
 
-        loop {
-            if page_left(a) >= 16 && page_left(b) >= 16 {
-                let m = diff_or_zero_mask16(v16.load(a), v16.load(b))
+        loop:
+            if page_left(a) >= 16 and page_left(b) >= 16:
+                m = diff_or_zero_mask16(load<v16>(a), load<v16>(b))
 
-                if m {
+                if m:
                     return byte_diff(a, b, usize(ctz(m)))
-                }
 
                 a += 16
                 b += 16
-            } else if strcmp_to_page_end(&a, &b, &result) {
-                return result
-            }
-        }
-    }
-} else if isa == avx2 {
-    @kernel
-    fn strcmp_tail(pa: *const u8, pb: *const u8) -> i32 {
-        var a = pa
-        var b = pb
-        var result: i32
+            elif res = strcmp_to_page_end(&a, &b):
+                return res
+elif isa == avx2:
+    kernel strcmp_tail(pa: *u8, pb: *u8) -> i32:
+        a = pa
+        b = pb
 
-        loop {
-            let left = min(page_left(a), page_left(b))
+        loop:
+            left = min(page_left(a), page_left(b))
 
-            if left >= 128 {
-                var groups = left / 128
+            if left >= 128:
+                groups = left / 128
 
-                do {
-                    let xa = pack4.load(a)
-                    let s = xa & xa.eq(pack4.load(b))
-                    let m = s.min_reduce().eq(0).movemask()
+                do:
+                    assume(both_in_page(a, b, 128))
+                    xa = load<pack4>(a)
+                    s = xa & xa.eq(load<pack4>(b))
+                    m = s.min_reduce().eq(0).movemask()
 
-                    if m {
-                        comptime for j in 0..3 {
-                            let mj = s[j].eq(0).movemask()
+                    if m:
+                        unroll for j in 0..3:
+                            mj = s[j].eq(0).movemask()
 
-                            if mj {
+                            if mj:
                                 return byte_diff(a, b, j * 32 + usize(ctz(mj)))
-                            }
-                        }
 
                         return byte_diff(a, b, 96 + usize(ctz(m)))
-                    }
 
                     a += 128
                     b += 128
                     groups -= 1
-                } while groups
-            } else if page_left(a) >= 32 && page_left(b) >= 32 {
-                let m = stop_vec(v32, a, b)
-
-                if m.any() {
-                    return byte_diff(a, b, m.first())
-                }
+                while groups
+            elif page_left(a) >= 32 and page_left(b) >= 32:
+                if i = first(stop_vec<v32>(a, b)):
+                    return byte_diff(a, b, i)
 
                 a += 32
                 b += 32
-            } else if strcmp_to_page_end(&a, &b, &result) {
-                return result
-            }
-        }
-    }
-} else {
-    @kernel
-    fn strcmp_tail(a_in: *const u8, b_in: *const u8) -> i32 {
-        var a = a_in
-        var b = b_in
+            elif res = strcmp_to_page_end(&a, &b):
+                return res
+else:
+    kernel strcmp_tail(a_in: *u8, b_in: *u8) -> i32:
+        a = a_in
+        b = b_in
 
-        comptime if isa.BYTES == 64 {
-            if page_left(a) >= 128 && page_left(b) >= 128 {
-                comptime for off in (0, 64) {
-                    let m = stop_vec(vec, a + off, b + off)
+        when W == 64:
+            if page_left(a) >= 128 and page_left(b) >= 128:
+                unroll for off in (0, 64):
+                    if i = first(stop_vec<vec>(a + off, b + off)):
+                        return byte_diff(a, b, off + i)
 
-                    if m.any() {
-                        return byte_diff(a, b, off + m.first())
-                    }
-                }
+                adv = usize(align_down(a, 64) + 128 - a)
+                a += adv
+                b += adv
 
-                let step = usize(align_down(a, 64) + 128 - a)
-                a += step
-                b += step
-            }
-        }
+        loop:
+            if (usize(a) & (W - 1)) == 0:
+                left = min(page_left(a), page_left(b))
 
-        loop {
-            if !(usize(a) & (isa.BYTES - 1)) {
-                let left = min(page_left(a), page_left(b))
-
-                if left >= isa.PACK4_BYTES {
-                    var groups = left / isa.PACK4_BYTES
+                if left >= 4 * W:
+                    groups = left / (4 * W)
 
                     @iv(separate)
-                    do {
-                        let x = pack4.loada(a)
-                        let y = pack4.load(b)
-                        let dp = x ^ y
-                        let lo = x.min_reduce()
-                        let d = dp.or_reduce()
-                        let k = d.zero_mask(lo.nonzero_mask()) + 1
+                    do:
+                        assume(aligned(a, W))
+                        assume(in_page(b, 4 * W))
+                        x = load_aligned<pack4>(a)
+                        y = load<pack4>(b)
+                        dp = x ^ y
+                        lo = x.min_reduce()
+                        d = dp.or_reduce()
+                        k = d.zero_mask(lo.nonzero_mask()) + 1
 
-                        if k {
-                            comptime for j in 0..3 {
-                                let m = dp[j].zero_mask(x[j].nonzero_mask()) + 1
+                        if k:
+                            unroll for j in 0..3:
+                                m = dp[j].zero_mask(x[j].nonzero_mask()) + 1
 
-                                if m {
-                                    return byte_diff(a, b, j * isa.BYTES + usize(ctz(m)))
-                                }
-                            }
+                                if m:
+                                    return byte_diff(a, b, j * W + usize(ctz(m)))
 
-                            return byte_diff(a, b, 3 * isa.BYTES + usize(ctz(dp[3].zero_mask(x[3].nonzero_mask()) + 1)))
-                        }
+                            return byte_diff(a, b, 3 * W + usize(ctz(dp[3].zero_mask(x[3].nonzero_mask()) + 1)))
 
-                        a += isa.PACK4_BYTES
-                        b += isa.PACK4_BYTES
+                        a += 4 * W
+                        b += 4 * W
                         groups -= 1
-                    } while groups
+                    while groups
 
                     continue
-                }
-            }
 
-            let n = min(isa.BYTES - (usize(a) & (isa.BYTES - 1)), page_left(b))
-            var result: i32
+            n = min(W - (usize(a) & (W - 1)), page_left(b))
 
-            if stop_masked(vec, a, b, n, &result) {
-                return result
-            }
+            if res = stop_masked<vec>(a, b, n):
+                return res
 
             a += n
             b += n
-        }
-    }
-}
 
 @export_c(str_strcmp)
-fn str_strcmp(a: *const u8, b: *const u8) -> i32 {
-    @tail
-    return str_table.strcmp(a, b)
-}
+fn str_strcmp(a: cstr, b: cstr) -> i32:
+    tail str_table.strcmp(a, b)

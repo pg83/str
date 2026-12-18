@@ -1,182 +1,142 @@
-// memset and fill size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
+# memset and fill size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
 
-@spec(memset)
-fn spec_memset(dst: *void, c: i32, n: usize) -> dst {
-    let d: *u8 = dst
-    let b = u8(c)
-    var i: usize = 0
+spec memset(dst: *mut void, c: i32, n: usize) -> dst:
+    d: *mut u8 = dst
+    b = u8(c)
+    i: usize = 0
 
-    while i < n {
+    while i < n:
         d[i] = b
         i += 1
-    }
 
     return dst
-}
 
-@inline
-fn fill_pair(comptime T: type, d: *u8, c: i32, n: usize) {
-    let p = T.splat(i8(c))
+inline fill_pair<T>(d: *mut u8[n], c: i32, n: usize) where n >= T.BYTES:
+    p = splat<T>(i8(c))
     store(d, p)
     store(d + n - T.BYTES, p)
-}
 
-@inline
-fn fill_small(d: *u8, c: i32, n: usize) {
-    if n >= 8 {
-        likely if n >= 16 {
-            fill_pair(v16, d, c, n)
-        } else {
-            let w = u64(u8(c)) * 0x0101_0101_0101_0101u64
+inline fill_small(d: *mut u8[n], c: i32, n: usize):
+    if n >= 8:
+        likely if n >= 16:
+            fill_pair<v16>(d, c, n)
+        else:
+            w = u64(u8(c)) * 0x0101_0101_0101_0101u64
             store(d, w)
             store(d + n - 8, w)
-        }
-    } else if n >= 4 {
-        let w = u32(u8(c)) * 0x0101_0101u32
+    elif n >= 4:
+        w = u32(u8(c)) * 0x0101_0101u32
         store(d, w)
         store(d + n - 4, w)
-    } else if n {
-        let b = u8(c)
+    elif n:
+        b = u8(c)
         d[0] = b
         d[n >> 1] = b
         d[n - 1] = b
-    }
-}
 
 @kernel(fill, 9..63)
 @returns(d)
-fn fill_rep(d: *u8, c: i32, n: usize) -> *void {
+fn fill_rep(d: *mut u8[n], c: i32, n: usize) -> *mut void:
     rep_stosb(d, c, n)
     return d
-}
 
-@inline
-fn fill_fwd(comptime nt: bool, d: *u8, c: i32, n: usize) -> *void {
-    let v = vec.splat(i8(c))
-    let p4 = pack4.splat(v)
-    let end = d + n - pack4.BYTES
-    var dp: *u8
+inline fill_fwd<const nt: bool>(d: *mut u8[n], c: i32, n: usize) -> *mut void where n >= pack4.BYTES:
+    v = splat(i8(c))
+    p4 = splat<pack4>(v)
+    end = d + n - pack4.BYTES
+    dp: *mut u8
 
-    comptime if nt {
-        dp = align_down(d, 64) + 64
-        store(d, H64.splat(v))
-    } else {
-        dp = align_down(d + pack4.BYTES, vec.BYTES)
+    when nt:
+        dp = align_down_mut(d, 64) + 64
+        store(d, splat<H64>(v))
+    else:
+        dp = align_down_mut(d + pack4.BYTES, W)
         store(d, p4)
-    }
 
     @unroll(1)
-    while dp < end {
-        comptime if nt {
+    step dp += pack4.BYTES while dp < end:
+        when nt:
             stream(dp, p4)
-        } else {
-            storea(dp, p4)
-        }
+        else:
+            store_aligned(dp, p4)
 
-        dp += pack4.BYTES
-    }
-
-    comptime if nt {
+    when nt:
         sfence()
-    }
 
     store(end, p4)
     return d
-}
 
 @kernel(fill, 9..63)
 @returns(d)
-fn fill_loop(d: *u8, c: i32, n: usize) -> *void {
-    return fill_fwd(false, d, c, n)
-}
+fn fill_loop(d: *mut u8[n], c: i32, n: usize) -> *mut void:
+    return fill_fwd<false>(d, c, n)
 
 @kernel(fill, 9..63)
 @returns(d)
-fn fill_nt(d: *u8, c: i32, n: usize) -> *void {
-    return fill_fwd(true, d, c, n)
-}
+fn fill_nt(d: *mut u8[n], c: i32, n: usize) -> *mut void:
+    return fill_fwd<true>(d, c, n)
 
-@kernel
 @returns(dst)
-fn memset(dst: *void, c: i32, n: usize) -> *void {
-    let d: *u8 = dst
+kernel memset(dst: *mut void, c: i32, n: usize) -> *mut void:
+    d: *mut u8 = dst
 
-    comptime if isa == evex512 {
-        if n <= 64 {
-            unlikely if !n {
+    when isa == evex512:
+        if n <= 64:
+            unlikely if not n:
                 return dst
-            }
 
-            let v = v64.splat(i8(c))
+            v = splat<v64>(i8(c))
 
-            likely if in_page(d, 64) {
-                mstore(d, low_mask(v64, n), v)
-            } else {
-                mstore(d + n - 64, ~low_mask(v64, 64 - n), v)
-            }
+            likely if in_page(d, 64):
+                mstore(d, low_mask<v64>(n), v)
+            else:
+                mstore(d + n - 64, ~low_mask<v64>(64 - n), v)
 
             return dst
-        }
 
-        if n <= 128 {
-            fill_pair(H64, d, c, n)
+        if n <= 128:
+            fill_pair<H64>(d, c, n)
             return dst
-        }
-    } else {
-        if n <= 32 {
+    else:
+        if n <= 32:
             fill_small(d, c, n)
             return dst
-        }
 
-        comptime if isa < avx2 {
-            if n <= 64 {
-                fill_pair(pack2, d, c, n)
+        when isa < avx2:
+            if n <= 64:
+                fill_pair<pack2>(d, c, n)
                 return dst
-            }
 
-            if n <= 128 {
-                fill_pair(H64, d, c, n)
+            if n <= 128:
+                fill_pair<H64>(d, c, n)
                 return dst
-            }
 
-            if n <= 512 {
-                return fill_fwd(false, d, c, n)
-            }
-        } else {
-            if n <= 64 {
-                fill_pair(v32, d, c, n)
+            if n <= 512:
+                return fill_fwd<false>(d, c, n)
+        else:
+            if n <= 64:
+                fill_pair<v32>(d, c, n)
                 return dst
-            }
 
-            if n <= 128 {
-                fill_pair(H64, d, c, n)
+            if n <= 128:
+                fill_pair<H64>(d, c, n)
                 return dst
-            }
-        }
-    }
 
-    comptime if isa >= avx2 {
-        if n <= 256 {
-            fill_pair(H128, d, c, n)
+    when isa >= avx2:
+        if n <= 256:
+            fill_pair<H128>(d, c, n)
             return dst
-        }
 
-        if n <= 512 {
-            comptime if isa == evex512 {
-                fill_pair(H256, d, c, n)
+        if n <= 512:
+            when isa == evex512:
+                fill_pair<H256>(d, c, n)
                 return dst
-            } else {
-                return fill_fwd(false, d, c, n)
-            }
-        }
-    }
+            else:
+                return fill_fwd<false>(d, c, n)
 
-    return call_regime(*u8, i32, *void, str_table.fill, str_table.fill_cut, d, c, n)
-}
+    return call_regime(str_table.fill, str_table.fill_cut, d, c, n)
 
 @export_c(str_memset)
 @returns(d)
-fn str_memset(d: *void, c: i32, n: usize) -> *void {
-    @tail
-    return str_table.memset(d, c, n)
-}
+fn str_memset(d: *mut void, c: i32, n: usize) -> *mut void:
+    tail str_table.memset(d, c, n)

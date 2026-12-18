@@ -1,46 +1,38 @@
-// strtok / strtok_r tokenizers and shared token-split helper.
+# strtok / strtok_r tokenizers and shared token-split helper.
 
-@inline
-fn split_token(s: *u8, sep: *const u8, save: **u8) -> *u8 {
-    let e = s + str_strcspn(s, sep)
+inline split_token(s: *mut u8, sep: cstr, save: *mut ?*mut u8) -> *mut u8:
+    e = s + str_strcspn(s, sep)
 
-    if *e {
+    if *e:
         *e = 0
         *save = e + 1
-    } else {
+    else:
         *save = null
-    }
 
     return s
-}
 
 @export_c(str_strtok_r)
-fn str_strtok_r(src: *u8, sep: *const u8, last: **u8) -> *u8 {
-    var s = src
+fn str_strtok_r(src: ?*mut u8, sep: cstr, last: *mut ?*mut u8) -> ?*mut u8:
+    s: *mut u8
 
-    if !s {
-        s = *last
-
-        if !s {
-            return null
-        }
-    }
+    if p = src:
+        s = p
+    elif p = *last:
+        s = p
+    else:
+        return null
 
     s += str_strspn(s, sep)
 
-    if !*s {
+    if not *s:
         *last = null
         return null
-    }
 
     return split_token(s, sep, last)
-}
 
-comptime if !defined(STR_SHARED) {
-    var strtok_last: *u8
+when not defined(STR_SHARED):
+    var strtok_last: ?*mut u8
 
     @export_c(str_strtok)
-    fn str_strtok(s: *u8, sep: *const u8) -> *u8 {
+    fn str_strtok(s: ?*mut u8, sep: cstr) -> ?*mut u8:
         return str_strtok_r(s, sep, &strtok_last)
-    }
-}

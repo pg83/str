@@ -1,7 +1,6 @@
-// strpbrk.
+# strpbrk.
 
 @export_c(str_strpbrk)
-fn str_strpbrk(s: *const u8, set: *const u8) -> *u8 {
-    let p = s + str_strcspn(s, set)
-    return select(*p, p, null)
-}
+fn str_strpbrk(s: cstr, set: cstr) -> ?*mut u8:
+    p = s + str_strcspn(s, set)
+    return select(*p, (*mut u8)(p), null)

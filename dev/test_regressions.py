@@ -1013,181 +1013,135 @@ class LabTest(unittest.TestCase):
                     out[fn.name] = (mf, code)
                 return out
 
-        # Valid @tail on both returning call and void tail call -> emits jmp ('tail'), never call.
+        # Valid `tail` on both returning call and void tail call -> emits jmp ('tail'), never call.
         ok = compile_sk("""
 @noinline
-fn target(x: i32) -> i32 {
+fn target(x: i32) -> i32:
     return x + 1
-}
 
 @noinline
-fn sink(x: i32) {
-    let y = x + 1
-}
+fn sink(x: i32):
+    y = x + 1
 
 @export_c(good_ret)
-fn good_ret(x: i32) -> i32 {
-    @tail
-    return target(x)
-}
+fn good_ret(x: i32) -> i32:
+    tail target(x)
 
 @export_c(good_void)
-fn good_void(x: i32) {
-    @tail
-    sink(x)
-}
+fn good_void(x: i32):
+    tail sink(x)
 """)
         for name in ('good_ret', 'good_void'):
             kinds = [i.kind for b in ok[name][0].blocks for i in b.ins]
             self.assertIn('tail', kinds)
             self.assertNotIn('call', kinds)
 
-        # @tail to @inline function must fail.
+        # `tail` to `inline` function must fail.
         with self.assertRaisesRegex(ValueError, '@inline'):
             compile_sk("""
-@inline
-fn helper(x: i32) -> i32 {
+inline helper(x: i32) -> i32:
     return x + 1
-}
 
 @export_c(bad_inline)
-fn bad_inline(x: i32) -> i32 {
-    @tail
-    return helper(x)
-}
+fn bad_inline(x: i32) -> i32:
+    tail helper(x)
 """)
 
-        # @tail with escaping stack slot cannot tail-jump -> must fail.
+        # `tail` with escaping stack slot cannot tail-jump -> must fail.
         with self.assertRaisesRegex(ValueError, 'escaping stack'):
             compile_sk("""
 @noinline
-fn take_ptr(p: *i32) -> i32 {
+fn take_ptr(p: *i32) -> i32:
     return p[0]
-}
 
 @export_c(bad_escape)
-fn bad_escape(x: i32) -> i32 {
-    var local = x
-    @tail
-    return take_ptr(&local)
-}
+fn bad_escape(x: i32) -> i32:
+    local = x
+    tail take_ptr(&local)
 """)
 
-        # @tail on bare call followed by another statement in void fn -> must fail.
+        # `tail` followed by another statement in void fn -> must fail.
         with self.assertRaisesRegex(ValueError, 'could not be lowered to tail jump'):
             compile_sk("""
 @noinline
-fn sink(x: i32) {
-    let y = x + 1
-}
+fn sink(x: i32):
+    y = x + 1
 
 @export_c(bad_after)
-fn bad_after(x: i32) {
-    @tail
-    sink(x)
+fn bad_after(x: i32):
+    tail sink(x)
     sink(x + 1)
-}
 """)
 
-        # @tail on non-call expression or bare call in non-void fn -> syntax/type error.
-        with self.assertRaisesRegex(opt_source.Error, '@tail requires a function call'):
+        # `tail` on non-call expression or void callee in non-void fn -> syntax/type error.
+        with self.assertRaisesRegex(opt_source.Error, 'tail requires a direct or indirect function call'):
             compile_sk("""
 @export_c(bad_expr)
-fn bad_expr(x: i32) -> i32 {
-    @tail
-    return x + 1
-}
+fn bad_expr(x: i32) -> i32:
+    tail x + 1
 """)
 
-        with self.assertRaisesRegex(opt_source.Error, 'void function'):
+        with self.assertRaisesRegex(opt_source.Error, 'cannot convert void to'):
             compile_sk("""
 @noinline
-fn target(x: i32) -> i32 {
-    return x + 1
-}
+fn sink(x: i32):
+    y = x + 1
 
 @export_c(bad_nonvoid)
-fn bad_nonvoid(x: i32) -> i32 {
-    @tail
-    target(x)
-    return x
-}
+fn bad_nonvoid(x: i32) -> i32:
+    tail sink(x)
 """)
 
     def test_comptime(self):
         from opt import codegen, lang as opt_lang, mangle, module as opt_module, pipeline, source as opt_source
 
-        # 1. comptime if / else if / else (top-level + stmt), comptime for, comptime fn params, isa.*, defined(), pack4().
+        # 1. when / elif / else (top-level + stmt), unroll for, const generic params, isa.*, defined(), pack4().
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             (tdir / 'common.sk').write_text('')
-            (tdir / 'demo.sk').write_text("""comptime if isa.BYTES == 16 {
+            (tdir / 'demo.sk').write_text("""when W == 16:
     type Wide = pack4
-} else if isa.BYTES == 32 {
+elif W == 32:
     type Wide = pack2
-} else {
+else:
     type Wide = vec
-}
 
-@inline
-fn add_scaled(x: usize, comptime factor: usize, comptime add_bytes: bool) -> usize {
-    var acc = x * factor
-
-    comptime if add_bytes {
-        acc += isa.BYTES
-    } else {
-        acc += isa.PACK4_BYTES
-    }
-
+inline add_scaled<const factor: usize, const add_bytes: bool>(x: usize) -> usize:
+    acc = x * factor
+    when add_bytes:
+        acc += W
+    else:
+        acc += 4 * W
     return acc
-}
 
-@kernel
-fn compute(x: usize) -> usize {
-    var acc = add_scaled(x, 2, true) + add_scaled(x, 3, false)
-
-    comptime if isa < avx2 {
-        // Untaken branch under evex can hold arbitrary invalid identifiers without failing.
+kernel compute(x: usize) -> usize:
+    acc = add_scaled<2, true>(x) + add_scaled<3, false>(x)
+    when isa < avx2:
+        # Untaken branch under evex can hold arbitrary invalid identifiers without failing.
         acc += 1
-    } else if isa == evex {
+    elif isa == evex:
         acc += 10
-    } else {
+    else:
         acc += nonexistent_on_evex
-    }
-
-    comptime for off in (3, 2, 1) {
-        let step = off * 10
-        acc += step
-    }
-
-    comptime if defined(EXTRA) {
+    unroll for off in (3, 2, 1):
+        delta = off * 10
+        acc += delta
+    when defined(EXTRA):
         acc += 7
-    }
-
     return acc
-}
 
-comptime if isa == evex {
-    @kernel
-    fn pack_sum(p: *const u8) -> usize {
-        let v0 = v32.load(p)
-        let v1 = v32.load(p + 32)
-        let v2 = v32.load(p + 64)
-        let v3 = v32.load(p + 96)
-        let pk = pack4(v0, v1, v2, v3)
-        var out: usize = 0
-
-        comptime for j in 0..4 {
-            let m = pk[j] == 0
-
-            if m.any() {
-                out += j * 32 + m.first()
-            }
-        }
-
+when isa == evex:
+    kernel pack_sum(p: *u8[128]) -> usize:
+        v0 = load<v32>(p)
+        v1 = load<v32>(p + 32)
+        v2 = load<v32>(p + 64)
+        v3 = load<v32>(p + 96)
+        pk = pack4(v0, v1, v2, v3)
+        out: usize = 0
+        unroll for j in 0..4:
+            if i = first(pk[j] == 0):
+                out += j * 32 + i
         return out
-    }
-}
 """)
             m_evex = opt_module.Module(tdir, 'evex', {'EXTRA': '1'}, unit='evex')
             pipeline.optimize(m_evex)
@@ -1207,47 +1161,38 @@ comptime if isa == evex {
             self.assertIn('compute_sse2', names2)
             self.assertNotIn('pack_sum_sse2', names2)
 
-        # 2. Lexical scope inside comptime if: local declared inside comptime if must NOT leak outside.
+        # 2. Lexical scope inside `when`: local declared inside `when` must NOT leak outside.
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'scope.sk'
-            p.write_text("""fn bad_leak(x: i32) -> i32 {
-    comptime if isa == sse2 {
-        let inner = x + 1
-    }
+            p.write_text("""fn bad_leak(x: i32) -> i32:
+    when isa == sse2:
+        inner = x + 1
     return inner
-}
 """)
             with self.assertRaisesRegex(opt_source.Error, 'undeclared identifier inner'):
                 opt_lang.parse_file(p, isa='sse2')
 
-        # 3. Diagnostics: non-constant comptime arg, non-@inline comptime fn, unknown isa attr, bad ISA comparison, removed pub.
+        # 3. Diagnostics: non-constant generic arg, non-inline generic fn, unknown isa attr, bad ISA comparison, removed pub.
         for name, src, pat in [
-            ('bad_arg.sk', """@inline
-fn f(x: i32, comptime k: i32) -> i32 {
+            ('bad_arg.sk', """inline f<const k: i32>(x: i32) -> i32:
     return x + k
-}
-fn g(x: i32) -> i32 {
-    return f(x, x)
-}
+
+fn g(x: i32) -> i32:
+    return f<x>(x)
 """, 'unknown compile-time identifier'),
-            ('bad_noinline.sk', """fn f(comptime k: i32) -> i32 {
+            ('bad_noinline.sk', """fn f<const k: i32>() -> i32:
     return k
-}
-""", 'must be @inline'),
-            ('bad_attr.sk', """fn g() -> usize {
+""", 'must be inline'),
+            ('bad_attr.sk', """fn g() -> usize:
     return isa.NOPE
-}
 """, 'unknown isa attribute'),
-            ('bad_cmp.sk', """fn g() -> i32 {
-    comptime if isa + 1 {
+            ('bad_cmp.sk', """fn g() -> i32:
+    when isa + 1:
         return 1
-    }
     return 0
-}
 """, 'invalid ISA comparison'),
-            ('bad_pub.sk', """pub fn g() -> i32 {
+            ('bad_pub.sk', """pub fn g() -> i32:
     return 0
-}
 """, "unexpected token 'pub'"),
         ]:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
@@ -1264,52 +1209,33 @@ fn g(x: i32) -> i32 {
             tdir = Path(tmp)
             (tdir / 'common.sk').write_text('')
             (tdir / 'demo.sk').write_text("""@noinline
-fn scan_helper(p: *const u8) -> usize {
-    let v = vec.load(p)
-    let m = v == 0
-    if m.any() {
-        return m.first()
-    }
-    return isa.BYTES
-}
+fn scan_helper(p: *u8) -> usize where in_page(p, W):
+    if i = first(load(p) == 0):
+        return i
+    return W
 
-@kernel
-fn demo(p: *const u8) -> usize {
-    @tail
-    return scan_helper(p)
-}
+kernel demo(p: *u8) -> usize:
+    tail scan_helper(p)
 
 @kernel(demo)
-fn demo_flags(p: *const u8) -> usize {
+fn demo_flags(p: *u8) -> usize:
     return scan_helper(p) + 1
-}
 
-@kernel
-fn universal_inc(x: usize) -> usize {
+kernel universal_inc(x: usize) -> usize:
     return x + 1
-}
 
-@kernel
-fn twin_a(x: usize) -> usize {
+kernel twin_a(x: usize) -> usize:
     return x + 7
-}
 
-@kernel
-fn twin_b(x: usize) -> usize {
+kernel twin_b(x: usize) -> usize:
     return x + 7
-}
 
-comptime if isa.EVEX {
-    @kernel
-    fn bcast128(lo: v16) -> usize {
-        let w = lo.broadcast256() | lo.widen256()
-        let m = w == 0
-        if m.any() {
-            return m.first()
-        }
+when isa.EVEX:
+    kernel bcast128(lo: v16) -> usize:
+        w = lo.broadcast256() | lo.widen256()
+        if i = first(w == 0):
+            return i
         return 32
-    }
-}
 """)
             # Virtual unit compiles directly from directory without any evex.sk file.
             m_evex = opt_module.Module(tdir, 'evex', {}, unit='evex')
@@ -1376,77 +1302,55 @@ comptime if isa.EVEX {
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            (tdir / 'common.sk').write_text("""@inline
-fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
-    let h = T.load(s)
-    let t = T.load(s + n - T.BYTES)
+            (tdir / 'common.sk').write_text("""inline copy_pair<T>(d: *mut u8[n], s: *u8[n], n: usize) where n >= T.BYTES:
+    h = load<T>(s)
+    t = load<T>(s + n - T.BYTES)
     store(d, h)
     store(d + n - T.BYTES, t)
-}
 
-@inline
-fn load_p4(p: *const u8, comptime aligned: bool) -> pack4 {
-    comptime if aligned {
-        return pack4.loada(p)
-    } else {
-        return pack4.load(p)
-    }
-}
+inline load_p4<const aligned: bool>(p: *u8) -> pack4:
+    when aligned:
+        assume(aligned(p, W))
+        return load_aligned<pack4>(p)
+    else:
+        assume(in_page(p, 4 * W))
+        return load<pack4>(p)
 
-@inline
-fn low_m(comptime T: type, n: usize) -> mask<T.BYTES> {
-    let all: mask<T.BYTES> = T.MASK_ALL
+inline low_m<T>(n: usize) -> mask<T.BYTES>:
+    all: mask<T.BYTES> = T.MASK_ALL
     return all.keep_low(n)
-}
 
-@inline
-fn type_tag(comptime T: type) -> usize {
-    comptime if T == v32 {
+inline type_tag<T>() -> usize:
+    when T == v32:
         return 32
-    } else if T == v64 {
+    elif T == v64:
         return 64
-    } else {
+    else:
         return T.BYTES
-    }
-}
 """)
-            (tdir / 'alg.sk').write_text("""@kernel
-fn demo_copy(d: *u8, s: *const u8, n: usize) -> usize {
-    copy_pair(u64, d, s, min(n, 16usize))
-    copy_pair(vec, d, s, max(n, isa.BYTES))
-    return type_tag(vec) + type_tag(u32)
-}
+            (tdir / 'alg.sk').write_text("""kernel demo_copy(d: *mut u8, s: *u8, n: usize) -> usize:
+    copy_pair<u64>(d, s, min(n, 16usize))
+    copy_pair<vec>(d, s, max(n, W))
+    return type_tag<vec>() + type_tag<u32>()
 
-@kernel
-fn demo_pack(a: *const u8, b: *const u8, c: i8) -> usize {
-    comptime if isa < evex {
-        let eq_ab = load_p4(a, true).eq(load_p4(b, false))
-        let eq_c = load_p4(a, true).eq(vec.splat(c))
-        let ma = eq_ab.and_reduce()
-        let mo = eq_c.or_reduce()
-        let m = (ma == mo).clear()
-
-        if m.any() {
-            return m.first()
-        }
-    } else {
-        let x = load_p4(a, true) ^ load_p4(b, false)
-        let ma = x.or_reduce()
-        let mo = x.min_reduce()
-        let m = (ma == mo).clear()
-
-        if m.any() {
-            return m.first()
-        }
-
-        comptime if isa == evex512 {
-            let k = low_m(v64, 17usize)
+kernel demo_pack(a: *u8, b: *u8, c: i8) -> usize:
+    when isa < evex:
+        eq_ab = load_p4<true>(a).eq(load_p4<false>(b))
+        eq_c = load_p4<true>(a).eq(splat(c))
+        ma = eq_ab.and_reduce()
+        mo = eq_c.or_reduce()
+        if i = first((ma == mo).clear()):
+            return i
+    else:
+        x = load_p4<true>(a) ^ load_p4<false>(b)
+        ma = x.or_reduce()
+        mo = x.min_reduce()
+        if i = first((ma == mo).clear()):
+            return i
+        when isa == evex512:
+            k = low_m<v64>(17)
             return usize(k.bits())
-        }
-    }
-
     return 0
-}
 """)
             for isa in ('sse2', 'avx2', 'evex512'):
                 m = opt_module.Module(tdir, isa, {}, unit=isa)
@@ -1458,16 +1362,13 @@ fn demo_pack(a: *const u8, b: *const u8, c: i8) -> usize {
         # Type comparison error diagnostic: < on types must fail cleanly.
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'bad_ty_cmp.sk'
-            p.write_text("""@inline
-fn f(comptime T: type) -> usize {
-    comptime if T < v32 {
+            p.write_text("""inline f<T>() -> usize:
+    when T < v32:
         return 1
-    }
     return 0
-}
-fn g() -> usize {
-    return f(v16)
-}
+
+fn g() -> usize:
+    return f<v16>()
 """)
             with self.assertRaisesRegex(opt_source.Error, 'invalid type comparison'):
                 opt_lang.parse_file(p, isa='sse2')
@@ -1503,37 +1404,30 @@ fn g() -> usize {
             (tdir / 'common.sk').write_text('')
             (tdir / 'configs.sk').write_text('')
             (tdir / 'base.sk').write_text("""@export_c(str_base)
-fn str_base(x: usize) -> usize {
+fn str_base(x: usize) -> usize:
     return x + 1
-}
 
 @export_c(str_test_only, STR_TEST)
-fn str_test_only(x: usize) -> usize {
+fn str_test_only(x: usize) -> usize:
     return x + 9
-}
 """)
-            (tdir / 'foo.sk').write_text("""@kernel
-fn kern(x: usize) -> usize {
+            (tdir / 'foo.sk').write_text("""kernel kern(x: usize) -> usize:
     return x + 2
-}
 
 @noinline
-fn cross_file_helper(x: usize) -> usize {
+fn cross_file_helper(x: usize) -> usize:
     return str_base(x) + 3
-}
 
 @export_c(str_wrap)
-fn str_wrap(x: usize) -> usize {
+fn str_wrap(x: usize) -> usize:
     return cross_file_helper(x) + str_test_only(x)
-}
 """)
             (tdir / 'tok.sk').write_text("""var tok_state: usize
 
 @export_c(str_tok_demo)
-fn str_tok_demo(x: usize) -> usize {
+fn str_tok_demo(x: usize) -> usize:
     tok_state = cross_file_helper(x)
     return tok_state
-}
 """)
             # ISA units compile @kernel only; @export_c and baseline helpers/globals stay out.
             isa_mods, _ = opt_lib.dedup_isa_modules(tdir)
@@ -1560,6 +1454,73 @@ fn str_tok_demo(x: usize) -> usize {
             pipeline.optimize(m_test)
             exported_test = {f.name for f in m_test.functions.values() if not f.attrs.get('static')}
             self.assertEqual(exported_test, {'str_base', 'str_wrap', 'str_tok_demo', 'str_test_only'})
+
+    def test_v2_capabilities_and_step_loops(self):
+        from opt import lang as opt_lang, module as opt_module, pipeline, source as opt_source
+
+        # 1. Valid v2 capability-checked kernel using step, first(), ?i32 option, span, and cstr.
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / 'ok.sk').write_text("""inline align_down(p: *void, a: usize) -> *u8:
+    return (*u8)(usize(p) & ~(a - 1))
+
+inline maybe_diff(a: *u8[n], b: *u8[n], n: usize) -> ?i32 where n >= 16:
+    if i = first(load<v16>(a) != load<v16>(b)):
+        return some(i32(a[i]) - i32(b[i]))
+    return none
+
+kernel scan_demo(s: cstr) -> usize:
+    a = align_down(s, W)
+    if i = first((load_aligned(a) == 0) >> (s - a)):
+        return i
+    a += W
+    step a += W until aligned(a, 4 * W):
+        if i = first(load_aligned(a) == 0):
+            return (a - s) + i
+    step a += 4 * W:
+        g = load_aligned<pack4>(a)
+        if i = first(g == 0):
+            return (a - s) + i
+
+@export_c(use_opt)
+fn use_opt(a: *u8[n], b: *u8[n], n: usize) -> i32:
+    if n >= 16:
+        if d = maybe_diff(a, b, n):
+            return d
+    return 0
+
+@export_c(ptr_diff_signed)
+fn ptr_diff_signed(a: *u8, b: *u8) -> bool:
+    return (a - b) >= 15
+""")
+            m = opt_module.Module(tdir, 'avx2', {}, unit='avx2')
+            pipeline.optimize(m)
+            self.assertTrue(len(m.emitted()) >= 1)
+            # Pointer difference must remain signed (ptrdiff_t / isize), emitting `sge` rather than `uge`.
+            m_root = opt_module.Module(tdir, 'avx2', {}, unit='root')
+            pipeline.optimize(m_root)
+            pdiff_fn = next(f for f in m_root.functions.values() if f.name == 'ptr_diff_signed')
+            preds = [o.attrs.get('pred') for b in pdiff_fn.blocks for o in b.ops if o.kind == 'icmp']
+            self.assertEqual(preds, ['sge'])
+
+        # 2. Strict compile-time rejections for every capability violation.
+        neg_cases = [
+            ('readonly_write', 'fn f(p: *u8):\n    p[0] = 1\n', 'modifiable lvalue'),
+            ('nullable_index', 'fn f(p: ?*u8) -> u8:\n    return p[0]\n', 'nullable pointer'),
+            ('unaligned_load', 'fn f(p: *u8[64]) -> usize:\n    return (load_aligned(p) == 0).first()\n', 'load_aligned requires'),
+            ('unaligned_stream', 'fn f(p: *mut u8[64]):\n    stream(p, zero())\n', 'aligned/stream store requires'),
+            ('unguarded_load', 'fn f(p: *u8) -> usize:\n    return (load(p) == 0).first()\n', 'unaligned load of'),
+            ('oob_span_write', 'fn f(p: *mut u8[n], n: usize):\n    p[n] = 0\n', 'within buffer span'),
+            ('mutate_step_var', 'fn f(p: *u8[64]) -> usize:\n    a = p\n    step a += 16 for 2:\n        a += 1\n    return a - p\n', 'step variable'),
+            ('cstr_skip_nul', 'inline in_page(p: *void, n: usize) -> bool:\n    return (u32(usize(p)) & 4095) <= u32(4096 - n)\nfn f(s: cstr) -> usize:\n    if in_page(s, 64):\n        return (load(s + 16) == 0).first()\n    return 0\n', 'proven live position'),
+            ('tabs_rejected', 'fn f() -> i32:\n\treturn 0\n', 'tabs are not allowed'),
+        ]
+        for case, src, pat in neg_cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / (case + '.sk')
+                p.write_text(src)
+                with self.assertRaisesRegex(opt_source.Error, pat):
+                    opt_lang.parse_file(p, isa='avx2')
 
 
 class BenchBinaryTest(unittest.TestCase):

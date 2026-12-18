@@ -1,184 +1,111 @@
-// strlen / strnlen across SSE2, AVX2, EVEX-256, and EVEX-512.
+# strlen / strnlen across SSE2, AVX2, EVEX-256, and EVEX-512.
 
-@spec(strlen)
-fn spec_strlen(s: *const u8) -> usize {
-    var i: usize = 0
+spec strlen(s: *u8) -> usize:
+    i: usize = 0
 
-    while s[i] {
+    while s[i]:
         i += 1
-    }
 
     return i
-}
 
-@spec(strnlen)
-fn spec_strnlen(s: *const u8, n: usize) -> usize {
-    var i: usize = 0
+spec strnlen(s: *u8, n: usize) -> usize:
+    i: usize = 0
 
-    while i < n && s[i] {
+    while i < n and s[i]:
         i += 1
-    }
 
     return i
-}
 
-@kernel
-@requires(a >= s)
-fn strlen_tail(a: *const u8, s: *const u8) -> usize {
-    let start = align_down(a, isa.BYTES)
-    let first = (vec.loada(start) == 0).after(a - start)
+kernel strlen_tail(a: cstr, s: cstr) -> usize where a >= s:
+    start = align_down(a, W)
 
-    if first.any() {
-        return usize(a - s) + first.first()
-    }
+    if i = first((load_aligned(start) == 0).after(a - start)):
+        return (a - s) + i
 
-    var p = start + isa.BYTES
+    p = start + W
 
-    while usize(p) & (isa.PACK4_BYTES - 1) {
-        let m = vec.loada(p) == 0
+    step p += W until aligned(p, 4 * W):
+        if i = first(load_aligned(p) == 0):
+            return (p - s) + i
 
-        if m.any() {
-            return usize(p - s) + m.first()
-        }
+    step p += 4 * W:
+        g = load_aligned<pack4>(p)
 
-        p += isa.BYTES
-    }
+        if i = first(g == 0):
+            return (p - s) + i
 
-    loop {
-        let x = pack4.loada(p)
+inline page_zero(s: cstr) -> mask:
+    likely if in_page(s, W):
+        return load(s) == 0
 
-        if x.any_zero() {
-            return usize(p - s) + x.first_zero()
-        }
+    return (load_aligned(align_down(s, W)) == 0).after(usize(s) & (W - 1))
 
-        p += isa.PACK4_BYTES
-    }
-}
+kernel strlen(s: cstr) -> usize:
+    if i = first(page_zero(s)):
+        return i
 
-@inline
-fn page_zero(s: *const u8) -> mask {
-    likely if in_page(s, isa.BYTES) {
-        return vec.load(s) == 0
-    }
+    a = align_down(s, W) + W
 
-    return (vec.loada(align_down(s, isa.BYTES)) == 0).after(usize(s) & (isa.BYTES - 1))
-}
+    step a += W for 3:
+        if i = first(load_aligned(a) == 0):
+            return (a - s) + i
 
-@kernel
-fn strlen(s: *const u8) -> usize {
-    var m = page_zero(s)
+    tail str_table.strlen_tail(a, s)
 
-    likely if m.any() {
-        return m.first()
-    }
+kernel strnlen(s: cstr[..n], n: usize) -> usize:
+    return find_byte_bounded<usize, false>(s, 0, n)
 
-    var a = align_down(s, isa.BYTES) + isa.BYTES
-
-    for k in 0..3 {
-        m = vec.loada(a) == 0
-
-        if m.any() {
-            return usize(a - s) + m.first()
-        }
-
-        a += isa.BYTES
-    }
-
-    @tail
-    return str_table.strlen_tail(a, s)
-}
-
-@kernel
-fn strnlen(s: *const u8, n: usize) -> usize {
-    return find_byte_bounded(usize, false, s, 0u8, n)
-}
-
-@kernel
-@requires(from >= s)
 @cold
-fn strnlen_large(s: *const u8, from: *const u8, n_in: usize) -> usize {
-    let n = min(n_in, PTRDIFF_MAX)
-    let end = s + n
-    var a: *const u8
+kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
+    n = min(n_in, PTRDIFF_MAX)
+    end = s + n
+    a: *u8
 
-    comptime if isa < evex512 {
-        a = align_down(from + 32, isa.BYTES)
-    } else {
-        let start = align_down(from + 32, 32)
+    when isa < evex512:
+        a = align_down(from + 32, W)
+    else:
+        start = align_down(from + 32, 32)
         a = align_down(start, 64)
 
-        if start > a {
-            let first = (v64.loada(a) == 0).after(start - a)
-
-            if first.any() {
-                return min(usize(start - s) + first.first(), n)
-            }
+        if start > a:
+            if i = first((load_aligned<v64>(a) == 0).after(start - a)):
+                return min((start - s) + i, n)
 
             a += 64
 
-            if a >= end {
+            if a >= end:
                 return n
-            }
-        }
-    }
 
-    while (usize(a) & (isa.PACK4_BYTES - 1)) && end - a >= isa.BYTES {
-        let m = vec.loada(a) == 0
+    step a += W while (usize(a) & (4 * W - 1)) != 0 and end - a >= W:
+        if i = first(load_aligned(a) == 0):
+            return (a - s) + i
 
-        if m.any() {
-            return usize(a - s) + m.first()
-        }
+    step a += 4 * W while end - a >= 4 * W:
+        g = load_aligned<pack4>(a)
 
-        a += isa.BYTES
-    }
+        if i = first(g == 0):
+            return (a - s) + i
 
-    while end - a >= isa.PACK4_BYTES {
-        let x = pack4.loada(a)
+    step a += W while end - a >= W:
+        if i = first(load_aligned(a) == 0):
+            return (a - s) + i
 
-        if x.any_zero() {
-            return usize(a - s) + x.first_zero()
-        }
+    if a < end:
+        when isa < evex512:
+            assume(in_page(end - W, W))
 
-        a += isa.PACK4_BYTES
-    }
-
-    while end - a >= isa.BYTES {
-        let m = vec.loada(a) == 0
-
-        if m.any() {
-            return usize(a - s) + m.first()
-        }
-
-        a += isa.BYTES
-    }
-
-    if a < end {
-        comptime if isa < evex512 {
-            let m = (vec.load(end - isa.BYTES) == 0).after(isa.BYTES - (end - a))
-
-            if m.any() {
-                return usize(a - s) + m.first()
-            }
-        } else {
-            let m = v64.loada(a) == 0
-
-            if m.any() {
-                return min(usize(a - s) + m.first(), n)
-            }
-        }
-    }
+            if i = first((load(end - W) == 0).after(W - (end - a))):
+                return (a - s) + i
+        else:
+            if i = first(load_aligned<v64>(a) == 0):
+                return min((a - s) + i, n)
 
     return n
-}
 
 @export_c(str_strlen)
-fn str_strlen(s: *const u8) -> usize {
-    @tail
-    return str_table.strlen(s)
-}
+fn str_strlen(s: cstr) -> usize:
+    tail str_table.strlen(s)
 
 @export_c(str_strnlen)
-fn str_strnlen(s: *const u8, n: usize) -> usize {
-    @tail
-    return str_table.strnlen(s, n)
-}
+fn str_strnlen(s: cstr[..n], n: usize) -> usize:
+    tail str_table.strnlen(s, n)

@@ -1,168 +1,131 @@
-// strcat / strncat across SSE2, AVX2, EVEX-256, and EVEX-512.
+# strcat / strncat across SSE2, AVX2, EVEX-256, and EVEX-512.
 
-comptime if isa < avx2 {
-    @kernel
+when isa < avx2:
     @returns(dst)
-    fn strcat(dst: *u8, src: *const u8) -> *u8 {
+    kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
         str_strcpy(dst + str_strlen(dst), src)
         return dst
-    }
-} else if isa == avx2 {
+elif isa == avx2:
     @noinline
     @returns(dst)
-    fn strcat_copy_long(dst: *u8, e: *u8, s: *const u8, a: *const u8) -> *u8 {
+    fn strcat_copy_long(dst: *mut u8, e: *mut u8, s: cstr, a: *u8) -> *mut u8:
         str_table.strcpy_long(e, s, a)
         return dst
-    }
 
     @noinline
     @returns(dst)
-    fn strcat_long(dst: *u8, a: *const u8, src: *const u8) -> *u8 {
-        let e = dst + str_table.strlen_tail(a, dst)
+    fn strcat_long(dst: *mut u8, a: *u8, src: cstr) -> *mut u8:
+        e = dst + str_table.strlen_tail(a, dst)
         str_strcpy(e, src)
         return dst
-    }
 
     @noinline
     @returns(dst)
-    fn strcat_page(dst: *u8, src: *const u8) -> *u8 {
-        let d: *const u8 = dst
-        var a = align_down(d, 32)
-        var m = v32.loada(a).eq(0).movemask() >> (usize(d) & 31)
-        var e: *u8
+    fn strcat_page(dst: *mut u8, src: cstr) -> *mut u8:
+        d: *u8 = dst
+        a = align_down(d, 32)
+        m = load_aligned<v32>(a).eq(0).movemask() >> (usize(d) & 31)
+        e: *mut u8
 
-        if m {
-            e = d + ctz(m)
-        } else {
+        if m:
+            e = dst + ctz(m)
+        else:
             a += 32
 
-            for k in 0..4 {
-                m = v32.loada(a).eq(0).movemask()
+            step a += 32 for 4:
+                m = load_aligned<v32>(a).eq(0).movemask()
 
-                if m {
-                    e = a + ctz(m)
+                if m:
+                    e = (*mut u8)(a) + ctz(m)
                     goto copy
-                }
 
-                a += 32
-            }
+            tail strcat_long(dst, a, src)
 
-            @tail
-            return strcat_long(dst, a, src)
-        }
-
-    copy:
+        label copy:
         str_strcpy(e, src)
         return dst
-    }
 
-    @kernel
     @returns(dst)
-    fn strcat(dst: *u8, src: *const u8) -> *u8 {
-        let d: *const u8 = dst
-        let s = src
+    kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
+        d: *u8 = dst
+        s = src
 
-        likely if both_in_page(d, s, isa.BYTES) {
-            let zero = v32.zero()
-            let md = v32.load(d).eq(zero).movemask()
-            let x0 = v32.load(s)
-            let ms = x0.eq(zero).movemask()
-            var e: *u8
+        likely if both_in_page(d, s, W):
+            z = zero<v32>()
+            md = load<v32>(d).eq(z).movemask()
+            x0 = load<v32>(s)
+            ms = x0.eq(z).movemask()
+            e: *mut u8
 
-            likely if md {
+            likely if md:
                 e = dst + ctz(md)
-            } else {
-                var a = align_down(d, 32) + 32
+            else:
+                a = align_down(d, 32) + 32
 
-                for k in 0..4 {
-                    let m = v32.loada(a).eq(zero).movemask()
+                step a += 32 for 4:
+                    m = load_aligned<v32>(a).eq(z).movemask()
 
-                    if m {
-                        e = a + ctz(m)
+                    if m:
+                        e = (*mut u8)(a) + ctz(m)
                         goto copy
-                    }
 
-                    a += 32
-                }
+                tail strcat_long(dst, a, s)
 
-                @tail
-                return strcat_long(dst, a, s)
-            }
-
-        copy:
-            likely if ms {
-                copy_cstr_mask(e, s, x0.lo128(), ms, true)
+            label copy:
+            likely if ms:
+                copy_cstr_mask<true>(e, s, x0.lo128(), ms)
                 return dst
-            }
 
             store(e, x0)
-            var sa = align_down(s, 32) + 32
+            sa = align_down(s, 32) + 32
 
-            for k in 0..3 {
-                let y = v32.loada(sa)
-                let m2 = y.eq(zero).movemask()
+            step sa += 32 for 3:
+                y = load_aligned<v32>(sa)
+                m2 = y.eq(z).movemask()
 
-                if m2 {
-                    let n = usize(sa - s) + usize(ctz(m2)) + 1
-                    store(e + n - 32, v32.load(s + n - 32))
+                if m2:
+                    n = (sa - s) + usize(ctz(m2)) + 1
+                    assume(span(s, n))
+                    assume(n >= 32)
+                    store(e + n - 32, load<v32>(s + n - 32))
                     return dst
-                }
 
                 store(e + (sa - s), y)
-                sa += 32
-            }
 
-            @tail
-            return strcat_copy_long(dst, e, s, sa)
-        }
+            tail strcat_copy_long(dst, e, s, sa)
 
-        @tail
-        return strcat_page(dst, s)
-    }
-} else {
+        tail strcat_page(dst, s)
+else:
     @noinline
     @returns(dst)
-    fn simd_strcat_long(dst: *u8, src: *const u8) -> *u8 {
+    fn simd_strcat_long(dst: *mut u8, src: cstr) -> *mut u8:
         str_strcpy(dst + str_strlen(dst), src)
         return dst
-    }
 
-    @kernel
     @returns(dst)
-    fn strcat(dst: *u8, src: *const u8) -> *u8 {
-        let d: *const u8 = dst
-        let s = src
+    kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
+        d: *u8 = dst
+        s = src
 
-        likely if both_in_page(d, s, isa.BYTES) {
-            let md = vec.load(d) == 0
+        likely if both_in_page(d, s, W):
+            likely if i = first(load(d) == 0):
+                v = load(s)
+                ms = v == 0
 
-            likely if md.any() {
-                let v = vec.load(s)
-                let ms = v == 0
-
-                likely if ms.any() {
-                    store_cstr_head(dst + md.first(), s, v, ms)
+                likely if ms.any():
+                    store_cstr_head(dst + i, s, v, ms)
                     return dst
-                }
-            }
-        }
 
-        @tail
-        return simd_strcat_long(dst, src)
-    }
-}
+        tail simd_strcat_long(dst, src)
 
 @export_c(str_strcat)
 @returns(d)
-fn str_strcat(d: *u8, s: *const u8) -> *u8 {
-    @tail
-    return str_table.strcat(d, s)
-}
+fn str_strcat(d: *mut u8, s: cstr) -> *mut u8:
+    tail str_table.strcat(d, s)
 
 @export_c(str_strncat)
 @returns(d)
-fn str_strncat(d: *u8, s: *const u8, n: usize) -> *u8 {
-    let e = d + str_strlen(d)
+fn str_strncat(d: *mut u8, s: cstr[..n], n: usize) -> *mut u8:
+    e = d + str_strlen(d)
     copy_cstr_tail(e, s, str_strnlen(s, n))
     return d
-}

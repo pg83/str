@@ -1,12 +1,8 @@
-// strsep.
+# strsep.
 
 @export_c(str_strsep)
-fn str_strsep(sp: **u8, sep: *const u8) -> *u8 {
-    let s = *sp
+fn str_strsep(sp: *mut ?*mut u8, sep: cstr) -> ?*mut u8:
+    if s = *sp:
+        return split_token(s, sep, sp)
 
-    if !s {
-        return null
-    }
-
-    return split_token(s, sep, sp)
-}
+    return null

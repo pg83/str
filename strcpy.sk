@@ -1,477 +1,406 @@
-// strcpy across SSE2, AVX2, EVEX-256, and EVEX-512.
+# strcpy across SSE2, AVX2, EVEX-256, and EVEX-512.
 
-@spec(strcpy)
-fn spec_strcpy(dst: *noalias u8, src: *const noalias u8) -> dst {
-    var i: usize = 0
+spec strcpy(dst: *mut noalias u8, src: *noalias u8) -> dst:
+    i: usize = 0
 
-    loop {
-        let b = src[i]
+    loop:
+        b = src[i]
         dst[i] = b
 
-        if !b {
+        if not b:
             return dst
-        }
 
         i += 1
-    }
-}
 
-@inline
-fn strcpy_page16(d: *u8, s: *const u8) -> *u8 {
-    let a = align_down(s, 16)
-    let m = zero_mask16(v16.loada(a)) >> (usize(s) & 15)
+inline strcpy_page16(d: *mut u8, s: *u8) -> *mut u8:
+    a = align_down(s, 16)
+    m = zero_mask16(load_aligned<v16>(a)) >> (usize(s) & 15)
 
-    if m {
+    if m:
         copy_small(d, s, usize(ctz(m)) + 1)
         return d
-    }
 
-    @tail
-    return str_table.strcpy_long(d, s, a + 16)
-}
+    tail str_table.strcpy_long(d, s, a + 16)
 
-comptime if isa.EVEX {
-    @inline
-    fn mstore_copy(comptime T: type, d: *u8, s: *const u8, n: usize) {
-        likely if in_page(d, T.BYTES) {
-            let k = low_mask(T, n)
-            mstore(d, k, T.mload(s, k))
-        } else {
-            let k = ~low_mask(T, T.BYTES - n)
-            mstore(d + n - T.BYTES, k, T.mload(s + n - T.BYTES, k))
-        }
-    }
-}
+when isa.EVEX:
+    inline mstore_copy<T>(d: *mut u8, s: *u8, n: usize):
+        likely if in_page(d, T.BYTES):
+            k = low_mask<T>(n)
+            mstore(d, k, mload<T>(s, k))
+        else:
+            k = ~low_mask<T>(T.BYTES - n)
+            mstore(d + n - T.BYTES, k, mload<T>(s + n - T.BYTES, k))
 
-comptime if isa < avx2 {
-    @kernel
+when isa < avx2:
     @returns(d)
-    fn strcpy_long(d: *u8, s: *const u8, pa: *const u8) -> *void {
-        var a = align_down(s, 16) + 16
-        var next = v16.loada(a)
-        var m = zero_mask16(next)
+    kernel strcpy_long(d: *mut u8, s: *u8, pa: *u8) -> *mut void:
+        a = align_down(s, 16) + 16
+        next = load_aligned<v16>(a)
+        m = zero_mask16(next)
 
-        if m {
-            copy_small(d, s, usize(a - s) + usize(ctz(m)) + 1)
+        if m:
+            copy_small(d, s, (a - s) + usize(ctz(m)) + 1)
             return pin(d)
-        }
 
-        store(d, v16.load(s))
-        var off = usize(a - s)
+        assume(span(s, 16))
+        store(d, load<v16>(s))
+        off = a - s
 
-        loop {
-            let blk = next
+        loop:
+            blk = next
             a += 16
-            next = v16.loada(a)
+            next = load_aligned<v16>(a)
             m = zero_mask16(next)
             store(d + off, blk)
             off += 16
 
-            if m {
+            if m:
                 break
-            }
-        }
 
-        let nul = a + ctz(m)
-        store(d + (nul - s) - 15, v16.load(nul - 15))
+        nul = a + ctz(m)
+        assume(in_page(nul - 15, 16))
+        store(d + (nul - s) - 15, load<v16>(nul - 15))
         return pin(d)
-    }
-} else if isa.BYTES == 32 {
-    @inline
-    fn zmask32(x: v32) -> m32 {
+elif W == 32:
+    inline zmask32(x: v32) -> m32:
         return (x == 0).bits()
-    }
 
-    @kernel
     @returns(d)
-    fn strcpy_long(d: *u8, s: *const u8, pa: *const u8) -> *void {
-        var a = pa
+    kernel strcpy_long(d: *mut u8, s: *u8, pa: *u8) -> *mut void:
+        a = pa
 
-        if usize(a) & 31 {
-            let m16 = zero_mask16(v16.loada(a))
+        if usize(a) & 31:
+            assume(aligned(a, 16))
+            m16 = zero_mask16(load_aligned<v16>(a))
 
-            if m16 {
-                copy_small(d, s, usize(a - s) + usize(ctz(m16)) + 1)
+            if m16:
+                copy_small(d, s, (a - s) + usize(ctz(m16)) + 1)
                 return d
-            }
 
             a += 16
-        }
 
-        var x = v32.loada(a)
-        var m: m32 = zmask32(x)
+        assume(aligned(a, 32))
+        x = load_aligned<v32>(a)
+        m: m32 = zmask32(x)
 
-        if m {
-            let n = usize(a - s) + usize(ctz(m)) + 1
+        if m:
+            n = (a - s) + usize(ctz(m)) + 1
 
-            if n <= 32 {
+            if n <= 32:
                 copy_small(d, s, n)
-            } else {
-                for var off: usize = 0; off + 32 < n; off += 32 {
-                    store(d + off, v32.load(s + off))
-                }
+            else:
+                assume(span(s, n))
+                off: usize = 0
 
-                store(d + n - 32, v32.load(s + n - 32))
-            }
+                step off += 32 while off + 32 < n:
+                    store(d + off, load<v32>(s + off))
+
+                store(d + n - 32, load<v32>(s + n - 32))
 
             return d
-        }
 
-        for var off: usize = 0; off < usize(a - s); off += 32 {
-            store(d + off, v32.load(s + off))
-        }
+        off: usize = 0
 
-        var off = usize(a - s)
+        step off += 32 while off < (a - s):
+            assume(in_page(s + off, 32))
+            store(d + off, load<v32>(s + off))
 
-        loop {
+        off = a - s
+
+        loop:
             store(d + off, x)
             a += 32
             off += 32
 
-            if !(usize(a) & 127) {
+            if (usize(a) & 127) == 0:
                 break
-            }
 
-            x = v32.loada(a)
+            x = load_aligned<v32>(a)
             m = zmask32(x)
 
-            if m {
+            if m:
                 goto last
-            }
-        }
 
-        comptime if isa == avx2 {
-            var px = pack4.loada(a)
+        when isa == avx2:
+            px = load_aligned<pack4>(a)
             m = px.min_reduce().eq(0).movemask()
 
-            while !m {
-                let py = pack4.loada(a + 128)
+            while not m:
+                py = load_aligned<pack4>(a + 128)
                 m = py.min_reduce().eq(0).movemask()
                 store(d + off, px)
                 a += 128
                 off += 128
 
-                if m {
+                if m:
                     px = py
                     break
-                }
 
-                px = pack4.loada(a + 128)
+                px = load_aligned<pack4>(a + 128)
                 m = px.min_reduce().eq(0).movemask()
                 store(d + off, py)
                 a += 128
                 off += 128
-            }
 
-            comptime for j in 0..3 {
-                let mj = px[j].eq(0).movemask()
+            unroll for j in 0..3:
+                mj = px[j].eq(0).movemask()
 
-                if mj {
+                if mj:
                     m = mj
                     goto last
-                }
 
                 store(d + off, px[j])
                 a += 32
                 off += 32
-            }
-        } else {
-            loop {
-                let p4 = pack4.loada(a)
+        else:
+            loop:
+                p4 = load_aligned<pack4>(a)
 
-                if p4.any_zero() {
-                    comptime for j in 0..3 {
+                if p4.any_zero():
+                    unroll for j in 0..3:
                         m = p4[j].zero_mask()
 
-                        if m {
+                        if m:
                             goto last
-                        }
 
                         store(d + off, p4[j])
                         a += 32
                         off += 32
-                    }
 
                     m = p4[3].zero_mask()
                     goto last
-                }
 
                 store(d + off, p4)
                 a += 128
                 off += 128
-            }
-        }
 
-    last:
-        let nul = a + ctz(m)
-        store(d + (nul - s) - 31, v32.load(nul - 31))
+        label last:
+        nul = a + ctz(m)
+        assume(in_page(nul - 31, 32))
+        store(d + (nul - s) - 31, load<v32>(nul - 31))
         return d
-    }
-} else {
-    @inline
-    fn copy_le128(d: *u8, s: *const u8, n: usize) {
-        if n <= 64 {
-            mstore_copy(v64, d, s, n)
-        } else {
-            copy_pair(v64, d, s, n)
-        }
-    }
+else:
+    inline copy_le128(d: *mut u8, s: *u8, n: usize):
+        if n <= 64:
+            mstore_copy<v64>(d, s, n)
+        else:
+            copy_pair<v64>(d, s, n)
 
-    @kernel
     @returns(d)
-    fn strcpy_long(d: *u8, s: *const u8, known: *const u8) -> *void {
-        var a = align_down(known, 64)
-        var x = v64.loada(a)
-        var m: m64 = x.zero_mask() >> (known - a)
+    kernel strcpy_long(d: *mut u8, s: *u8, known: *u8) -> *mut void:
+        a = align_down(known, 64)
+        x = load_aligned<v64>(a)
+        m: m64 = x.zero_mask() >> (known - a)
 
-        if m {
-            let n = usize(known - s) + usize(ctz(m)) + 1
+        if m:
+            n = (known - s) + usize(ctz(m)) + 1
 
-            if n <= 128 {
+            if n <= 128:
                 copy_le128(d, s, n)
-            } else {
-                store(d, v64.load(s))
-                store(d + 64, v64.load(s + 64))
-                store(d + n - 64, v64.load(s + n - 64))
-            }
+            else:
+                assume(span(s, n))
+                store(d, load<v64>(s))
+                store(d + 64, load<v64>(s + 64))
+                store(d + n - 64, load<v64>(s + n - 64))
 
             return d
-        }
 
-        if a < s {
+        if a < s:
             a += 64
-            x = v64.loada(a)
+            x = load_aligned<v64>(a)
             m = x.zero_mask()
 
-            if m {
-                copy_le128(d, s, usize(a - s) + usize(ctz(m)) + 1)
+            if m:
+                copy_le128(d, s, (a - s) + usize(ctz(m)) + 1)
                 return d
-            }
 
-            store(d, v64.load(s))
-        } else {
-            for var off: usize = 0; off < usize(a - s); off += 64 {
-                store(d + off, v64.load(s + off))
-            }
-        }
+            assume(span(s, 64))
+            store(d, load<v64>(s))
+        else:
+            off: usize = 0
+
+            step off += 64 while off < (a - s):
+                assume(in_page(s + off, 64))
+                store(d + off, load<v64>(s + off))
 
         store(d + (a - s), x)
         a += 64
 
-        while usize(a) & 255 {
-            x = v64.loada(a)
+        step a += 64 until aligned(a, 256):
+            x = load_aligned<v64>(a)
             m = x.zero_mask()
 
-            if m {
+            if m:
                 goto last
-            }
 
             store(d + (a - s), x)
-            a += 64
-        }
 
-        loop {
-            let p4 = pack4.loada(a)
+        loop:
+            p4 = load_aligned<pack4>(a)
 
-            if p4.any_zero() {
-                let o = d + (a - s)
+            if p4.any_zero():
+                o = d + (a - s)
 
-                comptime for j in 0..3 {
+                unroll for j in 0..3:
                     m = p4[j].zero_mask()
 
-                    if m {
+                    if m:
                         goto last
-                    }
 
                     store(o + j * 64, p4[j])
                     a += 64
-                }
 
                 m = p4[3].zero_mask()
                 goto last
-            }
 
             store(d + (a - s), p4)
             a += 256
-        }
 
-    last:
-        let nul = a + ctz(m)
-        store(d + (nul - s) - 63, v64.load(nul - 63))
+        label last:
+        nul = a + ctz(m)
+        assume(in_page(nul - 63, 64))
+        store(d + (nul - s) - 63, load<v64>(nul - 63))
         return d
-    }
-}
 
-comptime if isa < avx2 {
-    @kernel
+when isa < avx2:
     @returns(dst)
-    fn strcpy(dst: *u8, src: *const u8) -> *u8 {
+    kernel strcpy(dst: *mut u8, src: cstr) -> *mut u8:
         return strcpy_page16(dst, src)
-    }
-} else if isa == avx2 {
+elif isa == avx2:
     @noinline
     @returns(d)
-    fn strcpy_wide(d: *u8, s: *const u8) -> *u8 {
-        var a = align_down(s, 32) + 32
-        var y = v32.loada(a)
-        var m = y.eq(0).movemask()
+    fn strcpy_wide(d: *mut u8, s: *u8) -> *mut u8:
+        a = align_down(s, 32) + 32
+        y = load_aligned<v32>(a)
+        m = y.eq(0).movemask()
 
-        if m {
-            let n = usize(a - s) + usize(ctz(m)) + 1
+        if m:
+            n = (a - s) + usize(ctz(m)) + 1
 
-            if n <= 32 {
+            if n <= 32:
                 copy_small(d, s, n)
-            } else {
-                copy_pair(v32, d, s, n)
-            }
+            else:
+                copy_pair<v32>(d, s, n)
 
             return d
-        }
 
-        store(d, v32.load(s))
+        assume(span(s, 32))
+        store(d, load<v32>(s))
         store(d + (a - s), y)
 
-        for k in 0..2 {
-            a += 32
-            y = v32.loada(a)
+        step a += 32 for 2:
+            y = load_aligned<v32>(a + 32)
             m = y.eq(0).movemask()
 
-            if m {
-                let n = usize(a - s) + usize(ctz(m)) + 1
-                store(d + n - 32, v32.load(s + n - 32))
+            if m:
+                n = (a + 32 - s) + usize(ctz(m)) + 1
+                assume(span(s, n))
+                assume(n >= 32)
+                store(d + n - 32, load<v32>(s + n - 32))
                 return d
-            }
 
-            store(d + (a - s), y)
-        }
+            store(d + (a + 32 - s), y)
 
-        @tail
-        return str_table.strcpy_long(d, s, a + 32)
-    }
+        tail str_table.strcpy_long(d, s, a + 32)
 
-    @inline
-    fn strcpy_tiny(d: *u8, s: *const u8) -> bool {
-        let left = page_left(s)
+    inline strcpy_tiny(d: *mut u8, s: *u8) -> bool:
+        left = page_left(s)
 
-        likely if left >= 16 {
-            let x0 = v16.load(s)
-            let m = zero_mask16(x0)
+        likely if left >= 16:
+            x0 = load<v16>(s)
+            m = zero_mask16(x0)
 
-            likely if m {
-                copy_cstr_mask(d, s, x0, m, false)
+            likely if m:
+                copy_cstr_mask<false>(d, s, x0, m)
                 return true
-            }
 
-            if left >= 32 {
-                let m2 = zero_mask16(v16.load(s + 16))
+            if left >= 32:
+                m2 = zero_mask16(load<v16>(s + 16))
 
-                if m2 {
-                    let len = 16 + usize(ctz(m2))
-                    let t = v16.load(s + len - 15)
+                if m2:
+                    len = 16 + usize(ctz(m2))
+                    assume(span(s, len + 1))
+                    assume(len >= 16)
+                    t = load<v16>(s + len - 15)
                     store(d, x0)
                     store(d + len - 15, t)
                     return true
-                }
-            } else {
-                let a16 = align_down(s, 32) + 16
-                let m2 = zero_mask16(v16.loada(a16))
+            else:
+                a16 = align_down(s, 32) + 16
+                m2 = zero_mask16(load_aligned<v16>(a16))
 
-                if m2 {
-                    copy_small(d, s, usize(a16 - s) + usize(ctz(m2)) + 1)
+                if m2:
+                    copy_small(d, s, (a16 - s) + usize(ctz(m2)) + 1)
                     return true
-                }
-            }
-        } else {
-            let m = zero_mask16(v16.loada(align_down(s, 16))) >> (usize(s) & 15)
+        else:
+            m = zero_mask16(load_aligned<v16>(align_down(s, 16))) >> (usize(s) & 15)
 
-            if m {
+            if m:
                 copy_small(d, s, usize(ctz(m)) + 1)
                 return true
-            }
-        }
 
         return false
-    }
 
-    @kernel
     @returns(dst)
-    fn strcpy(dst: *u8, src: *const u8) -> *u8 {
-        likely if strcpy_tiny(dst, src) {
+    kernel strcpy(dst: *mut u8, src: cstr) -> *mut u8:
+        likely if strcpy_tiny(dst, src):
             return dst
-        }
 
-        @tail
-        return strcpy_wide(dst, src)
-    }
-} else {
+        tail strcpy_wide(dst, src)
+else:
     @noinline
     @returns(d)
-    fn simd_strcpy_long_tail(d: *u8, s: *const u8) -> *void {
+    fn simd_strcpy_long_tail(d: *mut u8, s: *u8) -> *mut void:
         return strcpy_page16(d, s)
-    }
 
-    @kernel
     @returns(dst)
-    fn strcpy(dst: *u8, src: *const u8) -> *u8 {
-        let s = src
-        let d = dst
-        let left = page_left(s)
+    kernel strcpy(dst: *mut u8, src: cstr) -> *mut u8:
+        s: *u8 = src
+        d = dst
+        left = page_left(s)
 
-        likely if left >= isa.BYTES {
-            let v = vec.load(s)
-            var m = v == 0
+        likely if left >= W:
+            v = load(s)
+            m = v == 0
 
-            likely if m.any() {
-                comptime if isa == evex {
-                    copy_cstr_mask(d, s, v.lo128(), u32(m.bits()), true)
-                } else {
-                    store_cstr_head(d, s, v, m)
-                }
+            likely if m.any():
+                when isa == evex:
+                    copy_cstr_mask<true>(d, s, v.lo128(), u32(m.bits()))
+                else:
+                    store_cstr_head(d, src, v, m)
 
                 return dst
-            }
 
             store(d, v)
-            var a = align_down(s, isa.BYTES) + isa.BYTES
+            a = align_down(s, W) + W
 
-            for j in 0..3 {
-                let y = vec.loada(a)
-                let my = y.testn_mask(y)
+            step a += W for 3:
+                y = load_aligned(a)
+                my = y.testn_mask(y)
 
-                if my {
-                    let n = usize(a - s) + usize(ctz(my)) + 1
-                    store(d + n - isa.BYTES, vec.load(s + n - isa.BYTES))
+                if my:
+                    n = (a - s) + usize(ctz(my)) + 1
+                    assume(span(s, n))
+                    assume(n >= W)
+                    store(d + n - W, load(s + n - W))
                     return dst
-                }
 
                 store(d + (a - s), y)
-                a += isa.BYTES
-            }
 
-            @tail
-            return str_table.strcpy_long(d, s, a)
-        }
+            tail str_table.strcpy_long(d, s, a)
 
-        comptime if isa.BYTES == 32 {
-            if left >= 16 {
-                let v = v16.load(s)
-                let m = u32(v.zero_mask())
+        when W == 32:
+            if left >= 16:
+                v = load<v16>(s)
+                m = u32(v.zero_mask())
 
-                if m {
-                    copy_cstr_mask(d, s, v, m, false)
+                if m:
+                    copy_cstr_mask<false>(d, s, v, m)
                     return dst
-                }
-            }
-        }
 
-        @tail
-        return simd_strcpy_long_tail(d, s)
-    }
-}
+        tail simd_strcpy_long_tail(d, s)
 
 @export_c(str_strcpy)
 @returns(d)
-fn str_strcpy(d: *u8, s: *const u8) -> *u8 {
-    @tail
-    return str_table.strcpy(d, s)
-}
+fn str_strcpy(d: *mut u8, s: cstr) -> *mut u8:
+    tail str_table.strcpy(d, s)

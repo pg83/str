@@ -1,306 +1,237 @@
-// memcpy / memmove and copy size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
+# memcpy / memmove and copy size-class kernels across SSE2, REP, AVX2, EVEX-256, and EVEX-512.
 
-@spec(memcpy)
-fn spec_memcpy(dst: *noalias void, src: *const noalias void, n: usize) -> dst {
-    let d: *u8 = dst
-    let s: *const u8 = src
-    var i: usize = 0
+spec memcpy(dst: *mut noalias void, src: *noalias void, n: usize) -> dst:
+    d: *mut u8 = dst
+    s: *u8 = src
+    i: usize = 0
 
-    while i < n {
+    while i < n:
         d[i] = s[i]
         i += 1
-    }
 
     return dst
-}
 
-@inline
-fn overlap_back(d: *const void, s: *const void, n: usize) -> bool {
+inline overlap_back(d: *void, s: *void, n: usize) -> bool:
     return usize(d) - usize(s) < n
-}
 
-@inline
-fn overlap_forth(d: *const void, s: *const void, n: usize) -> bool {
+inline overlap_forth(d: *void, s: *void, n: usize) -> bool:
     return usize(s) - usize(d) < n
-}
 
-@inline
-fn call_copy(fns: *const copy_fn, cuts: *const usize, d: *u8, s: *const u8, n: usize) -> *void {
-    return call_regime(*u8, *const u8, *void, fns, cuts, d, s, n)
-}
+inline call_copy(fns: *copy_fn, cuts: *usize, d: *mut u8, s: *u8, n: usize) -> *mut void:
+    return call_regime(fns, cuts, d, s, n)
 
 @kernel(copy_no, 9..63)
 @returns(d)
-fn copy_no_rep(d: *u8, s: *const u8, n: usize) -> *void {
-    if n >= 2048 {
-        let h = v16.load4(s)
-        var skew: usize
+fn copy_no_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    if n >= 2048:
+        h = load<pack<4, v16>>(s)
+        skew: usize
 
-        unlikely if !((usize(d) - usize(s)) & 0xe00) {
+        unlikely if not ((usize(d) - usize(s)) & 0xe00):
             skew = 64 - (usize(s) & 63)
-        } else {
+        else:
             skew = 64 - (usize(d) & 63)
-        }
 
         rep_movsb(d + skew, s + skew, n - skew)
         store(d, h)
         return d
-    }
 
     rep_movsb(d, s, n)
     return d
-}
 
 @kernel(copy_of, 9..63)
 @returns(d)
-fn copy_of_rep(d: *u8, s: *const u8, n: usize) -> *void {
-    unlikely if usize(s - d) < 64 {
-        @tail
-        return copy_of_loop(d, s, n)
-    }
+fn copy_of_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    unlikely if usize(s - d) < 64:
+        tail copy_of_loop(d, s, n)
 
     rep_movsb(d, s, n)
     return d
-}
 
-@inline
-fn copy_fwd(comptime H: type, comptime nt: bool, comptime nt2: bool, d: *u8, s: *const u8, n: usize) -> *void {
-    comptime if nt {
-        let skew = H.BYTES - (usize(d) & (H.BYTES - 1))
-        var dp = d + skew
-        var sp = s + skew
-        let end = d + n - pack4.BYTES
-        store(d, H.load(s))
+inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
+    when nt:
+        skew = H.BYTES - (usize(d) & (H.BYTES - 1))
+        dp = d + skew
+        sp = s + skew
+        end = d + n - pack4.BYTES
+        store(d, load<H>(s))
 
-        comptime if nt2 && isa >= avx2 {
-            let page_step = 4096usize / pack4.BYTES
+        when nt2 and isa >= avx2:
+            page_step = 4096usize / pack4.BYTES
 
-            if ((usize(d) - usize(s)) & 0xe00) && n >= 16384 {
-                let end2 = end - 8192
+            if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
+                end2 = end - 8192
 
                 @unroll(1)
-                while dp <= end2 {
-                    var j = page_step
+                while dp <= end2:
+                    j = page_step
 
                     @unroll(1)
-                    do {
+                    do:
                         prefetcht0(sp + 256)
                         prefetcht0(sp + 320)
                         prefetcht0(sp + 4352)
                         prefetcht0(sp + 4416)
 
-                        comptime if isa.BYTES == 64 {
+                        when W == 64:
                             prefetcht0(sp + 384)
                             prefetcht0(sp + 448)
                             prefetcht0(sp + 4480)
                             prefetcht0(sp + 4544)
-                        }
 
-                        let p0 = pack4.load(sp)
-                        let p1 = pack4.load(sp + 4096)
+                        p0 = load<pack4>(sp)
+                        p1 = load<pack4>(sp + 4096)
                         stream(dp, p0)
                         stream(dp + 4096, p1)
                         sp += pack4.BYTES
                         dp += pack4.BYTES
                         j -= 1
-                    } while j
+                    while j
 
                     sp += 4096
                     dp += 4096
-                }
-            }
-        }
 
         @unroll(1)
-        while dp < end {
-            stream(dp, pack4.load(sp))
-            dp += pack4.BYTES
-            sp += pack4.BYTES
-        }
+        step dp += pack4.BYTES, sp += pack4.BYTES while dp < end:
+            stream(dp, load<pack4>(sp))
 
         sfence()
-        store(end, pack4.load(s + n - pack4.BYTES))
+        store(end, load<pack4>(s + n - pack4.BYTES))
         return d
-    } else {
-        let head = H.load(s)
-        let tail = pack4.load(s + n - pack4.BYTES)
-        let skew = H.BYTES - (usize(d) & (H.BYTES - 1))
-        var dp = d + skew
-        var sp = s + skew
-        let end = d + n - pack4.BYTES
+    else:
+        head = load<H>(s)
+        tail_v = load<pack4>(s + n - pack4.BYTES)
+        skew = H.BYTES - (usize(d) & (H.BYTES - 1))
+        dp = d + skew
+        sp = s + skew
+        end = d + n - pack4.BYTES
 
         @unroll(1)
-        while dp < end {
-            storea(dp, pack4.load(sp))
-            dp += pack4.BYTES
-            sp += pack4.BYTES
-        }
+        step dp += pack4.BYTES, sp += pack4.BYTES while dp < end:
+            store_aligned(dp, load<pack4>(sp))
 
-        store(end, tail)
+        store(end, tail_v)
         store(d, head)
         return d
-    }
-}
 
-@inline
-fn copy_backward(d: *u8, s: *const u8, n: usize) -> *void {
-    let head = pack4.load(s)
-    let tail = vec.load(s + n - vec.BYTES)
-    var dp: *u8 = align_down(d + n - 1, vec.BYTES)
-    var sp = s + (dp - d)
-    let stop = d + pack4.BYTES
+inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
+    head = load<pack4>(s)
+    tail_v = load(s + n - W)
+    dp = align_down_mut(d + n - 1, W)
+    sp = s + (dp - d)
+    stop = d + pack4.BYTES
 
     @unroll(1)
-    while dp > stop {
-        let x3 = vec.load(sp - isa.BYTES)
-        let x2 = vec.load(sp - 2 * isa.BYTES)
-        let x1 = vec.load(sp - 3 * isa.BYTES)
-        let x0 = vec.load(sp - 4 * isa.BYTES)
-        let p = pack4(x0, x1, x2, x3)
+    step dp -= pack4.BYTES, sp -= pack4.BYTES while dp > stop:
+        x3 = load(sp - W)
+        x2 = load(sp - 2 * W)
+        x1 = load(sp - 3 * W)
+        x0 = load(sp - 4 * W)
+        p = pack4(x0, x1, x2, x3)
 
-        comptime for j in (3, 2, 1, 0) {
-            storea(dp - (4 - j) * isa.BYTES, p[j])
-        }
+        unroll for j in (3, 2, 1, 0):
+            store_aligned(dp - (4 - j) * W, p[j])
 
-        dp -= pack4.BYTES
-        sp -= pack4.BYTES
-    }
+    store(d + n - W, tail_v)
 
-    store(d + n - vec.BYTES, tail)
-
-    comptime for j in (3, 2, 1, 0) {
-        store(d + j * isa.BYTES, head[j])
-    }
+    unroll for j in (3, 2, 1, 0):
+        store(d + j * W, head[j])
 
     return d
-}
 
-@inline
-@returns(dst)
-fn copy_entry(dst: *void, src: *const void, n: usize, comptime is_move: bool) -> *void {
-    let d: *u8 = dst
-    let s: *const u8 = src
+inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> *mut void:
+    d: *mut u8 = dst
+    s: *u8 = src
 
-    if n <= 32 {
+    if n <= 32:
         copy_small(d, s, n)
         return dst
-    }
 
-    if n <= 64 {
-        copy_pair(H32, d, s, n)
+    if n <= 64:
+        copy_pair<H32>(d, s, n)
         return dst
-    }
 
-    if n <= 128 {
-        copy_pair(H64, d, s, n)
+    if n <= 128:
+        copy_pair<H64>(d, s, n)
         return dst
-    }
 
-    comptime if isa < avx2 {
-        comptime if is_move {
-            if overlap_back(d, s, n) {
-                if n <= 512 {
+    when isa < avx2:
+        when is_move:
+            if overlap_back(d, s, n):
+                if n <= 512:
                     return copy_backward(d, s, n)
-                }
 
                 return call_copy(str_table.copy_ob, str_table.copy_ob_cut, d, s, n)
-            }
-        }
 
-        if n <= 512 {
-            return copy_fwd(vec, false, false, d, s, n)
-        }
-    } else {
-        if n <= 256 {
-            copy_pair(H128, d, s, n)
+        if n <= 512:
+            return copy_fwd<vec, false, false>(d, s, n)
+    else:
+        if n <= 256:
+            copy_pair<H128>(d, s, n)
             return dst
-        }
 
-        if n <= 512 {
-            copy_pair(H256, d, s, n)
+        if n <= 512:
+            copy_pair<H256>(d, s, n)
             return dst
-        }
 
-        comptime if is_move {
-            if overlap_back(d, s, n) {
+        when is_move:
+            if overlap_back(d, s, n):
                 return call_copy(str_table.copy_ob, str_table.copy_ob_cut, d, s, n)
-            }
-        }
-    }
 
-    comptime if is_move {
-        if overlap_forth(d, s, n) {
+    when is_move:
+        if overlap_forth(d, s, n):
             return call_copy(str_table.copy_of, str_table.copy_of_cut, d, s, n)
-        }
-    }
 
     return call_copy(str_table.copy_no, str_table.copy_no_cut, d, s, n)
-}
 
-@kernel
 @returns(dst)
-fn memcpy(dst: *void, src: *const void, n: usize) -> *void {
-    return copy_entry(dst, src, n, false)
-}
+kernel memcpy(dst: *mut void, src: *void, n: usize) -> *mut void:
+    return copy_entry<false>(dst, src, n)
 
-@kernel
 @returns(dst)
-fn memmove(dst: *void, src: *const void, n: usize) -> *void {
-    return copy_entry(dst, src, n, true)
-}
+kernel memmove(dst: *mut void, src: *void, n: usize) -> *mut void:
+    return copy_entry<true>(dst, src, n)
 
 @kernel(copy_no, 9..63)
 @returns(d)
-fn copy_no_loop(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_fwd(vec, false, false, d, s, n)
-}
+fn copy_no_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_fwd<vec, false, false>(d, s, n)
 
 @kernel(copy_of, 9..63)
 @returns(d)
-fn copy_of_loop(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_fwd(vec, false, false, d, s, n)
-}
+fn copy_of_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_fwd<vec, false, false>(d, s, n)
 
 @kernel(copy_ob, 9..63)
 @returns(d)
-fn copy_ob_loop(d: *u8, s: *const u8, n: usize) -> *void {
+fn copy_ob_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_backward(d, s, n)
-}
 
 @kernel(copy_no, 9..63)
 @returns(d)
-fn copy_no_nt(d: *u8, s: *const u8, n: usize) -> *void {
-    return copy_fwd(H64, true, false, d, s, n)
-}
+fn copy_no_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_fwd<H64, true, false>(d, s, n)
 
-comptime if isa >= avx2 {
+when isa >= avx2:
     @kernel(copy_no, 9..63)
     @returns(d)
-    fn copy_no_nt2(d: *u8, s: *const u8, n: usize) -> *void {
-        return copy_fwd(H64, true, true, d, s, n)
-    }
-}
+    fn copy_no_nt2(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+        return copy_fwd<H64, true, true>(d, s, n)
 
 @export_c(str_memcpy)
 @returns(d)
-fn str_memcpy(d: *void, s: *const void, n: usize) -> *void {
-    likely if n <= 32 {
+fn str_memcpy(d: *mut void, s: *void, n: usize) -> *mut void:
+    likely if n <= 32:
         copy_small(d, s, n)
         return
-    }
 
-    @tail
-    return str_table.memcpy(d, s, n)
-}
+    tail str_table.memcpy(d, s, n)
 
 @export_c(str_memmove)
 @returns(d)
-fn str_memmove(d: *void, s: *const void, n: usize) -> *void {
-    likely if n <= 32 {
+fn str_memmove(d: *mut void, s: *void, n: usize) -> *mut void:
+    likely if n <= 32:
         copy_small(d, s, n)
         return
-    }
 
-    @tail
-    return str_table.memmove(d, s, n)
-}
+    tail str_table.memmove(d, s, n)

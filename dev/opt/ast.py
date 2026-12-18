@@ -15,6 +15,7 @@ class Decl:
     init: object = None
     body: object = None
     builtin: object = None
+    cap: object = None
 
 
 @dataclass
@@ -24,6 +25,7 @@ class Expr:
     token: Token
     args: tuple = ()
     value: object = None
+    untyped: bool = False
 
     @property
     def lvalue(self):
@@ -101,6 +103,8 @@ def const(expr):
 
 
 def cast(expr, type_, explicit=False):
+    if expr.type == type_:
+        return decay(expr)
     source = expr.type.decay()
     if source == type_:
         return decay(expr)

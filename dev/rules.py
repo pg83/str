@@ -198,7 +198,9 @@ class Sources:
         disp = (self.root / 'dispatch.sk').read_text()
         self.bits = {k: int(v, 0) for k, v in re.findall(r'STR_(\w+)\s*=\s*(\d+|0x[0-9a-fA-F]+)', disp)}
         common = (self.root / 'common.sk').read_text()
-        tbody = re.search(r'struct str_table \{(.*?)\n\}', common, re.S).group(1)
+        m_tbl = re.search(r'struct str_table:\n((?:    [^\n]*\n?|\n)*)', common)
+        assert m_tbl, 'could not parse struct str_table in common.sk'
+        tbody = m_tbl.group(1)
         self.slots = []
         self.params = []
         for line in tbody.splitlines():
@@ -341,19 +343,16 @@ class Node:
                 )
                 if can_jcc:
                     return '\n'.join([
-                        '%sif f.bits & u32(STR_JCC) {' % indent,
+                        '%sif f.bits & u32(STR_JCC):' % indent,
                         '%s    return %s_jcc' % (indent, val),
-                        '%s}' % indent,
-                        '',
                         '%sreturn %s' % (indent, val),
                     ])
             return '%sreturn %s' % (indent, val)
         return '\n'.join([
-            '%sif %s {' % (indent, fmt_pred_sk(self.pred)),
+            '%sif %s:' % (indent, fmt_pred_sk(self.pred)),
             self.yes.emit_sk(indent + '    ', jcc_mode=jcc_mode, fmt_val=fmt_val),
-            '%s} else {' % indent,
+            '%selse:' % indent,
             self.no.emit_sk(indent + '    ', jcc_mode=jcc_mode, fmt_val=fmt_val),
-            '%s}' % indent,
         ])
 
 
@@ -1233,11 +1232,11 @@ def diff_predictions(pred_a, pred_b):
 # ---------------------------------------------------------------------------
 
 def _fmt_i16_array(name, vals, cols=12):
-    lines = ['const %s: []i16 = {' % name]
+    lines = ['const %s: []i16 = [' % name]
     for i in range(0, len(vals), cols):
         row = ', '.join('%d' % v for v in vals[i:i + cols])
         lines.append('    %s,' % row)
-    lines.append('}')
+    lines.append(']')
     return lines
 
 
@@ -1257,10 +1256,8 @@ def _emit_mode_resolver_body(fam, md, fmodel, evex_sym, indent):
     def ret_fn(fn, ind, can_jcc):
         if can_jcc:
             return [
-                '%sif f.bits & u32(STR_JCC) {' % ind,
+                '%sif f.bits & u32(STR_JCC):' % ind,
                 '%s    return %s_jcc' % (ind, fn),
-                '%s}' % ind,
-                '',
                 '%sreturn %s' % (ind, fn),
             ]
         return ['%sreturn %s' % (ind, fn)]
@@ -1268,10 +1265,8 @@ def _emit_mode_resolver_body(fam, md, fmodel, evex_sym, indent):
     def ret_evex_branch(pref_fn, base_fn, ind, can_jcc):
         if evex_sym is not None and pref_fn != base_fn:
             return [
-                '%sif tikhonov_prefer_evex(f, &%s[0]) {' % (ind, evex_sym),
+                '%sif tikhonov_prefer_evex(f, &%s[0]):' % (ind, evex_sym),
                 *ret_fn(pref_fn, ind + '    ', can_jcc=can_jcc),
-                '%s}' % ind,
-                '',
                 *ret_fn(base_fn, ind, can_jcc=can_jcc),
             ]
         return ret_fn(base_fn, ind, can_jcc=can_jcc)
@@ -1287,33 +1282,25 @@ def _emit_mode_resolver_body(fam, md, fmodel, evex_sym, indent):
             return ret_fn(tiers['sse2'], ind, can_jcc=can_jcc_high)
         out = []
         if need_avx2:
-            out.append('%sif f.bits & u32(STR_AVX2) {' % ind)
+            out.append('%sif f.bits & u32(STR_AVX2):' % ind)
             out.extend(ret_fn(tiers['avx2'], ind + '    ', can_jcc=True))
-            out.append('%s}' % ind)
-            out.append('')
         if need_sse42:
-            out.append('%sif f.bits & u32(STR_SSE42) {' % ind)
+            out.append('%sif f.bits & u32(STR_SSE42):' % ind)
             out.extend(ret_fn(tiers['sse42'], ind + '    ', can_jcc=False))
-            out.append('%s}' % ind)
-            out.append('')
         out.extend(ret_fn(tiers['sse2'], ind, can_jcc=False))
         return out
 
     if not need_avx512:
         return build_low(indent, can_jcc_high=True)
 
-    out = ['%sif f.bits & u32(STR_AVX512) {' % indent]
+    out = ['%sif f.bits & u32(STR_AVX512):' % indent]
     ind1 = indent + '    '
     if need_zmm:
-        out.append('%sif f.bits & u32(STR_ZMM) {' % ind1)
+        out.append('%sif f.bits & u32(STR_ZMM):' % ind1)
         out.extend(ret_evex_branch(tiers['evex512_pref'], tiers['evex512'], ind1 + '    ', can_jcc=False))
-        out.append('%s}' % ind1)
-        out.append('')
         out.extend(ret_evex_branch(tiers['evex_pref'], tiers['evex'], ind1, can_jcc=True))
     else:
         out.extend(ret_evex_branch(tiers['evex_pref'], tiers['evex'], ind1, can_jcc=True))
-    out.append('%s}' % indent)
-    out.append('')
     out.extend(build_low(indent, can_jcc_high=False))
     return out
 
@@ -1333,7 +1320,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         return 'SIZE_MAX' if str(v) in (str(objective.NEVER), 'SIZE_MAX', 'never') else str(int(v))
 
     def fmt_cut(v):
-        return 'SIZE_MAX' if v == (1 << 64) - 1 else '%dusize' % v
+        return 'SIZE_MAX' if v == (1 << 64) - 1 else '%d' % v
 
     def fmt_bundle_fields(bundle, indent):
         fns = ['.%s = %s,' % (slot, bundle['table'][slot]) for slot in src.slots]
@@ -1377,7 +1364,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         '}',
         '',
         '@export_c(str_bundles, STR_TEST)',
-        'const str_bundles: []str_bundle = {',
+        'const str_bundles: []str_bundle = [',
     ]
     for b in bundles:
         text += [
@@ -1385,13 +1372,12 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             fmt_bundle_fields(b, '        '),
             '    },',
         ]
-    text += ['}', '']
+    text += [']', '']
 
     text += [
         '@export_c(str_pick_bundle, STR_TEST)',
-        'fn str_pick_bundle(f: *const str_facts) -> u32 {',
-        picker.emit_sk('    ', fmt_val=lambda v: '%su32' % v),
-        '}',
+        'fn str_pick_bundle(f: *str_facts) -> u32:',
+        picker.emit_sk('    ', fmt_val=lambda v: '%s' % v),
         '',
     ]
 
@@ -1410,7 +1396,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             flat_w = [v for row in fmodel.mode_weights for v in row]
             text += _fmt_i16_array('tikhonov_%s_w' % fam, flat_w) + [
                 '',
-                'const tikhonov_%s_spec: tikhonov_spec = {%du32, %du32, %di64, &tikhonov_%s_w[0]}' % (
+                'const tikhonov_%s_spec: tikhonov_spec = {%d, %d, %d, &tikhonov_%s_w[0]}' % (
                     fam, fmodel.gen_lo, len(fmodel.modes), fmodel.seg_pen, fam,
                 ),
                 '',
@@ -1424,29 +1410,36 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         text.append('@noinline')
         if len(fmodel.modes) == 1:
             md = fmodel.modes[0]
-            text.append('fn resolve_%s(f: *const str_facts) -> %s {' % (fam, fty))
+            text.append('fn resolve_%s(f: *str_facts) -> %s:' % (fam, fty))
             text += _emit_mode_resolver_body(fam, md, fmodel, evex_syms.get(md), '    ')
-            text += ['}', '']
+            text.append('')
         else:
-            text.append('fn resolve_%s_mode(f: *const str_facts, mode: u32) -> %s {' % (fam, fty))
+            text.append('fn resolve_%s_mode(f: *str_facts, mode: u32) -> %s:' % (fam, fty))
             for idx, md in enumerate(fmodel.modes):
                 if idx + 1 < len(fmodel.modes):
-                    text.append('    if mode == %du32 {' % idx)
+                    text.append('    if mode == %d:' % idx)
                     text += _emit_mode_resolver_body(fam, md, fmodel, evex_syms.get(md), '        ')
-                    text.append('    }')
-                    text.append('')
                 else:
                     text += _emit_mode_resolver_body(fam, md, fmodel, evex_syms.get(md), '    ')
-            text += ['}', '']
+            text.append('')
 
     text += [
         '@export_c(str_build_table, STR_TEST)',
-        'fn str_build_table(t: *str_table, f: *const str_facts, b: *const str_bundle) {',
+        'fn str_build_table(t: *mut str_table, f: *str_facts, b: *str_bundle):',
     ]
     for slot in src.slots:
         text.append('    t.%s = b.%s' % (slot, slot))
     for s in src.params:
         text.append('    t.%s = b.%s' % (s, s))
+
+    has_multi = any((not all_bundle_fixed[fam]) and len(model['class'][fam].modes) > 1 for fam in FAMILIES)
+    if has_multi:
+        text += [
+            '    legal_mask: u32 = 0',
+            '    modes: [3]u32',
+            '    cuts: [2]usize',
+            '    seg: u32 = 0',
+        ]
 
     for fam in FAMILIES:
         fmodel = model['class'][fam]
@@ -1458,69 +1451,52 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             for i in range(STR_CUTS):
                 text.append('    t.%s_cut[%d] = SIZE_MAX' % (fam, i))
         elif len(fmodel.modes) == 1:
-            text += [
-                '    {',
-                '        let cur = resolve_%s(f)' % fam,
-            ]
+            text.append('    cur_%s = resolve_%s(f)' % (fam, fam))
             for i in range(STR_REGIMES):
-                text.append('        t.%s[%d] = cur' % (fam, i))
+                text.append('    t.%s[%d] = cur_%s' % (fam, i, fam))
             for i in range(STR_CUTS):
-                text.append('        t.%s_cut[%d] = SIZE_MAX' % (fam, i))
-            text.append('    }')
+                text.append('    t.%s_cut[%d] = SIZE_MAX' % (fam, i))
         else:
-            text += [
-                '    {',
-                '        var legal_mask: u32 = 0u32',
-            ]
+            text.append('    legal_mask = 0')
             for idx, md in enumerate(fmodel.modes):
                 mneeds = sorted(MODE_NEEDS[md], key=src.bits.get)
                 if not mneeds:
-                    text.append('        legal_mask |= %du32' % (1 << idx))
+                    text.append('    legal_mask |= %d' % (1 << idx))
                 else:
-                    cond = ' && '.join('(f.bits & u32(STR_%s)) != 0u32' % bit for bit in mneeds)
+                    cond = ' and '.join('(f.bits & u32(STR_%s)) != 0' % bit for bit in mneeds)
                     text += [
-                        '        if %s {' % cond,
-                        '            legal_mask |= %du32' % (1 << idx),
-                        '        }',
+                        '    if %s:' % cond,
+                        '        legal_mask |= %d' % (1 << idx),
                     ]
             text += [
-                '        var modes: [3]u32',
-                '        var cuts: [2]usize',
-                '        tikhonov_solve_regimes(f, &tikhonov_%s_spec, legal_mask, &modes[0], &cuts[0])' % fam,
-                '        let f0 = resolve_%s_mode(f, modes[0])' % fam,
-                '        let f1 = resolve_%s_mode(f, modes[1])' % fam,
-                '        let f2 = resolve_%s_mode(f, modes[2])' % fam,
-                '        t.%s[0] = f0' % fam,
-                '        t.%s[1] = f0' % fam,
-                '        t.%s[2] = f0' % fam,
-                '        t.%s_cut[0] = SIZE_MAX' % fam,
-                '        t.%s_cut[1] = SIZE_MAX' % fam,
-                '        var seg: u32 = 0u32',
-                '',
-                '        if cuts[0] != SIZE_MAX && f1 != f0 {',
-                '            t.%s_cut[0] = cuts[0]' % fam,
-                '            t.%s[1] = f1' % fam,
-                '            t.%s[2] = f1' % fam,
-                '            seg = 1u32',
-                '        }',
-                '',
-                '        if cuts[1] != SIZE_MAX && f2 != t.%s[seg] {' % fam,
-                '            t.%s_cut[seg] = cuts[1]' % fam,
-                '            seg += 1u32',
-                '            t.%s[seg] = f2' % fam,
-                '',
-                '            if seg < 2u32 {',
-                '                t.%s[2] = f2' % fam,
-                '            }',
-                '        }',
-                '    }',
+                '    tikhonov_solve_regimes(f, &tikhonov_%s_spec, legal_mask, &modes[0], &cuts[0])' % fam,
+                '    f0_%s = resolve_%s_mode(f, modes[0])' % (fam, fam),
+                '    f1_%s = resolve_%s_mode(f, modes[1])' % (fam, fam),
+                '    f2_%s = resolve_%s_mode(f, modes[2])' % (fam, fam),
+                '    t.%s[0] = f0_%s' % (fam, fam),
+                '    t.%s[1] = f0_%s' % (fam, fam),
+                '    t.%s[2] = f0_%s' % (fam, fam),
+                '    t.%s_cut[0] = SIZE_MAX' % fam,
+                '    t.%s_cut[1] = SIZE_MAX' % fam,
+                '    seg = 0',
+                '    if cuts[0] != SIZE_MAX and f1_%s != f0_%s:' % (fam, fam),
+                '        t.%s_cut[0] = cuts[0]' % fam,
+                '        t.%s[1] = f1_%s' % (fam, fam),
+                '        t.%s[2] = f1_%s' % (fam, fam),
+                '        seg = 1',
+                '    if cuts[1] != SIZE_MAX and f2_%s != t.%s[seg]:' % (fam, fam),
+                '        t.%s_cut[seg] = cuts[1]' % fam,
+                '        seg += 1',
+                '        t.%s[seg] = f2_%s' % (fam, fam),
+                '        if seg < 2:',
+                '            t.%s[2] = f2_%s' % (fam, fam),
             ]
-    text += ['}', '']
+    text.append('')
 
     text += [
-        'comptime if defined(STR_TEST) {',
+        'when defined(STR_TEST):',
         '    @export_c(str_candidates)',
-        '    const str_candidates: []str_config = {',
+        '    const str_candidates: []str_config = [',
     ]
     for unit, facts in UNITS.items():
         mine = {slot: [fn for fn in fns if src.unit[fn] == unit] for slot, fns in src.candidates.items()}
@@ -1529,26 +1505,26 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             lines = [' '.join(row[i:i + 4]) for i in range(0, len(row), 4)]
             text += ['        {"%s", %s, {' % (unit, mask(facts))] + ['            ' + line for line in lines] + ['        }},']
     text += [
-        '    }',
+        '    ]',
         '',
         '    @export_c(str_ncandidates)',
         '    const str_ncandidates: u32 = u32(len(str_candidates))',
         '',
         '    @export_c(str_kernels)',
-        '    const str_kernels: []str_kernel = {',
+        '    const str_kernels: []str_kernel = [',
     ]
     for i, fam in enumerate(FAMILIES):
         for name, lo, hi in src.kernels[fam]:
             fns = ', '.join(name if f == ('copy' if fam.startswith('copy') else fam) else 'null' for f in ('copy', 'fill', 'cmp', 'chr'))
             text.append('        {"%s", %s, %d, %d, %d, %s},' % (name, mask(UNITS[src.unit[name]]), lo, hi, i, fns))
     text += [
-        '    }',
+        '    ]',
         '',
         '    @export_c(str_nkernels)',
         '    const str_nkernels: u32 = u32(len(str_kernels))',
-        '}',
     ]
-    return '\n'.join(text + [''])
+    from style import format_sk
+    return format_sk('\n'.join(text + ['']))
 
 
 # ---------------------------------------------------------------------------

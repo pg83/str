@@ -11,8 +11,10 @@ ATTACHED = re.compile(r'^\s*(/\*|//|\*|NO_UNROLL\b|\w+:;?$)')
 ONE_LINE_FUNCTION = re.compile(r'^(?P<sig>[A-Za-z_][^;{}=]*\))\s*\{(?P<body>[^{}]*;)\s*\}\s*$')
 
 
-STARTS_CONTROL_SK = re.compile(r'^\s*(?:(?:likely|unlikely|comptime)\s+)?(if|for|while|loop|do)\b')
-ATTACHED_SK = re.compile(r'^\s*(/\*|//|\*|@\w+|\w+:$)')
+TOP_BLOCK_SK = re.compile(r'^(?:fn|inline|kernel|spec|export|struct|enum|when)\b')
+STARTS_CONTROL_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:if|for|while|until|loop|do|step|when|unroll\s+for)\b')
+ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+|label\s+\w+:)')
+CONT_CHAIN_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:elif|else)\b')
 
 
 def tracked_sources(arguments):
@@ -194,39 +196,112 @@ def blank_lines(lines):
     return out
 
 
+def _sk_paren_delta(line):
+    delta = 0
+    quote = None
+    esc = False
+    for ch in line:
+        if quote:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch == '#':
+            break
+        if ch in '"\'':
+            quote = ch
+        elif ch in '([{':
+            delta += 1
+        elif ch in ')]}':
+            delta -= 1
+    return delta
+
+
+def _sk_indent(line):
+    return len(line) - len(line.lstrip(' '))
+
+
+def _is_do_while_tail(line):
+    s = line.lstrip(' ')
+    return bool(re.match(r'^while\b', s)) and not s.rstrip().endswith(':')
+
+
 def format_sk(text):
-    lines = [line.rstrip() for line in text.split('\n')]
+    raw_lines = [line.expandtabs(4).rstrip() for line in text.split('\n')]
+
+    # Pass 1: collapse consecutive blanks, strip leading/trailing blanks,
+    # strip blanks right after `:` (block opener) or right before `elif`/`else`/do-`while`.
     out = []
-    for i, line in enumerate(lines):
-        if line.strip() == '':
-            if not out or out[-1].strip() == '' or out[-1].rstrip().endswith('{'):
+    for i, line in enumerate(raw_lines):
+        if line == '':
+            if not out or out[-1] == '' or out[-1].endswith(':'):
                 continue
-            nxt = next((l for l in lines[i + 1:] if l.strip() != ''), '')
-            if nxt.lstrip().startswith('}'):
+            nxt = next((l for l in raw_lines[i + 1:] if l != ''), '')
+            if CONT_CHAIN_SK.match(nxt) or _is_do_while_tail(nxt):
                 continue
         out.append(line)
+    while out and out[-1] == '':
+        out.pop()
+
+    # Pass 2: blank lines around control blocks, after dedents (closing indented blocks),
+    # and before top-level definitions.
     lines, out = out, []
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        prev = out[-1] if out else ''
-        if STARTS_CONTROL_SK.match(line) and not stripped.startswith('}') and out and prev.strip() != '' \
-                and not prev.rstrip().endswith('{'):
-            k = len(out)
-            while k > 0 and ATTACHED_SK.match(out[k - 1]) and not out[k - 1].lstrip().startswith('*/'):
-                k -= 1
-            if k > 0 and out[k - 1].strip() != '' and not out[k - 1].rstrip().endswith('{'):
-                out.insert(k, '')
+    pdepth = 0
+    prev_code_indent = 0
+    prev_was_do_while = False
+    for line in lines:
+        if line == '':
+            if out and out[-1] != '' and not out[-1].endswith(':'):
+                out.append('')
+            continue
+
+        cur_ind = _sk_indent(line)
+        in_parens = (pdepth > 0)
+        is_cont = bool(CONT_CHAIN_SK.match(line)) or _is_do_while_tail(line)
+
+        if not in_parens and out:
+            # Blank line after closing an indented block (dedent) or after `do ... while cond`.
+            need_blank_before = False
+            if cur_ind < prev_code_indent and not is_cont:
+                need_blank_before = True
+            elif prev_was_do_while and not is_cont:
+                need_blank_before = True
+            elif TOP_BLOCK_SK.match(line):
+                need_blank_before = True
+            elif cur_ind > 0 and STARTS_CONTROL_SK.match(line) and not _is_do_while_tail(line):
+                need_blank_before = True
+
+            if need_blank_before:
+                k = len(out)
+                # Keep attached decorators, comments, and `label foo:` glued to the block they introduce.
+                while k > 0 and out[k - 1] != '' and _sk_indent(out[k - 1]) == cur_ind and ATTACHED_SK.match(out[k - 1]):
+                    k -= 1
+                if k > 0 and out[k - 1] != '' and not out[k - 1].endswith(':'):
+                    out.insert(k, '')
+
         out.append(line)
-        if re.match(r'^\s+\}(\s*while\b.*)?\s*$', line) and i + 1 < len(lines):
-            nxt = lines[i + 1]
-            if nxt.strip() != '' and not nxt.lstrip().startswith(('}', 'else')):
-                out.append('')
-        if line == '}' and i + 1 < len(lines):
-            nxt = lines[i + 1]
-            if nxt.strip() != '' and not nxt.startswith('}'):
-                out.append('')
-    result = '\n'.join(out)
-    return result if result.endswith('\n') else result + '\n'
+        pdepth = max(0, pdepth + _sk_paren_delta(line))
+        if pdepth == 0:
+            prev_code_indent = cur_ind
+            prev_was_do_while = _is_do_while_tail(line)
+
+    # Final cleanup: no duplicate blank lines, no blank after `:` or before chain continuations.
+    final = []
+    for i, line in enumerate(out):
+        if line == '':
+            if not final or final[-1] == '' or final[-1].endswith(':'):
+                continue
+            nxt = next((l for l in out[i + 1:] if l != ''), '')
+            if CONT_CHAIN_SK.match(nxt) or _is_do_while_tail(nxt):
+                continue
+        final.append(line)
+    while final and final[-1] == '':
+        final.pop()
+    result = '\n'.join(final)
+    return result + '\n' if result else '\n'
 
 
 def format_source(text, suffix='.c'):

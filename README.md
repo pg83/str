@@ -5,9 +5,9 @@
 
 Permissively licensed string and memory functions for x86-64: `memcpy`,
 `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`,
-`strcat`, `strcmp`, `strspn`, `strcspn`. Written in the project's kernel DSL
-(`.sk` — first-class SIMD vectors/masks, explicit `select`/`pin`/branch hints,
-zero C preprocessor or inline asm), compiled by the project's Python compiler,
+`strcat`, `strcmp`, `strspn`, `strcspn`. Written in the project's kernel DSL (`.sk` — indentation-based syntax, first-class SIMD
+vectors/masks, static pointer capability & refinement checker for `*mut`/`cstr`/`*T[n]`/`?*T`/`in_page`/`aligned`,
+structured `step` loops, zero C preprocessor or inline asm), compiled by the project's Python compiler,
 and dispatched once by `cpuid` through one table of primitives. Built on top of
 these in their respective family files: `bcmp`, `bcopy`, `bzero`,
 `explicit_bzero`, `mempcpy`, `strncat`, `strlcpy`, `strlcat`, `strpbrk`,
@@ -29,7 +29,7 @@ The compiler in `dev/strcc.py` and `dev/opt/` builds all `.sk` files as one
 module (default module-wide visibility, no `pub` keyword). Each function file
 (`memcpy.sk`, `bcopy.sk`, `mempcpy.sk`, `strlen.sk`, `strlcpy.sk`, `strstr.sk`,
 `strtok.sk`, ...) co-locates its exported `@export_c(name)` entry points,
-polymorphic `@kernel` implementations, and `@spec` formal references. `@kernel`
+polymorphic `kernel` / `@kernel(...)` implementations, and `spec` formal references. `kernel`
 functions are instantiated across the ISA units (`sse2`..`evex512`) with
 automatic ISA propagation and fixed-point ICF deduplication; every non-exported
 function and object is mangled with the `_SK` prefix (`dev/opt/mangle.py`). The

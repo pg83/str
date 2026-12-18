@@ -1,22 +1,17 @@
-// mempcpy.
+# mempcpy.
 
 @noinline
-fn mempcpy_large(d: *void, s: *const void, n: usize) -> *void {
-    return (*u8)(str_memcpy(d, s, n)) + n
-}
+fn mempcpy_large(d: *mut void, s: *void, n: usize) -> *mut void:
+    return (*mut u8)(str_memcpy(d, s, n)) + n
 
 @export_c(str_mempcpy)
-fn str_mempcpy(d: *void, s: *const void, n: usize) -> *void {
-    likely if n <= 32 {
+fn str_mempcpy(d: *mut void, s: *void, n: usize) -> *mut void:
+    likely if n <= 32:
         copy_small(d, s, n)
-        return (*u8)(d) + n
-    }
+        return (*mut u8)(d) + n
 
-    if n <= 64 {
-        copy_pair(H32, d, s, n)
-        return (*u8)(d) + n
-    }
+    if n <= 64:
+        copy_pair<H32>(d, s, n)
+        return (*mut u8)(d) + n
 
-    @tail
-    return mempcpy_large(d, s, n)
-}
+    tail mempcpy_large(d, s, n)

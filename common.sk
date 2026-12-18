@@ -3,189 +3,152 @@ const PAGE_MASK: usize = PAGE_SIZE - 1
 const STR_REGIMES: usize = 3
 const STR_CUTS: usize = 2
 
-comptime if isa.EVEX {
+when isa.EVEX:
     type H32 = v32
-} else {
+else:
     type H32 = pack<2, v16>
-}
 
-comptime if isa.BYTES == 16 {
+when W == 16:
     type H64 = pack4
-} else if isa.BYTES == 32 {
+elif W == 32:
     type H64 = pack2
     type H128 = pack4
     type H256 = pack<8, v32>
-} else {
+else:
     type H64 = vec
     type H128 = pack2
     type H256 = pack4
-}
 
-type copy_fn = fn(d: *u8, s: *const u8, n: usize) -> *void
-type fill_fn = fn(d: *u8, c: i32, n: usize) -> *void
-type cmp_fn = fn(a: *const u8, b: *const u8, n: usize) -> i32
-type chr_fn = fn(s: *const u8, c: u8, n: usize) -> *void
+type copy_fn = fn(d: *mut u8, s: *u8, n: usize) -> *mut void
+type fill_fn = fn(d: *mut u8, c: i32, n: usize) -> *mut void
+type cmp_fn = fn(a: *u8, b: *u8, n: usize) -> i32
+type chr_fn = fn(s: *u8, c: u8, n: usize) -> *mut void
 
-struct str_table {
-    memcpy: fn(*void, *const void, usize) -> *void,
-    memmove: fn(*void, *const void, usize) -> *void,
-    memset: fn(*void, i32, usize) -> *void,
-    memcmp: fn(*const void, *const void, usize) -> i32,
-    strlen: fn(*const u8) -> usize,
-    strcpy: fn(*u8, *const u8) -> *u8,
-    strcat: fn(*u8, *const u8) -> *u8,
-    strcmp: fn(*const u8, *const u8) -> i32,
-    strspn: fn(*const u8, *const u8) -> usize,
-    strcspn: fn(*const u8, *const u8) -> usize,
-    memchr: fn(*const void, i32, usize) -> *void,
-    strnlen: fn(*const u8, usize) -> usize,
-    strlen_tail: fn(a: *const u8, s: *const u8) -> usize,
-    strcmp_tail: fn(a: *const u8, b: *const u8) -> i32,
-    strcpy_long: fn(d: *u8, s: *const u8, a: *const u8) -> *void,
-    strnlen_large: fn(s: *const u8, from: *const u8, n: usize) -> usize,
-    strspn_1: fn(from: *const u8, s: *const u8, c: u8) -> usize,
-    strspn_2: fn(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize,
-    strcspn_1: fn(from: *const u8, s: *const u8, c: u8) -> usize,
-    strcspn_2: fn(from: *const u8, s: *const u8, c0: u8, c1: u8) -> usize,
-    copy_no: [STR_REGIMES]copy_fn,
-    copy_of: [STR_REGIMES]copy_fn,
-    copy_ob: [STR_REGIMES]copy_fn,
-    fill: [STR_REGIMES]fill_fn,
-    cmp: [STR_REGIMES]cmp_fn,
-    chr: [STR_REGIMES]chr_fn,
-    copy_no_cut: [STR_CUTS]usize,
-    copy_of_cut: [STR_CUTS]usize,
-    copy_ob_cut: [STR_CUTS]usize,
-    fill_cut: [STR_CUTS]usize,
-    cmp_cut: [STR_CUTS]usize,
-    chr_cut: [STR_CUTS]usize,
-    scan_tables: usize,
-}
+struct str_table:
+    memcpy: fn(*mut void, *void, usize) -> *mut void
+    memmove: fn(*mut void, *void, usize) -> *mut void
+    memset: fn(*mut void, i32, usize) -> *mut void
+    memcmp: fn(*void, *void, usize) -> i32
+    strlen: fn(*u8) -> usize
+    strcpy: fn(*mut u8, *u8) -> *mut u8
+    strcat: fn(*mut u8, *u8) -> *mut u8
+    strcmp: fn(*u8, *u8) -> i32
+    strspn: fn(*u8, *u8) -> usize
+    strcspn: fn(*u8, *u8) -> usize
+    memchr: fn(*void, i32, usize) -> *mut void
+    strnlen: fn(*u8, usize) -> usize
+    strlen_tail: fn(a: *u8, s: *u8) -> usize
+    strcmp_tail: fn(a: *u8, b: *u8) -> i32
+    strcpy_long: fn(d: *mut u8, s: *u8, a: *u8) -> *mut void
+    strnlen_large: fn(s: *u8, from: *u8, n: usize) -> usize
+    strspn_1: fn(from: *u8, s: *u8, c: u8) -> usize
+    strspn_2: fn(from: *u8, s: *u8, c0: u8, c1: u8) -> usize
+    strcspn_1: fn(from: *u8, s: *u8, c: u8) -> usize
+    strcspn_2: fn(from: *u8, s: *u8, c0: u8, c1: u8) -> usize
+    copy_no: [STR_REGIMES]copy_fn
+    copy_of: [STR_REGIMES]copy_fn
+    copy_ob: [STR_REGIMES]copy_fn
+    fill: [STR_REGIMES]fill_fn
+    cmp: [STR_REGIMES]cmp_fn
+    chr: [STR_REGIMES]chr_fn
+    copy_no_cut: [STR_CUTS]usize
+    copy_of_cut: [STR_CUTS]usize
+    copy_ob_cut: [STR_CUTS]usize
+    fill_cut: [STR_CUTS]usize
+    cmp_cut: [STR_CUTS]usize
+    chr_cut: [STR_CUTS]usize
+    scan_tables: usize
 
-@inline
-fn call_regime(comptime A: type, comptime B: type, comptime R: type,
-                   fns: *const fn(A, B, usize) -> R, cuts: *const usize,
-                   a: A, b: B, n: usize) -> R {
-    likely if n <= cuts[0] {
-        @tail
-        return fns[0](a, b, n)
-    }
+inline call_regime(fns: *fn(A, B, usize) -> R, cuts: *usize, a: A, b: B, n: usize) -> R:
+    likely if n <= cuts[0]:
+        tail fns[0](a, b, n)
 
-    if n <= cuts[1] {
-        @tail
-        return fns[1](a, b, n)
-    }
+    if n <= cuts[1]:
+        tail fns[1](a, b, n)
 
-    @tail
-    return fns[2](a, b, n)
-}
+    tail fns[2](a, b, n)
 
-@inline
-fn page_left(p: *const void) -> usize {
+inline page_left(p: *void) -> usize:
     return PAGE_SIZE - (usize(p) & PAGE_MASK)
-}
 
-@inline
-fn in_page(p: *const void, bytes: usize) -> bool {
-    return (u32(usize(p)) & 4095u32) <= u32(PAGE_SIZE - bytes)
-}
+inline in_page(p: *void, bytes: usize) -> bool:
+    return (u32(usize(p)) & 4095) <= u32(PAGE_SIZE - bytes)
 
-@inline
-fn align_down(p: *const void, a: usize) -> *const u8 {
-    return (*const u8)(usize(p) & ~(a - 1))
-}
+inline align_down(p: *void, a: usize) -> *u8:
+    return (*u8)(usize(p) & ~(a - 1))
 
-@inline
-fn both_in_page(a: *const void, b: *const void, bytes: usize) -> bool {
-    return ((u32(usize(a)) | u32(usize(b))) & 4095u32) <= u32(PAGE_SIZE - bytes)
-}
+inline align_down_mut(p: *mut void, a: usize) -> *mut u8:
+    return (*mut u8)(usize(p) & ~(a - 1))
 
-@inline
-fn zero_mask16(v: v16) -> u32 {
+inline both_in_page(a: *void, b: *void, bytes: usize) -> bool:
+    return ((u32(usize(a)) | u32(usize(b))) & 4095) <= u32(PAGE_SIZE - bytes)
+
+inline zero_mask16(v: v16) -> u32:
     return v.eq(0).movemask()
-}
 
-@inline
-fn byte_diff(a: *const u8, b: *const u8, i: usize) -> i32 {
+inline byte_diff(a: *u8, b: *u8, i: usize) -> i32:
     return i32(a[i]) - i32(b[i])
-}
 
-@inline
-fn copy_pair(comptime T: type, d: *u8, s: *const u8, n: usize) {
-    let head = T.load(s)
-    let tail = T.load(s + n - T.BYTES)
+inline copy_pair<T>(d: *mut u8[n], s: *u8[n], n: usize) where n >= T.BYTES:
+    head = load<T>(s)
+    tail_v = load<T>(s + n - T.BYTES)
     store(d, head)
-    store(d + n - T.BYTES, tail)
-}
+    store(d + n - T.BYTES, tail_v)
 
-@inline
-fn copy_small(d: *u8, s: *const u8, n: usize) {
-    if n >= 8 {
-        likely if n >= 16 {
-            copy_pair(v16, d, s, n)
-        } else {
-            copy_pair(u64, d, s, n)
-        }
-    } else if n >= 4 {
-        copy_pair(u32, d, s, n)
-    } else if n >= 2 {
-        let x = u16.load(s)
-        let y = s[n - 1]
+inline copy_small(d: *mut u8[n], s: *u8[n], n: usize):
+    if n >= 8:
+        likely if n >= 16:
+            copy_pair<v16>(d, s, n)
+        else:
+            copy_pair<u64>(d, s, n)
+    elif n >= 4:
+        copy_pair<u32>(d, s, n)
+    elif n >= 2:
+        x = load<u16>(s)
+        y = s[n - 1]
         store(d, x)
         d[n - 1] = y
-    } else if n {
+    elif n:
         d[0] = s[0]
-    }
-}
 
-@inline
-fn copy_cstr_mask(d: *u8, s: *const u8, v: v16, m: u32, comptime wide: bool) {
-    let len = usize(ctz(m))
+inline copy_cstr_mask<const wide: bool>(d: *mut u8, s: *u8, v: v16, m: u32):
+    len = usize(ctz(m))
 
-    comptime if wide {
-        likely if m & 0xffffu32 {
-            copy_cstr_mask(d, s, v, m, false)
-        } else {
-            let t = v16.load(s + len - 15)
+    when wide:
+        likely if m & 0xffff:
+            copy_cstr_mask<false>(d, s, v, m)
+        else:
+            assume(len >= 16)
+            assume(span(s, len + 1))
+            t = load<v16>(s + len - 15)
             store(d, v)
             store(d + len - 15, t)
-        }
-    } else {
-        likely if m & 0xffu32 {
-            if m & 7u32 {
-                if len {
+    else:
+        likely if m & 0xff:
+            if m & 7:
+                if len:
                     store(d, u16(v.low32()))
-                }
 
                 d[len] = 0
-            } else {
-                let t = u32.load(s + len - 3)
-                u32.store(d, v)
+            else:
+                t = load<u32>(s + len - 3)
+                store<u32>(d, v)
                 store(d + len - 3, t)
-            }
-        } else {
-            let t = u64.load(s + len - 7)
-            u64.store(d, v)
+        else:
+            t = load<u64>(s + len - 7)
+            store<u64>(d, v)
             store(d + len - 7, t)
-        }
-    }
-}
 
-@inline
-fn low_mask(comptime T: type, n: usize) -> mask<T.BYTES> {
-    let all: mask<T.BYTES> = T.MASK_ALL
+inline low_mask<T>(n: usize) -> mask<T.BYTES>:
+    all: mask<T.BYTES> = T.MASK_ALL
     return all.keep_low(n)
-}
 
-@inline
-fn store_cstr_head(d: *u8, s: *const u8, v: vec, m: mask) {
-    let k = m.through_first()
+inline store_cstr_head(d: *mut u8, s: cstr, v: vec, m: mask):
+    k = m.through_first()
 
-    likely if in_page(d, vec.BYTES) {
+    likely if in_page(d, W):
         mstore(d, k, v)
-    } else {
-        let n = m.first() + 1
-        let kh = k << (vec.BYTES - n)
-        mstore(d + n - vec.BYTES, kh, vec.mload(s + n - vec.BYTES, kh))
-    }
-}
+    else:
+        n = m.first() + 1
+        kh = k << (W - n)
+        mstore(d + n - W, kh, mload(s + n - W, kh))
