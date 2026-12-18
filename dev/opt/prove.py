@@ -2344,10 +2344,8 @@ def _prove_translation_validation(solver, unopt_fns, unopt_modules, opt_modules,
         gb, rb, mb = ex_b.run(before, args, mem_b, entry_guard=guard)
         ga, ra, ma = ex_a.run(after, args, mem_a, entry_guard=guard)
         obligations = [
-            ctx.land(guard, ctx.ne(
-                ctx.ite(gb, ctx.bv_const(1, 1), ctx.bv_const(1, 0)),
-                ctx.ite(ga, ctx.bv_const(1, 1), ctx.bv_const(1, 0)),
-            )),
+            ctx.land(guard, ctx.lnot(gb)),
+            ctx.land(guard, ctx.lnot(ga)),
             ctx.land(ctx.land(guard, gb), ctx.ne(rb, ra)),
         ]
         for xb, xa in zip(mb.regions[1].bytes, ma.regions[1].bytes):
@@ -2395,10 +2393,10 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             buf[k0 + win - 1] = ctx.bv_const(8, 0)
             m_spec = SymMemory(ctx, [SymRegion(ctx, rbase, total + 64, buf)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rbase, total + 64, buf)])
-            _, r_spec, _ = SymExec(ctx, max_loop_iters=win + 2, check_page=False).run(spec_fn, [s_ptr], m_spec)
-            _, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [s_ptr], m_impl)
+            g_spec, r_spec, _ = SymExec(ctx, max_loop_iters=win + 2, check_page=False).run(spec_fn, [s_ptr], m_spec)
+            g_impl, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [s_ptr], m_impl)
             name = 'spec:strlen_%s@%s' % (isa, tag)
-            _assert_unsat(solver, ctx, [ctx.ne(r_impl, r_spec)], name, dump_dir)
+            _assert_unsat(solver, ctx, [ctx.lnot(g_spec), ctx.lnot(g_impl), ctx.ne(r_impl, r_spec)], name, dump_dir)
             proved.append(name)
 
         # 2. strnlen vs @spec(strnlen)
@@ -2414,10 +2412,10 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             pre = ctx._cmp('bvule', n_sym, ctx.bv_const(64, n_max))
             m_spec = SymMemory(ctx, [SymRegion(ctx, rbase, total + 64, buf)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rbase, total + 64, buf)])
-            _, r_spec, _ = SymExec(ctx, max_loop_iters=n_max + 2, check_page=False).run(spec_fn, [s_ptr, n_sym], m_spec, entry_guard=pre)
-            _, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [s_ptr, n_sym], m_impl, entry_guard=pre)
+            g_spec, r_spec, _ = SymExec(ctx, max_loop_iters=n_max + 2, check_page=False).run(spec_fn, [s_ptr, n_sym], m_spec, entry_guard=pre)
+            g_impl, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [s_ptr, n_sym], m_impl, entry_guard=pre)
             name = 'spec:strnlen_%s@%s' % (isa, tag)
-            _assert_unsat(solver, ctx, [ctx.land(pre, ctx.ne(r_impl, r_spec))], name, dump_dir)
+            _assert_unsat(solver, ctx, [ctx.land(pre, ctx.lnot(g_spec)), ctx.land(pre, ctx.lnot(g_impl)), ctx.land(pre, ctx.ne(r_impl, r_spec))], name, dump_dir)
             proved.append(name)
 
         # 3. memchr vs @spec(memchr)
@@ -2434,10 +2432,10 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             pre = ctx._cmp('bvule', n_sym, ctx.bv_const(64, n_max))
             m_spec = SymMemory(ctx, [SymRegion(ctx, rbase, total + 64, buf)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rbase, total + 64, buf)])
-            _, r_spec, _ = SymExec(ctx, max_loop_iters=n_max + 2, check_page=False).run(spec_fn, [s_ptr, c_sym, n_sym], m_spec, entry_guard=pre)
-            _, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [s_ptr, c_sym, n_sym], m_impl, entry_guard=pre)
+            g_spec, r_spec, _ = SymExec(ctx, max_loop_iters=n_max + 2, check_page=False).run(spec_fn, [s_ptr, c_sym, n_sym], m_spec, entry_guard=pre)
+            g_impl, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [s_ptr, c_sym, n_sym], m_impl, entry_guard=pre)
             name = 'spec:memchr_%s@%s' % (isa, tag)
-            _assert_unsat(solver, ctx, [ctx.land(pre, ctx.ne(r_impl, r_spec))], name, dump_dir)
+            _assert_unsat(solver, ctx, [ctx.land(pre, ctx.lnot(g_spec)), ctx.land(pre, ctx.lnot(g_impl)), ctx.land(pre, ctx.ne(r_impl, r_spec))], name, dump_dir)
             proved.append(name)
 
         # 4. strcmp vs @spec(strcmp)
@@ -2455,10 +2453,10 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             buf_b[kb + slen - 1] = ctx.bv_const(8, 0)
             m_spec = SymMemory(ctx, [SymRegion(ctx, rba, tot_a + 64, buf_a), SymRegion(ctx, rbb, tot_b + 64, buf_b)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rba, tot_a + 64, buf_a), SymRegion(ctx, rbb, tot_b + 64, buf_b)])
-            _, r_spec, _ = SymExec(ctx, max_loop_iters=slen + 2, check_page=False).run(spec_fn, [pa, pb], m_spec)
-            _, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=16, check_page=False).run(impl_fn, [pa, pb], m_impl)
+            g_spec, r_spec, _ = SymExec(ctx, max_loop_iters=slen + 2, check_page=False).run(spec_fn, [pa, pb], m_spec)
+            g_impl, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=16, check_page=False).run(impl_fn, [pa, pb], m_impl)
             name = 'spec:strcmp_%s@%s' % (isa, tag)
-            _assert_unsat(solver, ctx, [ctx.ne(r_impl, r_spec)], name, dump_dir)
+            _assert_unsat(solver, ctx, [ctx.lnot(g_spec), ctx.lnot(g_impl), ctx.ne(r_impl, r_spec)], name, dump_dir)
             proved.append(name)
 
         # 5. memcmp vs @spec(memcmp) across sizes (0..68) and cross-page offsets
@@ -2476,10 +2474,10 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             pre = ctx._cmp('bvule', n_sym, ctx.bv_const(64, n_max))
             m_spec = SymMemory(ctx, [SymRegion(ctx, rba, tot_a + 64, buf_a), SymRegion(ctx, rbb, tot_b + 64, buf_b)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rba, tot_a + 64, buf_a), SymRegion(ctx, rbb, tot_b + 64, buf_b)])
-            _, r_spec, _ = SymExec(ctx, max_loop_iters=n_max + 2, check_page=False).run(spec_fn, [pa, pb, n_sym], m_spec, entry_guard=pre)
-            _, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=16, check_page=False).run(impl_fn, [pa, pb, n_sym], m_impl, entry_guard=pre)
+            g_spec, r_spec, _ = SymExec(ctx, max_loop_iters=n_max + 2, check_page=False).run(spec_fn, [pa, pb, n_sym], m_spec, entry_guard=pre)
+            g_impl, r_impl, _ = SymExec(ctx, resolver=resolver, max_loop_iters=16, check_page=False).run(impl_fn, [pa, pb, n_sym], m_impl, entry_guard=pre)
             name = 'spec:memcmp_%s@%s' % (isa, tag)
-            _assert_unsat(solver, ctx, [ctx.land(pre, ctx.ne(r_impl, r_spec))], name, dump_dir)
+            _assert_unsat(solver, ctx, [ctx.land(pre, ctx.lnot(g_spec)), ctx.land(pre, ctx.lnot(g_impl)), ctx.land(pre, ctx.ne(r_impl, r_spec))], name, dump_dir)
             proved.append(name)
 
         # 6. memcpy vs @spec(memcpy) (proving return value + exact destination bytes + zero out-of-bounds clobber!)
@@ -2496,9 +2494,9 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             nv = ctx.bv_const(64, n_fixed)
             m_spec = SymMemory(ctx, [SymRegion(ctx, PAGE_A, tot, src_b), SymRegion(ctx, PAGE_D, tot, dst_b)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, PAGE_A, tot, src_b), SymRegion(ctx, PAGE_D, tot, dst_b)])
-            _, r_spec, ms_out = SymExec(ctx, max_loop_iters=n_fixed + 2, check_page=False).run(spec_fn, [pd, ps, nv], m_spec)
-            _, r_impl, mi_out = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [pd, ps, nv], m_impl)
-            obs = [ctx.ne(r_impl, r_spec)]
+            g_spec, r_spec, ms_out = SymExec(ctx, max_loop_iters=n_fixed + 2, check_page=False).run(spec_fn, [pd, ps, nv], m_spec)
+            g_impl, r_impl, mi_out = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [pd, ps, nv], m_impl)
+            obs = [ctx.lnot(g_spec), ctx.lnot(g_impl), ctx.ne(r_impl, r_spec)]
             for bs, bi in zip(ms_out.regions[1].bytes, mi_out.regions[1].bytes):
                 obs.append(ctx.ne(bi, bs))
             name = 'spec:memcpy_%s@n=%d' % (isa, n_fixed)
@@ -2519,9 +2517,9 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             nv = ctx.bv_const(64, n_fixed)
             m_spec = SymMemory(ctx, [SymRegion(ctx, rbd, tot, dst_b)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rbd, tot, dst_b)])
-            _, r_spec, ms_out = SymExec(ctx, max_loop_iters=n_fixed + 2, check_page=False).run(spec_fn, [pd, cv, nv], m_spec)
-            _, r_impl, mi_out = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [pd, cv, nv], m_impl)
-            obs = [ctx.ne(r_impl, r_spec)]
+            g_spec, r_spec, ms_out = SymExec(ctx, max_loop_iters=n_fixed + 2, check_page=False).run(spec_fn, [pd, cv, nv], m_spec)
+            g_impl, r_impl, mi_out = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [pd, cv, nv], m_impl)
+            obs = [ctx.lnot(g_spec), ctx.lnot(g_impl), ctx.ne(r_impl, r_spec)]
             for i in range(lo_chk, hi_chk):
                 obs.append(ctx.ne(mi_out.regions[0].bytes[i], ms_out.regions[0].bytes[i]))
             name = 'spec:memset_%s@off=%d,n=%d' % (isa, off_d, n_fixed)
@@ -2543,9 +2541,9 @@ def _prove_spec_equivalence(solver, specs, opt_modules, table_fields, dump_dir=N
             src_b[ks + slen - 1] = ctx.bv_const(8, 0)
             m_spec = SymMemory(ctx, [SymRegion(ctx, rbd, tot_d, dst_b), SymRegion(ctx, rbs, tot_s, src_b)])
             m_impl = SymMemory(ctx, [SymRegion(ctx, rbd, tot_d, dst_b), SymRegion(ctx, rbs, tot_s, src_b)])
-            _, r_spec, ms_out = SymExec(ctx, max_loop_iters=slen + 2, check_page=False).run(spec_fn, [pd, ps], m_spec)
-            _, r_impl, mi_out = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [pd, ps], m_impl)
-            obs = [ctx.ne(r_impl, r_spec)]
+            g_spec, r_spec, ms_out = SymExec(ctx, max_loop_iters=slen + 2, check_page=False).run(spec_fn, [pd, ps], m_spec)
+            g_impl, r_impl, mi_out = SymExec(ctx, resolver=resolver, max_loop_iters=8, check_page=False).run(impl_fn, [pd, ps], m_impl)
+            obs = [ctx.lnot(g_spec), ctx.lnot(g_impl), ctx.ne(r_impl, r_spec)]
             # Verify destination prefix [0..nul] matches spec AND post-NUL tail bytes are untouched!
             for i in range(lo_chk, hi_chk):
                 obs.append(ctx.ne(mi_out.regions[0].bytes[i], ms_out.regions[0].bytes[i]))
