@@ -13,7 +13,10 @@ ONE_LINE_FUNCTION = re.compile(r'^(?P<sig>[A-Za-z_][^;{}=]*\))\s*\{(?P<body>[^{}
 
 TOP_BLOCK_SK = re.compile(r'^(?:fn|inline|kernel|spec|export|struct|enum|when)\b')
 FN_DEF_SK = re.compile(r'^\s*(?:fn|inline|kernel|spec|export)\b')
-STARTS_CONTROL_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:if|for|while|until|loop|do|step|where|when|unroll\s+for)\b')
+STARTS_CONTROL_SK = re.compile(
+    r'^\s*(?:(?:[^#\s=][^=#]*=\s+|return\s+)?(?:(?:likely|unlikely)\s+)?(?:if|when|where)'
+    r'|for|while|until|loop|do|step|unroll\s+for)\b'
+)
 ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+|label\s+\w+:)')
 CONT_CHAIN_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:elif|else)\b')
 

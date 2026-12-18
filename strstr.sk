@@ -148,10 +148,8 @@ fn str_memmem(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut void:
 
     while last - h >= 15:
         step h += 16:
-            var m
-
-            where in_page(h, 16), in_page(h + off, 16):
-                m = (load(h).eq(first_v) & load(h + off).eq(last_v)).movemask()
+            m = where in_page(h, 16), in_page(h + off, 16):
+                (load(h).eq(first_v) & load(h + off).eq(last_v)).movemask()
 
             if m:
                 while m:

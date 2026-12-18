@@ -1998,6 +1998,215 @@ class SKParser:
         stmts = tuple(s) if isinstance(s, list) else (s,)
         return Stmt('block', tok, stmts), None, None
 
+    def _is_block_expr_at(self, offset=0):
+        t = self.peek(offset)
+        return t.text in ('if', 'when', 'where') or (t.text in ('likely', 'unlikely') and self.peek(offset + 1).text == 'if')
+
+    def _is_block_expr_start(self):
+        return self._is_block_expr_at(0)
+
+    def _parse_where_stmt(self, t):
+        preds = []
+        while self.token.kind not in ('eof', 'newline', 'dedent') and self.token.text != ':':
+            preds.append(self._parse_where_pred())
+            if not self.take(','):
+                break
+        if not preds:
+            t.error('where requires at least one predicate')
+        body = self.block(new_scope=True)
+        stmts = []
+        for a in preds:
+            if a.kind == 'domain_aligned':
+                p_e, al = a.args[0], a.value
+                cap_v = ('aligned', p_e.value.name, al) if p_e.kind == 'var' else ('aligned_expr', p_e, al)
+                stmts.append(Stmt('assume', t, (a.args[1],), value=cap_v))
+            elif a.kind == 'cap_only':
+                stmts.append(Stmt('assume', t, (Expr('int', T.BOOL, t, value=1),), value=a.value))
+            elif a.kind != 'domain_disjoint':
+                stmts.append(Stmt('assume', t, (a,)))
+        return Stmt('where', t, (Stmt('block', t, tuple(stmts)), body), value=tuple(preds))
+
+    def _parse_block_expr_stmt(self):
+        t = self.token
+        if self.take('when'):
+            return self._parse_when_stmt(t)
+        if self.take('where'):
+            return self._parse_where_stmt(t)
+        hint = None
+        if t.text in ('likely', 'unlikely') and self.peek().text == 'if':
+            hint = t.text
+            self.i += 1
+            t = self.token
+        if self.take('if'):
+            if self._is_pattern_if():
+                return self._parse_pattern_if(t, hint)
+            cond = self.parse_cond()
+            yes = self.block()
+            no = self._parse_else_chain()
+            return Stmt('if', t, (cond, yes, no), value=hint)
+        t.error('expected if, when, or where block expression')
+
+    def _is_diverging_stmt(self, s):
+        if isinstance(s, list):
+            return bool(s) and self._is_diverging_stmt(s[-1])
+        if s is None:
+            return False
+        k = s.kind
+        if k in ('return', 'break', 'continue', 'goto'):
+            return True
+        if k == 'expr' and s.value is not None:
+            return True
+        if k == 'while' and s.args[0] is None:
+            return True
+        if k == 'for' and s.args[1] is None:
+            return True
+        if k == 'where':
+            return self._is_diverging_stmt(s.args[1])
+        if k == 'if':
+            return s.args[2] is not None and self._is_diverging_stmt(s.args[1]) and self._is_diverging_stmt(s.args[2])
+        if k == 'block':
+            for child in reversed(s.args):
+                if child.kind != 'empty':
+                    return self._is_diverging_stmt(child)
+        return False
+
+    def _coerce_for_target(self, e, ty, tok):
+        if e.kind == 'opt_none':
+            if is_option_type(ty):
+                return self._make_none(ty, e.token)
+            e.token.error('none requires an optional type ?T, got %s' % ty)
+        if is_option_type(ty) and not is_option_type(e.type):
+            inner = ty.params[1]
+            return Expr('tuple', ty, tok, (Expr('int', T.BOOL, tok, value=1), cast(coerce_untyped(e, inner), inner)))
+        if e.kind == 'tuple' and ty.kind == 'tuple' and len(e.args) == len(ty.params):
+            return Expr('tuple', ty, e.token, tuple(self._coerce_for_target(a, p, a.token) for a, p in zip(e.args, ty.params)))
+        return cast(coerce_untyped(e, ty.plain), ty.plain)
+
+    def _emit_expr_into_sink(self, e, sink, tok):
+        if e.kind in ('assign', 'compound_assign', 'tuple_assign'):
+            e.token.error('expression branch cannot end with an assignment; yield a value explicitly')
+        if e.kind != 'opt_none' and e.type.kind == 'void':
+            e.token.error('expression branch must yield a value (got void)')
+        skind = sink[0]
+        if skind == 'single':
+            decl = sink[1]
+            if self.hm is not None:
+                self.hm.constrain_assign(decl.type, infer.decay_ty(e.type), e.token)
+                return Stmt('expr', e.token, (e,))
+            rhs = self._coerce_for_target(e, decl.type, e.token)
+            lhs = Expr('var', decl.type, e.token, value=decl)
+            return Stmt('expr', e.token, (Expr('assign', decl.type.plain, e.token, (lhs, rhs)),))
+        if skind == 'return':
+            ret_ty = sink[1]
+            if self.hm is not None:
+                self._hm_saw_ret_val = True
+                self.hm.constrain_assign(self.hm_ret, infer.decay_ty(e.type), e.token)
+                return Stmt('return', e.token, (e,))
+            if ret_ty.kind == 'void':
+                e.token.error('cannot return a value from void function')
+            val = self._coerce_for_target(e, ret_ty, e.token)
+            return Stmt('return', e.token, (val,))
+        if skind == 'tuple':
+            _, decls, is_new = sink
+            if self.hm is not None:
+                rty = self.hm.resolve(e.type)
+                if e.kind == 'tuple' and len(e.args) == len(decls):
+                    for d, a in zip(decls, e.args):
+                        if d is not None:
+                            self.hm.constrain_assign(d.type, infer.decay_ty(a.type), a.token)
+                elif infer.is_tvar(rty):
+                    ftys = [d.type if d is not None else self.hm.fresh_any(e.token, '_') for d in decls]
+                    self.hm.unify(rty, T.tuple_type(ftys), e.token)
+                elif rty.kind == 'tuple' and len(rty.params) == len(decls):
+                    for d, fty in zip(decls, rty.params):
+                        if d is not None:
+                            self.hm.constrain_assign(d.type, infer.decay_ty(fty), e.token)
+                else:
+                    e.token.error('cannot destructure %s into %d bindings' % (rty, len(decls)))
+                return Stmt('expr', e.token, (e,))
+            if e.kind == 'tuple' and len(e.args) == len(decls):
+                if is_new:
+                    stmts = []
+                    for d, a in zip(decls, e.args):
+                        if d is None:
+                            stmts.append(Stmt('expr', a.token, (a,)))
+                        else:
+                            rhs = self._coerce_for_target(a, d.type, a.token)
+                            lhs = Expr('var', d.type, a.token, value=d)
+                            stmts.append(Stmt('expr', a.token, (Expr('assign', d.type.plain, a.token, (lhs, rhs)),)))
+                    return Stmt('block', e.token, tuple(stmts))
+                if all(d is not None for d in decls):
+                    lhs_items = [Expr('var', d.type, e.token, value=d) for d in decls]
+                    rhs_items = [self._coerce_for_target(a, d.type, a.token) for d, a in zip(decls, e.args)]
+                    tup_ty = T.tuple_type([d.type.plain for d in decls])
+                    lhs_tup = Expr('tuple', tup_ty, e.token, tuple(lhs_items))
+                    rhs_tup = Expr('tuple', tup_ty, e.token, tuple(rhs_items))
+                    return Stmt('expr', e.token, (Expr('tuple_assign', tup_ty, e.token, (lhs_tup, rhs_tup)),))
+                stmts, tmps = [], []
+                for d, a in zip(decls, e.args):
+                    if d is None:
+                        stmts.append(Stmt('expr', a.token, (a,)))
+                    else:
+                        rhs = self._coerce_for_target(a, d.type, a.token)
+                        td = Decl(self._fresh('t'), d.type.plain, a.token, init=Init(a.token, expr=rhs))
+                        stmts.append(Stmt('decl', a.token, value=[td]))
+                        tmps.append((d, td, a.token))
+                for d, td, atok in tmps:
+                    lhs = Expr('var', d.type, atok, value=d)
+                    stmts.append(Stmt('expr', atok, (Expr('assign', d.type.plain, atok, (lhs, Expr('var', td.type, atok, value=td))),)))
+                return Stmt('block', e.token, tuple(stmts))
+            if e.type.kind != 'tuple' or len(e.type.params) != len(decls):
+                e.token.error('cannot destructure %s into %d bindings' % (e.type, len(decls)))
+            if all(d is not None for d in decls):
+                lhs_items = [Expr('var', d.type, e.token, value=d) for d in decls]
+                tup_ty = T.tuple_type([d.type.plain for d in decls])
+                lhs_tup = Expr('tuple', tup_ty, e.token, tuple(lhs_items))
+                return Stmt('expr', e.token, (Expr('tuple_assign', tup_ty, e.token, (lhs_tup, e)),))
+            td = Decl(self._fresh('tup'), e.type.plain, e.token, init=Init(e.token, expr=e))
+            stmts = [Stmt('decl', e.token, value=[td])]
+            tvar = Expr('var', td.type, e.token, value=td)
+            for idx, (d, pty) in enumerate(zip(decls, e.type.params)):
+                if d is not None:
+                    get_e = Expr('tuple_get', pty, e.token, (tvar,), idx)
+                    rhs = self._coerce_for_target(get_e, d.type, e.token)
+                    lhs = Expr('var', d.type, e.token, value=d)
+                    stmts.append(Stmt('expr', e.token, (Expr('assign', d.type.plain, e.token, (lhs, rhs)),)))
+            return Stmt('block', e.token, tuple(stmts))
+        tok.error('internal error: unknown expression sink %r' % (skind,))
+
+    def _emit_into_sink(self, s, sink, tok):
+        if isinstance(s, list):
+            if not s:
+                tok.error('expression block cannot be empty')
+            return [*s[:-1], self._emit_into_sink(s[-1], sink, tok)]
+        if s is None or s.kind == 'empty':
+            tok.error('expression block must have an active branch yielding a value')
+        if self._is_diverging_stmt(s):
+            return s
+        if s.kind == 'expr':
+            return self._emit_expr_into_sink(s.args[0], sink, tok)
+        if s.kind == 'if':
+            cond, yes, no = s.args
+            if no is None:
+                s.token.error('if expression requires an else branch')
+            yes2 = self._emit_into_sink(yes, sink, s.token)
+            no2 = self._emit_into_sink(no, sink, s.token)
+            return Stmt('if', s.token, (cond, yes2, no2), value=s.value)
+        if s.kind == 'where':
+            pre_stmts, body = s.args
+            body2 = self._emit_into_sink(body, sink, s.token)
+            return Stmt('where', s.token, (pre_stmts, body2), value=s.value)
+        if s.kind == 'block':
+            idx = len(s.args) - 1
+            while idx >= 0 and s.args[idx].kind == 'empty':
+                idx -= 1
+            if idx < 0:
+                s.token.error('expression branch cannot be empty')
+            last = self._emit_into_sink(s.args[idx], sink, s.token)
+            new_args = (*s.args[:idx], last, *s.args[idx + 1:])
+            return Stmt('block', s.token, new_args, value=s.value)
+        s.token.error('expression branch must yield a value or diverge')
+
     def stmt(self):
         self.skip_newlines()
         t = self.token
@@ -2096,6 +2305,10 @@ class SKParser:
         if self.take('return'):
             if self.func is None:
                 t.error('return outside a function')
+            if self._is_block_expr_start():
+                blk = self._parse_block_expr_stmt()
+                ret_ty = self.hm_ret if self.hm is not None else self.func.type.base
+                return self._emit_into_sink(blk, ('return', ret_ty), t)
             if self.hm is not None:
                 if self.token.kind in ('newline', 'dedent', 'eof'):
                     val = None
@@ -2129,25 +2342,7 @@ class SKParser:
             self.expect_eol()
             return Stmt('return', t, (val,))
         if self.take('where'):
-            preds = []
-            while self.token.kind not in ('eof', 'newline', 'dedent') and self.token.text != ':':
-                preds.append(self._parse_where_pred())
-                if not self.take(','):
-                    break
-            if not preds:
-                t.error('where requires at least one predicate')
-            body = self.block(new_scope=True)
-            stmts = []
-            for a in preds:
-                if a.kind == 'domain_aligned':
-                    p_e, al = a.args[0], a.value
-                    cap_v = ('aligned', p_e.value.name, al) if p_e.kind == 'var' else ('aligned_expr', p_e, al)
-                    stmts.append(Stmt('assume', t, (a.args[1],), value=cap_v))
-                elif a.kind == 'cap_only':
-                    stmts.append(Stmt('assume', t, (Expr('int', T.BOOL, t, value=1),), value=a.value))
-                elif a.kind != 'domain_disjoint':
-                    stmts.append(Stmt('assume', t, (a,)))
-            return Stmt('where', t, (Stmt('block', t, tuple(stmts)), body), value=tuple(preds))
+            return self._parse_where_stmt(t)
         if t.text in ('break', 'continue'):
             self.i += 1
             if not self.loops:
@@ -2222,7 +2417,17 @@ class SKParser:
             name = self.ident()
             self.expect(':')
             ty, cap = self.parse_type_with_cap()
-            init = self.initializer() if self.take('=') else None
+            if self.take('='):
+                if self._is_block_expr_start():
+                    d = Decl(name.text, ty, name, frozenset(), attrs, cap=cap)
+                    blk = self._parse_block_expr_stmt()
+                    blk = self._emit_into_sink(blk, ('single', d), name)
+                    self.bind(d)
+                    blk_list = blk if isinstance(blk, list) else [blk]
+                    return [Stmt('decl', t, value=[d]), *blk_list]
+                init = self.initializer()
+            else:
+                init = None
             if init is not None:
                 if self.hm is not None:
                     if init.expr is not None:
@@ -2251,8 +2456,21 @@ class SKParser:
             if existing_local is None and not is_mut_global:
                 name = self.ident()
                 self.expect('=')
-                rhs = self.expr()
                 key = self._hm_key(name)
+                if self._is_block_expr_start():
+                    if self.hm is not None:
+                        tv = self.hm.fresh_any(name, 'variable %r' % name.text)
+                        self.hm.bind_decl(key, tv)
+                        d = Decl(name.text, tv, name, frozenset(), attrs)
+                    else:
+                        ty = self.hm_solved[key].plain
+                        d = Decl(name.text, ty, name, frozenset(), attrs)
+                    blk = self._parse_block_expr_stmt()
+                    blk = self._emit_into_sink(blk, ('single', d), name)
+                    self.bind(d)
+                    blk_list = blk if isinstance(blk, list) else [blk]
+                    return [Stmt('decl', t, value=[d]), *blk_list]
+                rhs = self.expr()
                 if self.hm is not None:
                     tv = self.hm.fresh_any(name, 'variable %r' % name.text)
                     self.hm.constrain_assign(tv, infer.decay_ty(rhs.type), name)
@@ -2268,6 +2486,16 @@ class SKParser:
                     d = self.bind(Decl(name.text, ty, name, frozenset(), attrs, init=Init(name, expr=rhs)))
                 self.expect_eol()
                 return Stmt('decl', t, value=[d])
+            if self._is_block_expr_at(2):
+                name = self.ident()
+                self.expect('=')
+                target = existing_local if existing_local is not None else existing_global
+                if existing_local is not None and name.text in self.frozen_step_vars:
+                    name.error('step variable %r cannot be modified inside step body' % name.text)
+                if 'const' in target.type.qualifiers:
+                    name.error('cannot assign to const variable %r' % name.text)
+                blk = self._parse_block_expr_stmt()
+                return self._emit_into_sink(blk, ('single', target), name)
 
         e = self.expr()
         self.expect_eol()
@@ -2305,6 +2533,39 @@ class SKParser:
         if paren:
             self.expect(')')
         self.expect('=')
+        if self._is_block_expr_start():
+            all_existing = all(nt.text != '_' and self.lookup_local(nt.text) is not None for nt in names)
+            if all_existing:
+                decls = []
+                for nt in names:
+                    if nt.text in self.frozen_step_vars:
+                        nt.error('step variable %r cannot be modified inside step body' % nt.text)
+                    d = self.lookup_local(nt.text)
+                    if 'const' in d.type.qualifiers:
+                        nt.error('cannot assign to const variable %r' % nt.text)
+                    decls.append(d)
+                blk = self._parse_block_expr_stmt()
+                return self._emit_into_sink(blk, ('tuple', decls, False), t)
+            decls = []
+            for ntok in names:
+                if ntok.text == '_':
+                    decls.append(None)
+                    continue
+                if self.hm is not None:
+                    tv = self.hm.fresh_any(ntok, ntok.text)
+                    self.hm.bind_decl(self._hm_key(ntok), tv)
+                    decls.append(Decl(ntok.text, tv, ntok, frozenset(), attrs))
+                else:
+                    ty = self.hm_solved[self._hm_key(ntok)].plain
+                    decls.append(Decl(ntok.text, ty, ntok, frozenset(), attrs))
+            blk = self._parse_block_expr_stmt()
+            blk = self._emit_into_sink(blk, ('tuple', decls, True), t)
+            for d in decls:
+                if d is not None:
+                    self.bind(d)
+            real_decls = [d for d in decls if d is not None]
+            blk_list = blk if isinstance(blk, list) else [blk]
+            return ([Stmt('decl', t, value=real_decls), *blk_list] if real_decls else blk)
         rhs = self.expr()
         if self.hm is not None:
             rty = self.hm.resolve(rhs.type)

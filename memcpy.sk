@@ -30,12 +30,11 @@ inline call_copy(fns: *copy_fn, cuts: *usize, d: *mut u8, s: *u8, n: usize) -> *
 fn copy_no_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     if n >= 2048:
         h = load<pack<4, v16>>(s)
-        var skew
 
-        unlikely if not ((usize(d) - usize(s)) & 0xe00):
-            skew = 64 - (usize(s) & 63)
+        skew = unlikely if not ((usize(d) - usize(s)) & 0xe00):
+            64 - (usize(s) & 63)
         else:
-            skew = 64 - (usize(d) & 63)
+            64 - (usize(d) & 63)
 
         rep_movsb(d + skew, s + skew, n - skew)
         store(d, h)

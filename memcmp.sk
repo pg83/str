@@ -65,12 +65,10 @@ inline ne_mask64(a: *u8, b: *u8) -> u64:
 
 inline cmp_vec(a: *u8, b: *u8, off: usize) -> ?i32:
     where both_in_page(a + off, b + off, W):
-        var m
-
-        when isa.EVEX:
-            m = load(a + off) != load(b + off)
+        m = when isa.EVEX:
+            load(a + off) != load(b + off)
         else:
-            m = (load(a + off) == load(b + off)).clear()
+            (load(a + off) == load(b + off)).clear()
 
         if i = first(m):
             return some(byte_diff(a, b, off + i))
@@ -190,9 +188,8 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
 kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
     a: *u8 = pa
     b: *u8 = pb
-    var lo
 
-    when isa == evex512:
+    lo = when isa == evex512:
         if n <= 64:
             if not n:
                 return 0
@@ -200,7 +197,7 @@ kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
             k = low_mask<v64>(n)
             return memcmp_answer(a, b, mload(a, k).ne_mask(mload(b, k), k), n)
 
-        lo = ne_mask64(a, b)
+        ne_mask64(a, b)
     else:
         if n - 1 < 32:
             likely if both_in_page(a, b, 32):
@@ -214,13 +211,12 @@ kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
         if not n:
             return 0
 
-        lo = ne_mask32(a, b)
+        lo0 = ne_mask32(a, b)
 
         if n <= 64:
-            lo |= ne_mask32(a + n - 32, b + n - 32) << (n - 32)
-            return memcmp_answer(a, b, lo, n)
+            return memcmp_answer(a, b, lo0 | (ne_mask32(a + n - 32, b + n - 32) << (n - 32)), n)
 
-        lo |= ne_mask32(a + 32, b + 32) << 32
+        lo0 | (ne_mask32(a + 32, b + 32) << 32)
 
     if n <= 128:
         return memcmp_answer2(a, b, lo, ne_mask64(a + n - 64, b + n - 64), n)

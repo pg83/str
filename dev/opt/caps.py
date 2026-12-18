@@ -1110,6 +1110,11 @@ class CapabilityChecker:
                         env.align_skews[vname] = sk
                     else:
                         env.align_skews.pop(vname, None)
+                    cov = self._extract_mask_cover(rhs, env)
+                    if cov is not None:
+                        env.mask_covers[vname] = cov
+                    else:
+                        env.mask_covers.pop(vname, None)
                 elif lhs.type.plain.kind == 'mask':
                     cov = self._extract_mask_cover(rhs, env)
                     if cov is not None:
@@ -1134,6 +1139,33 @@ class CapabilityChecker:
                         e.token.error('indexed write not proven within buffer span (add bounds check or where block)')
             elif lhs.kind == 'member':
                 self._check_expr(lhs.args[0], env)
+            return
+        if k == 'tuple_assign':
+            lhs_tup, rhs = e.args
+            self._check_expr(rhs, env)
+            rhs_items = rhs.args if rhs.kind == 'tuple' and len(rhs.args) == len(lhs_tup.args) else [None] * len(lhs_tup.args)
+            new_ptrs, new_scalars = {}, {}
+            for item, ritem in zip(lhs_tup.args, rhs_items):
+                if item.kind != 'var':
+                    continue
+                vname = item.value.name
+                if vname in env.frozen:
+                    e.token.error('step variable %r cannot be modified inside step body' % vname)
+                if item.type.plain.kind == 'ptr':
+                    new_ptrs[vname] = self._ptr_fact(ritem, env) if ritem is not None else PtrFact(writable='const' not in item.type.base.qualifiers)
+                elif item.type.plain.kind == 'int':
+                    new_scalars[vname] = self._lin_expr(ritem, env) if ritem is not None else None
+            for vname, pf in new_ptrs.items():
+                env.ptrs[vname] = pf
+                env.page_limits.pop(vname, None)
+            for vname, le in new_scalars.items():
+                if le is not None:
+                    env.scalars[vname] = le
+                else:
+                    env.scalars.pop(vname, None)
+                env.page_left_vars.pop(vname, None)
+                env.align_skews.pop(vname, None)
+                env.mask_covers.pop(vname, None)
             return
         if k == 'call':
             callee = e.args[0]
@@ -1304,6 +1336,14 @@ class CapabilityChecker:
                                 writable=pf.writable,
                                 nullable=ipf.nullable if ipf is not None else pf.nullable,
                             )
+                        elif name in inner_env.ptrs:
+                            ipf = inner_env.ptrs[name]
+                            env.ptrs[name] = PtrFact(
+                                kind=ipf.kind,
+                                limit=LinExpr.const(1) if ipf.kind == 'ptr' else None,
+                                writable=ipf.writable,
+                                nullable=ipf.nullable,
+                            )
                         env.scalars.pop(name, None)
                         env.diffs.invalidate(name)
                         env.page_left_vars.pop(name, None)
@@ -1422,6 +1462,10 @@ class CapabilityChecker:
                 lhs = e.args[0]
                 if lhs.kind == 'var' and lhs.value not in local_decls:
                     modified.add(lhs.value.name)
+            elif e.kind == 'tuple_assign':
+                for item in e.args[0].args:
+                    if item.kind == 'var' and item.value not in local_decls:
+                        modified.add(item.value.name)
             elif e.kind == 'incdec':
                 arg = e.args[0]
                 if arg.kind == 'var' and arg.value not in local_decls:

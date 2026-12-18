@@ -1655,6 +1655,132 @@ fn hm_shift64(m: u64, k: usize) -> u64:
                 with self.assertRaisesRegex(opt_source.Error, pat):
                     opt_lang.parse_file(p, isa='avx2')
 
+    def test_block_expressions(self):
+        from opt import lang as opt_lang, module as opt_module, pipeline, source as opt_source
+
+        src = """inline abs_diff(a, b):
+    return if a >= b:
+        a - b
+    else:
+        b - a
+
+inline make_pair(p: *u8) -> (v16, usize):
+    where in_page(p, 16):
+        return (load(p), 16)
+
+@export_c(blk_hm_if)
+fn blk_hm_if(p: *u8, flag: bool) -> u32:
+    where in_page(p, 16):
+        x = if flag:
+            zero()
+        else:
+            load<v16>(p)
+        return x.movemask()
+
+@export_c(blk_pat_diverge)
+fn blk_pat_diverge(src: ?*mut u8, last: *mut ?*mut u8) -> u8:
+    s = if p = src:
+        p
+    elif p = *last:
+        p
+    else:
+        return 0
+    return *s
+
+@export_c(blk_when_and_tuple)
+fn blk_when_and_tuple(a: *u8, b: *u8, flag: bool) -> usize:
+    where in_page(a, 64), in_page(b, 64):
+        m = when isa.EVEX:
+            load(a) != load(b)
+        else:
+            (load(a) == load(b)).clear()
+        v, tag = when isa.EVEX:
+            (zero<v16>(), 1)
+        else:
+            (splat<v16>(1), 0)
+        x = usize(tag)
+        y: usize = if flag:
+            10
+        else:
+            20
+        x, y = if flag:
+            (y, x)
+        else:
+            (x, y)
+        v2, _ = if flag:
+            make_pair(a)
+        else:
+            (v, 0)
+        x = if flag:
+            x + 1
+        else:
+            x + 2
+        return usize(m.any()) + x + y + usize(v2.movemask()) + abs_diff(x, y)
+
+@export_c(blk_where_expr)
+fn blk_where_expr(p: *u8, q: *u8) -> u32:
+    v = where span(p, 16): load<v16>(p)
+    m = where in_page(p, 16), in_page(q, 16):
+        (load<v16>(p).eq(load<v16>(q))).movemask()
+    return v.movemask() ^ m
+
+@export_c(blk_ret_opt)
+fn blk_ret_opt(x: u32, flag: bool) -> ?u32:
+    return if flag:
+        x
+    else:
+        none
+
+@export_c(blk_ret_opt2)
+fn blk_ret_opt2(x: u32, flag: bool) -> ?u32:
+    return if flag:
+        none
+    else:
+        some(x)
+
+@export_c(blk_nested)
+fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
+    v = if a:
+        if b:
+            where span(p, 16):
+                load<v16>(p)
+        else:
+            zero()
+    else:
+        splat<v16>(1)
+    return v.movemask()
+"""
+        for isa in ('avx2', 'evex512'):
+            with self.subTest(isa=isa), tempfile.TemporaryDirectory() as tmp:
+                tdir = Path(tmp)
+                (tdir / 'blk.sk').write_text(src)
+                m_root = opt_module.Module(tdir, isa, {}, unit='root')
+                pipeline.optimize(m_root)
+                hm_fn = next(f for f in m_root.functions.values() if f.name == 'blk_hm_if')
+                loads = [o.ty.bits for b in hm_fn.blocks for o in b.ops if o.kind == 'load']
+                self.assertEqual(loads, [128])
+                nst_fn = next(f for f in m_root.functions.values() if f.name == 'blk_nested')
+                n_loads = [o.ty.bits for b in nst_fn.blocks for o in b.ops if o.kind == 'load']
+                self.assertEqual(n_loads, [128])
+
+        neg_blk = [
+            ('missing_else', 'fn f(c: bool) -> i32:\n    x = if c:\n        1\n    return x\n', 'if expression requires an else branch'),
+            ('nested_missing_else', 'fn f(a: bool, b: bool) -> i32:\n    x = if a:\n        if b:\n            return 1\n    else:\n        2\n    return x\n', 'if expression requires an else branch'),
+            ('empty_when', 'fn f() -> i32:\n    x = when isa == sse2:\n        1\n    return x\n', 'active branch'),
+            ('void_branch', 'fn g():\n    return\nfn f(c: bool) -> i32:\n    x = if c:\n        g()\n    else:\n        1\n    return x\n', 'yield a value'),
+            ('decl_tail', 'fn f(c: bool) -> i32:\n    x = if c:\n        y = 1\n    else:\n        2\n    return x\n', 'yield a value or diverge'),
+            ('assign_tail', 'fn f(c: bool) -> i32:\n    y = 0\n    x = if c:\n        y = 1\n    else:\n        2\n    return x\n', 'cannot end with an assignment'),
+            ('branch_type_mismatch', 'fn f(p: *u8, c: bool) -> u32:\n    where in_page(p, 32):\n        x = if c:\n            load<v16>(p)\n        else:\n            load<v32>(p)\n        return x.movemask()\n', 'cannot unify v128 with v256'),
+            ('where_no_leak', 'fn f(q: *u8) -> u32:\n    p = where in_page(q, 32): q\n    return load<v32>(p).movemask()\n', 'page|span|aligned|unaligned|bounds'),
+            ('step_frozen_reassign', 'fn f(n: usize) -> usize:\n    i = 0\n    while i < n:\n        step i += 1:\n            i = if n > 1:\n                2\n            else:\n                3\n    return i\n', 'step variable.*cannot be modified'),
+        ]
+        for case, bad_src, pat in neg_blk:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / (case + '.sk')
+                p.write_text(bad_src)
+                with self.assertRaisesRegex(opt_source.Error, pat):
+                    opt_lang.parse_file(p, isa='avx2')
+
 
 class BenchBinaryTest(unittest.TestCase):
     def test_bench_binary_layout_and_jcc_invariants(self):

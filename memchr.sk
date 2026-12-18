@@ -74,9 +74,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
         else:
             tail str_table.strnlen_large(s, s, n)
     else:
-        var a
-
-        likely if left >= W:
+        a = likely if left >= W:
             m = scan_eq<is_chr>(load(s), v)
 
             when is_chr:
@@ -97,7 +95,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
                 if n == W:
                     return W
 
-            a = align_down(s, W) + W
+            align_down(s, W) + W
         else:
             if i = first(scan_eq<is_chr>(load_aligned(align_down(s, W)), v).after(usize(s) & (W - 1))):
                 return scan_hit<R, is_chr>(s, i, n)
@@ -111,7 +109,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
             if n <= left + W:
                 return scan_miss<R, is_chr>(n)
 
-            a = s + left + W
+            s + left + W
 
         when is_chr:
             rem = n - (a - s)
@@ -190,18 +188,17 @@ else:
         n = min(n_in, PTRDIFF_MAX)
         v = splat(i8(c))
         end = s + n
-        var a
 
-        when isa == avx2:
-            a = align_down(s + 32, 32)
+        a = when isa == avx2:
+            align_down(s + 32, 32)
         else:
             from = align_down(s + 32, 16)
-            a = align_down(from, W)
+            a0 = align_down(from, W)
 
-            if i = first((load_aligned(a) == v).clear_low(from - a)):
-                return simd_found_before(a + i, end)
+            if i = first((load_aligned(a0) == v).clear_low(from - a0)):
+                return simd_found_before(a0 + i, end)
 
-            a += W
+            a0 + W
 
         while (usize(a) & (4 * W - 1)) != 0 and a < end:
             step a += W:
