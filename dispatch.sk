@@ -12,6 +12,14 @@ enum {
     STR_L3_INCL = 1024,
 }
 
+enum {
+    TIKHONOV_MODE_F = 54,
+    TIKHONOV_HW_F = 7,
+    TIKHONOV_K_HI = 24,
+    TIKHONOV_EVEX_BAR = 82,
+    TIKHONOV_STRIDE = 24,
+}
+
 struct str_cpuid {
     max_leaf: u32,
     vendor_ebx: u32,
@@ -352,6 +360,279 @@ fn str_facts_of(c: *const str_cpuid, f: *str_facts) {
     f.l2_log2 = log2_kb_bytes(c.l2_kb, 18u32)
     f.l3_log2 = log2_kb_bytes(c.l3_kb, 24u32)
     f.l3_share_log2 = log2_kb_bytes(l3_share_kb_of(c), 20u32)
+}
+
+@inline
+fn tikhonov_clamp(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo {
+        return lo
+    }
+
+    if x > hi {
+        return hi
+    }
+
+    return x
+}
+
+@inline
+fn tikhonov_flag(bits: u32, mask: u32) -> i32 {
+    if bits & mask {
+        return 1i32
+    }
+
+    return 0i32
+}
+
+fn tikhonov_hw_bits(bits: u32, b: *i32) {
+    b[0] = tikhonov_flag(bits, u32(STR_ERMS))
+    b[1] = tikhonov_flag(bits, u32(STR_FSRM))
+    b[2] = tikhonov_flag(bits, u32(STR_FSRS))
+    b[3] = tikhonov_flag(bits, u32(STR_FZRM))
+    b[4] = tikhonov_flag(bits, u32(STR_L3_INCL))
+    b[5] = tikhonov_flag(bits, u32(STR_AMD))
+}
+
+@noinline
+fn tikhonov_mode_feat(f: *const str_facts, k: u32, x: *i32) {
+    var b: [6]i32
+    tikhonov_hw_bits(f.bits, &b[0])
+    let ki = i32(k)
+    let l1 = i32(f.l1_log2)
+    let l2 = i32(f.l2_log2)
+    let l3s = i32(f.l3_share_log2)
+    var s_small: i32 = 0i32
+    var s_l1: i32 = 0i32
+    var s_l2m: i32 = 0i32
+    var s_l2: i32 = 0i32
+    var s_l3m: i32 = 0i32
+    var s_l3: i32 = 0i32
+    var s_l3p: i32 = 0i32
+    var s_l3p2: i32 = 0i32
+    var r_mid: i32 = 0i32
+
+    if ki <= 11i32 {
+        s_small = 1i32
+    }
+
+    if ki >= l1 - 1i32 {
+        s_l1 = 1i32
+    }
+
+    if ki >= l2 - 4i32 {
+        s_l2m = 1i32
+    }
+
+    if ki >= l2 {
+        s_l2 = 1i32
+    }
+
+    if ki >= l3s - 1i32 {
+        s_l3m = 1i32
+    }
+
+    if ki >= l3s {
+        s_l3 = 1i32
+    }
+
+    if ki >= l3s + 1i32 {
+        s_l3p = 1i32
+    }
+
+    if ki >= l3s + 2i32 {
+        s_l3p2 = 1i32
+    }
+
+    if ki >= 12i32 && ki < l3s {
+        r_mid = 1i32
+    }
+
+    x[0] = 4i32
+
+    for var j: u32 = 0u32; j < 6u32; j += 1 {
+        x[1u32 + j] = b[j] * 4i32
+    }
+
+    x[7] = s_small * 4i32
+    x[8] = s_l1 * 4i32
+    x[9] = s_l2m * 4i32
+    x[10] = s_l2 * 4i32
+    x[11] = s_l3m * 4i32
+    x[12] = s_l3 * 4i32
+    x[13] = s_l3p * 4i32
+    x[14] = s_l3p2 * 4i32
+    x[15] = tikhonov_clamp(ki - l1, 0i32, 8i32)
+    x[16] = tikhonov_clamp(ki - l2, 0i32, 6i32)
+    x[17] = tikhonov_clamp(ki - l3s, 0i32, 4i32)
+
+    for var j: u32 = 0u32; j < 6u32; j += 1 {
+        let bv = b[j] * 4i32
+        let base = 18u32 + j * 6u32
+        x[base] = bv * s_small
+        x[base + 1u32] = bv * r_mid
+        x[base + 2u32] = bv * s_l2
+        x[base + 3u32] = bv * s_l3
+        x[base + 4u32] = bv * s_l3p
+        x[base + 5u32] = bv * s_l3p2
+    }
+}
+
+@noinline
+fn tikhonov_dot(w: *const i16, x: *const i32, n: u32) -> i64 {
+    var acc: i64 = 0i64
+
+    for var i: u32 = 0u32; i < n; i += 1 {
+        acc += i64(w[i]) * i64(x[i])
+    }
+
+    return acc
+}
+
+@noinline
+fn tikhonov_prefer_evex(f: *const str_facts, w: *const i16) -> bool {
+    if !(f.bits & u32(STR_AVX512)) {
+        return false
+    }
+
+    var b: [6]i32
+    tikhonov_hw_bits(f.bits, &b[0])
+    var x: [7]i32
+    x[0] = 4i32
+
+    for var j: u32 = 0u32; j < 6u32; j += 1 {
+        x[1u32 + j] = b[j] * 4i32
+    }
+
+    return tikhonov_dot(w, &x[0], u32(TIKHONOV_HW_F)) > i64(TIKHONOV_EVEX_BAR)
+}
+
+@noinline
+fn tikhonov_best_seg(pref: *const i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, out_cost: *i64) -> u32 {
+    var best_m: u32 = 0u32
+    var best_c: i64 = 0i64
+    var have: u32 = 0u32
+
+    for var m: u32 = 0u32; m < n_modes; m += 1 {
+        if !((legal_mask >> m) & 1u32) {
+            continue
+        }
+
+        let row = m * u32(TIKHONOV_STRIDE)
+        let c = pref[row + b] - pref[row + a]
+
+        if !have || c < best_c {
+            have = 1u32
+            best_c = c
+            best_m = m
+        }
+    }
+
+    *out_cost = best_c
+    return best_m
+}
+
+struct tikhonov_spec {
+    gen_lo: u32,
+    n_modes: u32,
+    seg_pen: i64,
+    weights: *const i16,
+}
+
+@noinline
+fn tikhonov_solve_regimes(f: *const str_facts, spec: *const tikhonov_spec, legal_mask: u32, out_modes: *u32, out_cuts: *usize) {
+    let gen_lo = spec.gen_lo
+    let n_modes = spec.n_modes
+    let weights = spec.weights
+    let seg_pen = spec.seg_pen
+    let n = u32(TIKHONOV_K_HI) - gen_lo
+    var pref: [120]i64
+    var feat: [54]i32
+
+    for var m: u32 = 0u32; m < n_modes; m += 1 {
+        pref[m * u32(TIKHONOV_STRIDE)] = 0i64
+    }
+
+    for var i: u32 = 0u32; i < n; i += 1 {
+        tikhonov_mode_feat(f, gen_lo + i, &feat[0])
+
+        for var m: u32 = 0u32; m < n_modes; m += 1 {
+            if !((legal_mask >> m) & 1u32) {
+                continue
+            }
+
+            let row = m * u32(TIKHONOV_STRIDE)
+            let w_off = m * u32(TIKHONOV_MODE_F)
+            let cost = tikhonov_dot(&weights[w_off], &feat[0], u32(TIKHONOV_MODE_F))
+            pref[row + i + 1u32] = pref[row + i] + cost
+        }
+    }
+
+    var best_tot: i64 = 0i64
+    var m0 = tikhonov_best_seg(&pref[0], n_modes, legal_mask, 0u32, n, &best_tot)
+    var m1 = m0
+    var m2 = m0
+    var c0 = SIZE_MAX
+    var c1 = SIZE_MAX
+
+    for var i: u32 = 1u32; i < n; i += 1 {
+        var ca: i64 = 0i64
+        var cb: i64 = 0i64
+        let ma = tikhonov_best_seg(&pref[0], n_modes, legal_mask, 0u32, i, &ca)
+        let mb = tikhonov_best_seg(&pref[0], n_modes, legal_mask, i, n, &cb)
+
+        if ma == mb {
+            continue
+        }
+
+        let tot = ca + cb + seg_pen
+
+        if tot < best_tot {
+            best_tot = tot
+            m0 = ma
+            m1 = mb
+            m2 = mb
+            c0 = 1usize << usize(gen_lo + i)
+            c1 = SIZE_MAX
+        }
+    }
+
+    for var i: u32 = 1u32; i + 1u32 < n; i += 1 {
+        var ca: i64 = 0i64
+        let ma = tikhonov_best_seg(&pref[0], n_modes, legal_mask, 0u32, i, &ca)
+
+        for var j: u32 = i + 1u32; j < n; j += 1 {
+            var cb: i64 = 0i64
+            let mb = tikhonov_best_seg(&pref[0], n_modes, legal_mask, i, j, &cb)
+
+            if mb == ma {
+                continue
+            }
+
+            var cc: i64 = 0i64
+            let mc = tikhonov_best_seg(&pref[0], n_modes, legal_mask, j, n, &cc)
+
+            if mc == mb {
+                continue
+            }
+
+            let tot = ca + cb + cc + 2i64 * seg_pen
+
+            if tot < best_tot {
+                best_tot = tot
+                m0 = ma
+                m1 = mb
+                m2 = mc
+                c0 = 1usize << usize(gen_lo + i)
+                c1 = 1usize << usize(gen_lo + j)
+            }
+        }
+    }
+
+    out_modes[0] = m0
+    out_modes[1] = m1
+    out_modes[2] = m2
+    out_cuts[0] = c0
+    out_cuts[1] = c1
 }
 
 var chosen_cfg: str_config

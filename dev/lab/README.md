@@ -175,7 +175,7 @@ challenger decided faster takes the lead; slower, or the same at 120, leaves
 it.
 
 For tied candidates the bench keeps the first one in the CPU-specific
-order. A decision tree learned from the fleet may pick another candidate.
+order. The Tikhonov dispatch model learned from the fleet may pick another candidate.
 `lab.py solve` uses the `decided` counts to report those ties separately
 from slots with measured differences.
 

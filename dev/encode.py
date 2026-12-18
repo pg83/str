@@ -399,7 +399,7 @@ def try_encode(cand, j, rel, branch_size, hint):
     bind(cand, ops, plan)
     mnemonic = j['mnemonic']
     alias = ALIASES.get(mnemonic)
-    forced = alias[1] if alias else None
+    forced = alias[1] if alias and cand.mnemonic == alias[0] else None
     if forced:
         if plan.osz is not None and plan.osz != forced:
             raise NoMatch
@@ -564,9 +564,10 @@ def encode_with_form(j, rel=None, branch_size=None):
     mnemonic = j['mnemonic']
     if j.get('cc'):
         base = mnemonic[:-len(j['cc'])]
+        cands = INDEX.get(base, [])
     else:
         base = ALIASES.get(mnemonic, (mnemonic, None))[0]
-    cands = INDEX.get(base, [])
+        cands = INDEX.get(base, []) if base == mnemonic else INDEX.get(base, []) + INDEX.get(mnemonic, [])
     if base == 'movq':
         cands = cands + INDEX['movd']
     if not cands:

@@ -38,13 +38,13 @@ branch boundaries in JCC-padded copies. It chooses the entry phase using
 `auto_phase` in `dev/opt/asm.py`. Optional settings in `dev/profiles.json`
 take precedence over `dev/phases.json`.
 
-`dev/rules.py` fits decision trees to the saved measurements indexed in
+`dev/rules.py` fits Tikhonov-regularized dispatch models to the saved measurements indexed in
 `dev/lab/fleet.json` (fetched as individual cached nodes from
-`view.homelab.cam` by `build.py`) and writes `.build/configs.sk`. At startup, `dispatch.sk`
-uses CPU features to choose one of seven bundles. CPUs that need the same
-functions, parameters and branch padding share a bundle. Cache sizes also
-guide the per-size kernel decisions. See [the lab](dev/lab/README.md) for
-benchmarking and comparing builds.
+`view.homelab.cam` by `build.py`) and emits `.build/configs.sk` with compact `i16` fixed-point
+weight tables. At startup, `dispatch.sk` uses CPU features to choose one of seven bundles
+(sharing functions, parameters and branch padding) and evaluates the Tikhonov model with CPU
+and cache facts to solve exact `<= 3`-regime size-class tables. See [the lab](dev/lab/README.md)
+for benchmarking and comparing builds.
 
 ```sh
 ./build -j8 lab                # .build/lab/bench and its workload

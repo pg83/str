@@ -493,30 +493,11 @@ class LabTest(unittest.TestCase):
         result = tune.choose_winners(runs, {'strlen': {'b': {}, 'c': {}}})
         self.assertEqual(result['strlen']['chosen'][0], 'c')
 
-    def test_rules_capability_and_fsrm_guards(self):
-        hosts = {
-            'amd': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRM', 'AMD'}), 'l1_log2': 16, 'l2_log2': 19, 'l3_log2': 24},
-            'intel': {'bits': frozenset({'SSE42', 'AVX2', 'ERMS'}), 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 25},
-        }
-        cands = ['copy_no_loop_sse2', 'copy_no_loop_avx2', 'copy_no_loop_evex', 'copy_no_rep']
-        needs = {
-            'copy_no_loop_sse2': frozenset(),
-            'copy_no_loop_avx2': frozenset({'SSE42', 'AVX2'}),
-            'copy_no_loop_evex': frozenset({'SSE42', 'AVX2', 'AVX512'}),
-            'copy_no_rep': frozenset({'ERMS'}),
-        }
-        # AMD prefers vector loop, Intel prefers ERMS; FSRM must never be used backwards to forbid REP.
-        samples = [
-            ('amd', 14, 1.0, {'copy_no_loop_avx2': (0.0, 0.005, 0.0), 'copy_no_loop_evex': (0.05, 0.005, 0.04),
-                              'copy_no_rep': (0.20, 0.005, 0.19), 'copy_no_loop_sse2': (0.10, 0.005, 0.09)}),
-            ('intel', 14, 1.0, {'copy_no_rep': (0.0, 0.005, 0.0), 'copy_no_loop_avx2': (0.20, 0.005, 0.19),
-                                'copy_no_loop_sse2': (0.25, 0.005, 0.24)}),
-        ]
-        tree = rules.fit_scalar_optimal(samples, hosts, cands, needs, lam=0.05)
-        intel_fsrm = {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ERMS', 'FSRM'}), 'l1_log2': 15, 'l2_log2': 20, 'l3_log2': 25}
-        self.assertEqual(tree.predict(hosts['amd']), 'copy_no_loop_avx2')
-        self.assertEqual(tree.predict(hosts['intel']), 'copy_no_rep')
-        self.assertEqual(tree.predict(intel_fsrm), 'copy_no_rep')
+    def test_rules_capability_and_tikhonov_guards(self):
+        # Tikhonov closed-form solver must shrink collinear/noisy weights and solve well-conditioned systems.
+        w = rules.tikhonov_fit([[1.0, 0.0], [1.0, 1.0]], [0.0, 0.10], [1.0, 1.0], alpha=0.01)
+        self.assertAlmostEqual(w[0], 0.0, places=2)
+        self.assertAlmostEqual(w[1], 0.10, places=2)
 
         # Unmeasured !ZMM must fall back to evex rather than evex512 on store-heavy kernels.
         z_cands = ['memcpy_sse2', 'memcpy_avx2', 'memcpy_evex', 'memcpy_evex512']
@@ -526,11 +507,11 @@ class LabTest(unittest.TestCase):
             'memcpy_evex': frozenset({'SSE42', 'AVX2', 'AVX512'}),
             'memcpy_evex512': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'}),
         }
-        z_samples = [('amd', None, 1.0, {'memcpy_evex512': (0.0, 0.005, 0.0), 'memcpy_evex': (0.04, 0.005, 0.03),
-                                         'memcpy_avx2': (0.08, 0.005, 0.07), 'memcpy_sse2': (0.12, 0.005, 0.11)})]
-        z_tree = rules.fit_scalar_optimal(z_samples, hosts, z_cands, z_needs, lam=0.008)
-        self.assertEqual(z_tree.predict(hosts['amd']), 'memcpy_evex512')
-        self.assertEqual(z_tree.predict({'bits': frozenset({'SSE42', 'AVX2', 'AVX512'})}), 'memcpy_evex')
+        smod = rules.TikhonovScalarModel('memcpy', z_cands, z_needs, {})
+        self.assertEqual(smod.predict({'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'})}), 'memcpy_evex512')
+        self.assertEqual(smod.predict({'bits': frozenset({'SSE42', 'AVX2', 'AVX512'})}), 'memcpy_evex')
+        self.assertEqual(smod.predict({'bits': frozenset({'SSE42', 'AVX2'})}), 'memcpy_avx2')
+        self.assertEqual(smod.predict({'bits': frozenset()}), 'memcpy_sse2')
 
         diffs = rules.diff_predictions(
             {'memcpy': 'a', 'copy_no.10': 'x', 'copy_no.11': 'x', 'copy_no.12': 'y'},
@@ -856,10 +837,12 @@ class LabTest(unittest.TestCase):
                 ['intel-xeon-e5-2690-v4-lab3.txt.xz', 'new-bdw-gha.r2-s01.txt.xz', 'new-bdw-gha.s01.txt.xz', 'new-bdw-gha.s02.txt.xz'],
             )
 
-        # 4. ZMM tier separates AMD vs Intel evex/evex512 without leaking redundant AMD checks.
+        # 4. Tikhonov EVEX model discovers both AMD and non-AMD hardware bits (e.g. FSRS) purely from data.
         z_hosts = {
             'amd_zmm': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'AMD'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
+            'amd_zmm2': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'AMD'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
             'intel_zmm': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS'}), 'l1_log2': 16, 'l2_log2': 21, 'l3_log2': 29, 'l3_share_log2': 26},
+            'intel_zmm2': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS'}), 'l1_log2': 16, 'l2_log2': 21, 'l3_log2': 29, 'l3_share_log2': 26},
         }
         z_cands = ['copy_no_loop_sse2', 'copy_no_loop_avx2', 'copy_no_loop_evex', 'copy_no_loop_evex512']
         z_needs = {
@@ -868,30 +851,27 @@ class LabTest(unittest.TestCase):
             'copy_no_loop_evex': frozenset({'SSE42', 'AVX2', 'AVX512'}),
             'copy_no_loop_evex512': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'}),
         }
-        z_wls = {'amd_zmm': {}, 'intel_zmm': {}}
-        for k in range(9, 24):
-            z_wls['amd_zmm']['copy_no.%d' % k] = {
-                'copy_no_loop_evex': (0.0, 0.005, 0.0),
-                'copy_no_loop_evex512': (0.04, 0.005, 0.03),
-            }
-            z_wls['intel_zmm']['copy_no.%d' % k] = {
-                'copy_no_loop_evex': (0.06, 0.005, 0.05),
-                'copy_no_loop_evex512': (0.0, 0.005, 0.0),
-            }
-        tc, mtrees = rules.resolve_mode_isa_map('copy_no', z_cands, z_needs, z_hosts, z_wls, ['amd_zmm', 'intel_zmm'], 9)
-        self.assertEqual(tc[('loop', 'evex512')], 'copy_no_loop_evex512')
-        self.assertEqual(tc[('loop', 'evex512_amd')], 'copy_no_loop_evex')
-        self.assertEqual(mtrees['loop'].predict(z_hosts['amd_zmm']), 'copy_no_loop_evex')
-        self.assertEqual(mtrees['loop'].predict(z_hosts['intel_zmm']), 'copy_no_loop_evex512')
-        # When composed under an outer AMD split, inner redundant AMD checks are pruned.
-        outer = rules.Node(pred=('bit', 'AMD'), yes=rules.Node(choice='loop'), no=rules.Node(choice='loop'))
-        comp = rules.compose_mode_and_isa(outer, mtrees)
-        self.assertEqual(comp.predict(z_hosts['amd_zmm']), 'copy_no_loop_evex')
-        self.assertEqual(comp.predict(z_hosts['intel_zmm']), 'copy_no_loop_evex512')
-        self.assertEqual(comp.dump_why().count('if AMD:'), 1)
+        for tag, hmap, y_key, n_key in (
+            ('AMD', z_hosts, 'amd_zmm', 'intel_zmm'),
+            ('FSRS', {
+                'a1': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRS'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
+                'a2': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRS'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
+                'b1': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
+                'b2': {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS'}), 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21},
+            }, 'a1', 'b1'),
+        ):
+            EX = [[v / float(rules.TIKHONOV_FEAT_SCALE) for v in rules.tikhonov_hw_feat(h)] for h in hmap.values()]
+            Ey = [0.04 if tag in h['bits'] else -0.06 for h in hmap.values()]
+            ebeta = rules.tikhonov_fit(EX, Ey, [1.0] * len(EX), rules.TIKHONOV_ALPHA_EVEX, penalize_intercept=False)
+            fm = rules.TikhonovFamilyModel(
+                'copy_no', 9, z_cands, ['loop'], [[0] * rules.TIKHONOV_MODE_F],
+                {'loop': rules.quantize_i16(ebeta)}, rules.TIKHONOV_SEG_PEN, z_needs,
+            )
+            self.assertEqual(fm.predict(hmap[y_key], 12), 'copy_no_loop_evex')
+            self.assertEqual(fm.predict(hmap[n_key], 12), 'copy_no_loop_evex512')
 
-    def test_two_stage_dp_and_mode_isa_orthogonality(self):
-        # 1. Canonical ISA prior must never downgrade AVX2 -> SSE2 or EVEX -> AVX2 on noise (LCB == 0).
+    def test_tikhonov_mode_isa_orthogonality_and_exact_regimes(self):
+        # 1. Canonical ISA prior must never downgrade AVX2 -> SSE2 or EVEX -> AVX2 on noise.
         hosts = {
             'bdw1': {'bits': frozenset({'SSE42', 'AVX2', 'ERMS'}), 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 25, 'l3_share_log2': 20},
             'bdw2': {'bits': frozenset({'SSE42', 'AVX2', 'ERMS'}), 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 25, 'l3_share_log2': 20},
@@ -905,112 +885,55 @@ class LabTest(unittest.TestCase):
             'memcpy_evex': frozenset({'SSE42', 'AVX2', 'AVX512'}),
             'memcpy_evex512': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM'}),
         }
-        noisy_samples = [
-            ('bdw1', None, 1.0, {'memcpy_sse2': (0.0, 0.005, 0.0), 'memcpy_avx2': (0.003, 0.005, 0.0)}),
-            ('bdw2', None, 1.0, {'memcpy_sse2': (0.0, 0.005, 0.0), 'memcpy_avx2': (0.002, 0.005, 0.0)}),
-            ('skx', None, 1.0, {'memcpy_avx2': (0.0, 0.005, 0.0), 'memcpy_evex': (0.004, 0.005, 0.0), 'memcpy_sse2': (0.005, 0.005, 0.0)}),
-            ('zen4', None, 1.0, {'memcpy_avx2': (0.0, 0.005, 0.0), 'memcpy_evex': (0.002, 0.005, 0.0), 'memcpy_evex512': (0.003, 0.005, 0.0), 'memcpy_sse2': (0.004, 0.005, 0.0)}),
-        ]
-        stree = rules.fit_scalar_tree(noisy_samples, hosts, cands, needs)
-        self.assertEqual(stree.predict(hosts['bdw1']), 'memcpy_avx2')
-        self.assertEqual(stree.predict(hosts['skx']), 'memcpy_evex')
-        self.assertEqual(stree.predict(hosts['zen4']), 'memcpy_evex512')
-
-        # 2. Stage-1 DP smoother must remove a 1-bucket high-SE VM spike while preserving real regimes.
-        tier_choice = {
-            ('loop', 'evex512'): 'fill_loop_evex512',
-            ('rep', 'evex512'): 'fill_rep',
-            ('nt', 'evex512'): 'fill_nt_evex512',
+        wls = {
+            'bdw1': {'memcpy': {'memcpy_sse2': (0.0, 0.005, 0.0), 'memcpy_avx2': (0.003, 0.005, 0.0)}},
+            'bdw2': {'memcpy': {'memcpy_sse2': (0.0, 0.005, 0.0), 'memcpy_avx2': (0.002, 0.005, 0.0)}},
+            'skx': {'memcpy': {'memcpy_avx2': (0.0, 0.005, 0.0), 'memcpy_evex': (0.004, 0.005, 0.0), 'memcpy_sse2': (0.005, 0.005, 0.0)}},
+            'zen4': {'memcpy': {'memcpy_avx2': (0.0, 0.005, 0.0), 'memcpy_evex': (0.002, 0.005, 0.0), 'memcpy_evex512': (0.003, 0.005, 0.0), 'memcpy_sse2': (0.004, 0.005, 0.0)}},
         }
-        wls_m = {}
-        for k in range(9, 24):
-            if k == 13:
-                # 1-bucket VM noise spike favoring rep
-                wls_m['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.14, 0.035, 0.07),
-                    'fill_rep': (0.0, 0.035, 0.0),
-                    'fill_nt_evex512': (1.40, 0.02, 1.36),
-                }
-            else:
-                wls_m['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.0, 0.008, 0.0),
-                    'fill_rep': (0.02, 0.012, 0.0),
-                    'fill_nt_evex512': (1.40, 0.02, 1.36),
-                }
-        segs, smoothed = rules.smooth_family_dp('fill', list(range(9, 24)), hosts['zen4'], wls_m, ['loop', 'rep', 'nt'], tier_choice)
-        self.assertEqual(segs, [(9, 23, 'loop')])
-        self.assertEqual(smoothed[13]['loop'][0], 0.0)
+        fake_src = SimpleNamespace(
+            slots=['memcpy'], params=[], candidates={'memcpy': cands},
+            base_needs=needs, family_structure=lambda fam: ([], 9, {'%s_loop_sse2' % fam: (9, 63)}),
+        )
+        mod = rules.fit_model(fake_src, hosts, wls, sorted(hosts))
+        self.assertEqual(mod['scalar']['memcpy'].predict(hosts['bdw1']), 'memcpy_avx2')
+        self.assertEqual(mod['scalar']['memcpy'].predict(hosts['skx']), 'memcpy_evex')
+        self.assertEqual(mod['scalar']['memcpy'].predict(hosts['zen4']), 'memcpy_evex512')
 
-        # 2b. Stage-1 DP must preserve a genuine 2-bucket NT tail (e.g. -9% ± 2.5% on k=22..23).
-        wls_tail = {}
-        for k in range(9, 24):
-            if k < 18:
-                wls_tail['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.0, 0.02, 0.0),
-                    'fill_rep': (0.25, 0.03, 0.19),
-                    'fill_nt_evex512': (1.50, 0.03, 1.44),
-                }
-            elif k < 22:
-                wls_tail['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.35, 0.04, 0.27),
-                    'fill_rep': (0.0, 0.01, 0.0),
-                    'fill_nt_evex512': (0.25 if k < 21 else 0.01, 0.02, 0.0),
-                }
-            else:
-                wls_tail['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.38, 0.04, 0.30),
-                    'fill_rep': (0.09, 0.025, 0.04),
-                    'fill_nt_evex512': (0.0, 0.01, 0.0),
-                }
-        segs_t, _ = rules.smooth_family_dp('fill', list(range(9, 24)), hosts['zen4'], wls_tail, ['loop', 'rep', 'nt'], tier_choice)
-        self.assertEqual(segs_t, [(9, 17, 'loop'), (18, 21, 'rep'), (22, 23, 'nt')])
-
-        # 2c. Smoother must not erase multi-bucket regimes below DP_SEG_PEN or reward high-SE slower modes.
-        wls_sub = {}
-        for k in range(9, 24):
-            if k < 21:
-                wls_sub['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.0, 0.01, 0.0),
-                    'fill_rep': (0.0 if k >= 17 else 0.20, 0.01, 0.0),
-                    'fill_nt_evex512': (0.50, 0.02, 0.46),
-                }
-            else:
-                # nt consistently beats rep by 2..5% across k=21..23 (below single-host DP_SEG_PEN).
-                wls_sub['fill.%d' % k] = {
-                    'fill_loop_evex512': (0.20, 0.02, 0.16),
-                    'fill_rep': (0.015 + 0.018 * (k - 21), 0.012, 0.0),
-                    'fill_nt_evex512': (0.0, 0.008, 0.0),
-                }
-        _, sm_sub = rules.smooth_family_dp('fill', list(range(9, 24)), hosts['zen4'], wls_sub, ['loop', 'rep', 'nt'], tier_choice)
-        self.assertGreater(sm_sub[23]['rep'][0], 0.0)
-        self.assertEqual(sm_sub[23]['nt'][0], 0.0)
-        # Slower noisy mode (+17% +/- 6%) must never earn lower LCB regret than cleaner faster mode (+13% +/- 3%).
-        wls_noise = {
-            'fill.%d' % k: {
-                'fill_loop_evex512': (0.0, 0.04, 0.0),
-                'fill_nt_evex512': (0.13, 0.03, 0.07),
-                'fill_rep': (0.17, 0.06, 0.05),
-            }
-            for k in range(9, 24)
-        }
-        _, sm_noise = rules.smooth_family_dp('fill', list(range(9, 24)), hosts['zen4'], wls_noise, ['loop', 'rep', 'nt'], tier_choice)
-        self.assertLess(sm_noise[22]['nt'][0], sm_noise[22]['rep'][0])
-
-        # 3. Stage-2 mode tree must NEVER split on ISA bits (AVX512 cannot merge Intel SKX with AMD Zen4).
-        mode_samples = []
-        for m, win in (('bdw1', 'rep'), ('bdw2', 'rep'), ('skx', 'rep'), ('zen4', 'loop')):
-            for k in range(11, 20):
-                row = {'loop': (0.0, 0.0, 0.005), 'rep': (0.20, 0.20, 0.005)} if win == 'loop' else {'rep': (0.0, 0.0, 0.005), 'loop': (0.20, 0.20, 0.005)}
-                mode_samples.append((m, k, row))
-        mtree = rules.fit_mode_tree('copy_no', mode_samples, hosts, ['loop', 'rep'], lam=0.065)
-        self.assertEqual(mtree.predict(hosts['skx'], 15), 'rep')
-        self.assertEqual(mtree.predict(hosts['zen4'], 15), 'loop')
-        self.assertEqual(mtree.predict(hosts['bdw1'], 15), 'rep')
-        # Verify no ISA bit appears anywhere in the mode tree.
-        def collect_preds(n):
-            return [] if n.choice is not None else [n.pred] + collect_preds(n.yes) + collect_preds(n.no)
-        for p in collect_preds(mtree):
-            self.assertFalse(p[0] == 'bit' and p[1] in ('SSE42', 'AVX2', 'AVX512', 'ZMM'), f'illegal ISA split in mode tree: {p}')
+        # 2. Exact 3-regime solver finds clean 3-segment partition and respects ERMS legal mask.
+        w_loop = [0] * rules.TIKHONOV_MODE_F
+        w_rep = [0] * rules.TIKHONOV_MODE_F
+        w_nt = [0] * rules.TIKHONOV_MODE_F
+        w_loop[0] = 1500
+        w_loop[7] = -1500
+        w_rep[0] = 2000
+        w_rep[10] = -1500
+        w_rep[12] = 2000
+        w_nt[0] = 4000
+        w_nt[12] = -4000
+        fm = rules.TikhonovFamilyModel(
+            'fill', 9,
+            ['fill_loop_sse2', 'fill_loop_avx2', 'fill_rep', 'fill_nt_sse2', 'fill_nt_avx2'],
+            ['loop', 'rep', 'nt'],
+            [w_loop, w_rep, w_nt],
+            {},
+            rules.TIKHONOV_SEG_PEN,
+            {
+                'fill_loop_sse2': frozenset(),
+                'fill_loop_avx2': frozenset({'SSE42', 'AVX2'}),
+                'fill_rep': frozenset({'ERMS'}),
+                'fill_nt_sse2': frozenset(),
+                'fill_nt_avx2': frozenset({'SSE42', 'AVX2'}),
+            },
+        )
+        fns_erms, cuts_erms = fm.predict_regimes(hosts['bdw1'])
+        self.assertEqual(fns_erms, ['fill_loop_avx2', 'fill_rep', 'fill_nt_avx2'])
+        self.assertEqual(cuts_erms, [1 << 18, 1 << 20])
+        no_erms = dict(hosts['bdw1'], bits=frozenset({'SSE42', 'AVX2'}))
+        fns_no, cuts_no = fm.predict_regimes(no_erms)
+        self.assertEqual(fns_no, ['fill_loop_avx2', 'fill_nt_avx2', 'fill_nt_avx2'])
+        self.assertEqual(cuts_no[0], 1 << 20)
+        self.assertEqual(cuts_no[1], (1 << 64) - 1)
 
     def test_must_tail_enforcement(self):
         from opt import codegen, module as opt_module, pipeline, source as opt_source
