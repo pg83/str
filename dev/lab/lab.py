@@ -115,11 +115,14 @@ def text_symbols(obj):
     return {at: mangle.logical_name(min(names, key=sym_key)[2]) for at, names in symbols.items()}
 
 
-def write_names(path, obj):
+def write_names(path, obj, code_sig='', workload_sig=''):
     """names.c: the name of every function of the library by its place in
     .text, and the place of str_memcpy to anchor them to the address the
     linker gave it. Linked as its own unit after libstr.a so changes to the
     number of deduplicated kernels never alter bench.o codegen or layout."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import objective
     symbols = text_symbols(obj)
     anchor = next((at for at, name in symbols.items() if name == 'str_memcpy'), None)
 
@@ -134,6 +137,9 @@ def write_names(path, obj):
         '};',
         '',
         'const unsigned long names_anchor = %#x;' % anchor,
+        'const unsigned bench_format_ver = %d;' % objective.FORMAT_VER,
+        'const char bench_code_sig[] = "%s";' % code_sig,
+        'const char bench_workload_sig[] = "%s";' % workload_sig,
         '',
         'const struct named names[] = {',
     ]
@@ -263,6 +269,9 @@ def build(args):
     global BUILD
     BUILD = Path(args.out).resolve() if args.out else BUILD
     BUILD.mkdir(parents=True, exist_ok=True)
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import objective
     sysroot = resolve_sysroot(getattr(args, 'sysroot', ''))
     archive = BUILD / 'libstr.a'
     print('library: %s' % archive)
@@ -270,7 +279,11 @@ def build(args):
     includes = list(getattr(args, 'includes', ()))
     if not includes and not (ROOT / 'configs.sk').exists():
         cfg_sk = BUILD / 'configs.sk'
-        shell([sys.executable, ROOT / 'dev/rules.py', cfg_sk])
+        rcmd = [sys.executable, ROOT / 'dev/rules.py']
+        if getattr(args, 'bootstrap', False):
+            rcmd.append('--bootstrap')
+        rcmd.append(cfg_sk)
+        shell(rcmd)
         includes.append(str(cfg_sk))
     for inc in includes:
         cmd_cc += ['-I', str(Path(inc).absolute())]
@@ -279,13 +292,15 @@ def build(args):
     if getattr(args, 'variants', ''):
         cmd_cc += ['--variants', str(Path(args.variants).resolve())]
     shell(cmd_cc, stdout=subprocess.DEVNULL)
-    names_c = BUILD / 'names.c'
-    count = write_names(names_c, BUILD / 'post/libstr.o')
-    print('names: %d functions of the library' % count)
     workload = BUILD / 'workload.bin'
 
     if args.workload or not workload.exists():
         shell([sys.executable, HERE / 'workload.py', workload])
+    code_sig = objective.compute_code_sig(ROOT)
+    workload_sig = hashlib.sha256(workload.read_bytes()).hexdigest()
+    names_c = BUILD / 'names.c'
+    count = write_names(names_c, BUILD / 'post/libstr.o', code_sig=code_sig, workload_sig=workload_sig)
+    print('names: %d functions of the library (code_sig=%s)' % (count, code_sig[:12]))
     binary = BUILD / 'bench'
     link_static(sysroot, binary, HERE / 'bench.c', archive, ['-I', ROOT, '-I', BUILD, '-D', 'STR_TEST'], extra_sources=(names_c,))
     verify_bench_binary(binary)
@@ -348,6 +363,88 @@ def pct(fields, key):
     return float(fields[key]) / 1e4
 
 
+GRID_FAMILIES = frozenset({'copy_no', 'copy_of', 'copy_ob', 'fill', 'cmp', 'chr'})
+ROLLUP_METRICS = GRID_FAMILIES | frozenset({'geomean'})
+
+
+def _cell_kind(what):
+    if what in ROLLUP_METRICS:
+        return 'rollup'
+    if '.' in what:
+        fam, tail = what.split('.', 1)
+        if fam in GRID_FAMILIES and tail.isdigit():
+            return 'grid'
+        if fam in ('prim', 'derived'):
+            return 'prim'
+    return 'trace'
+
+
+def cell_lag_stats(metrics, z=2.0, kind='all'):
+    """Compute minimax (worst single-cell) lag vs glibc across atomic acceptance cells."""
+    rows = []
+    for what, samples in sorted(metrics.items()):
+        ck = _cell_kind(what)
+        if ck == 'rollup':
+            continue
+        if kind != 'all' and ck != kind:
+            continue
+        net, log_r, se = _summary(samples)
+        raw = 100.0 * math.expm1(log_r / 100.0)
+        lcb = max(0.0, 100.0 * math.expm1((log_r - z * se) / 100.0))
+        rows.append({
+            'what': what,
+            'kind': ck,
+            'lcb': lcb,
+            'raw': raw,
+            'net': net,
+            'log_r': log_r,
+            'se': se,
+            'slower': lcb > 0.0,
+        })
+    rows.sort(key=lambda r: (-r['lcb'], -r['raw'], r['what']))
+    slower = sum(1 for r in rows if r['slower'])
+    sum_lcb = sum(r['lcb'] for r in rows if r['slower'])
+    worst = rows[0] if rows else None
+    worst_raw = max(rows, key=lambda r: (r['raw'], r['what'])) if rows else None
+    return {
+        'kind': kind,
+        'z': z,
+        'total': len(rows),
+        'slower': slower,
+        'max_lcb': worst['lcb'] if worst else 0.0,
+        'max_raw': max(0.0, worst_raw['raw']) if worst_raw else 0.0,
+        'sum_lcb': sum_lcb,
+        'worst': worst,
+        'worst_raw': worst_raw,
+        'rows': rows,
+    }
+
+
+def fleet_lag_summary(host_data, z=2.0, kind='all'):
+    """Aggregate cell_lag_stats across multiple hosts into per-host and fleet-wide worst-cell lag."""
+    per_host = {h: cell_lag_stats(d['metrics'], z=z, kind=kind) for h, d in sorted(host_data.items())}
+    all_rows = [dict(r, host=h) for h, st in per_host.items() for r in st['rows']]
+    all_rows.sort(key=lambda r: (-r['lcb'], -r['raw'], r['host'], r['what']))
+    worst = all_rows[0] if all_rows else None
+    worst_raw = max(all_rows, key=lambda r: (r['raw'], r['host'], r['what'])) if all_rows else None
+    out = {
+        'kind': kind,
+        'z': z,
+        'per_host': per_host,
+        'total': sum(st['total'] for st in per_host.values()),
+        'slower': sum(st['slower'] for st in per_host.values()),
+        'max_lcb': worst['lcb'] if worst else 0.0,
+        'max_raw': max(0.0, worst_raw['raw']) if worst_raw else 0.0,
+        'sum_lcb': sum(st['sum_lcb'] for st in per_host.values()),
+        'worst': worst,
+        'worst_raw': worst_raw,
+        'rows': all_rows,
+    }
+    if kind == 'all':
+        out['grid'] = fleet_lag_summary(host_data, z=z, kind='grid')
+    return out
+
+
 def report(args):
     lines = parse(args.out)
     host = next((x for x in lines if x['kind'] == 'H'), None)
@@ -386,6 +483,17 @@ def report(args):
             print('  %-14s %+7.2f%% net (%+7.2f%% raw%s), %-12s after %3s runs (ours %s, glibc %s, stand %s ns)'
                   % (what, pct(last, 'net_ppm'), 100 * math.expm1(pct(last, 'ratio_ppm') / 100), se_str, last['verdict'], last['runs'],
                      last['ours_ns'], last['glibc_ns'], last['stand_ns']))
+        rep_metrics = {
+            what: [(pct(rows[-1], 'net_ppm'), pct(rows[-1], 'ratio_ppm'),
+                    pct(rows[-1], 'se_ppm') if 'se_ppm' in rows[-1] else 0.0)]
+            for what, rows in by_what.items()
+        }
+        lag_all = cell_lag_stats(rep_metrics, z=2.0)
+        if lag_all['total']:
+            w = lag_all['worst']
+            w_str = '%s (%+.2f%% raw ±%.2f%%)' % (w['what'], w['raw'], w['se']) if w else '-'
+            print('max lag vs glibc (z=2.0): max_lcb=%+.2f%%, max_raw=%+.2f%%, slower=%d/%d, sum_lcb=%+.2f%% | worst: %s'
+                  % (lag_all['max_lcb'], lag_all['max_raw'], lag_all['slower'], lag_all['total'], lag_all['sum_lcb'], w_str))
     return 0
 
 
@@ -540,6 +648,8 @@ def compare(args):
     hosts = [h.strip() for h in args.hosts.split(',') if h.strip()] if args.hosts else sorted(ha.keys() & hb.keys())
     if not hosts:
         raise SystemExit('no common hosts between %s and %s' % (args.a, args.b))
+    z = getattr(args, 'z', 2.0)
+    loaded_a, loaded_b = {}, {}
     for host in hosts:
         if host not in ha or host not in hb:
             raise SystemExit('missing results for host %s' % host)
@@ -548,6 +658,8 @@ def compare(args):
         common = [k for k in a['metrics'] if k in b['metrics']]
         if not common:
             raise SystemExit('no common acceptance measurements for %s' % host)
+        loaded_a[host] = a
+        loaded_b[host] = b
         print('=== %s (%s: %d runs, %s %d MHz  vs  %s: %d runs, %s %d MHz) ===' % (
             host, args.a, a['runs'], '/'.join(a['govs']) or '?', a['khz'] // 1000,
             args.b, b['runs'], '/'.join(b['govs']) or '?', b['khz'] // 1000,
@@ -569,6 +681,83 @@ def compare(args):
             print('  %-15s | %+8.2f%% | %+8.2f%% | %+8.2f | %+8.2f%% | %+8.2f%% | %6.2f%% | %s' % (
                 what, an, bn, bn - an, 100 * math.expm1(ar / 100), 100 * math.expm1(br / 100), se, flag,
             ))
+        la = cell_lag_stats(a['metrics'], z=z)
+        lb = cell_lag_stats(b['metrics'], z=z)
+        if la['total'] and lb['total']:
+            wa = la['worst']['what'] if la['worst'] else '-'
+            wb = lb['worst']['what'] if lb['worst'] else '-'
+            print('  MAX LAG vs glibc (z=%.1f): max_lcb %+.2f%% -> %+.2f%% (%+.2f pp), slower %d/%d -> %d/%d, sum_lcb %+.2f%% -> %+.2f%% | worst: %s -> %s' % (
+                z, la['max_lcb'], lb['max_lcb'], lb['max_lcb'] - la['max_lcb'],
+                la['slower'], la['total'], lb['slower'], lb['total'],
+                la['sum_lcb'], lb['sum_lcb'], wa, wb,
+            ))
+    if len(hosts) > 1:
+        fa = fleet_lag_summary(loaded_a, z=z)
+        fb = fleet_lag_summary(loaded_b, z=z)
+        if fa['total'] and fb['total']:
+            print('')
+            print('=== FLEET MAX LAG vs glibc (%d hosts, z=%.1f) ===' % (len(hosts), z))
+            for label, sa, sb in (('all ', fa, fb), ('grid', fa['grid'], fb['grid'])):
+                if not sa['total'] or not sb['total']:
+                    continue
+                wa = ('%s %s' % (sa['worst']['host'], sa['worst']['what'])) if sa['worst'] else '-'
+                wb = ('%s %s' % (sb['worst']['host'], sb['worst']['what'])) if sb['worst'] else '-'
+                print('  %s: max_lcb %+.2f%% -> %+.2f%% (%+.2f pp), slower %d/%d -> %d/%d, sum_lcb %+.2f%% -> %+.2f%% | worst: %s -> %s' % (
+                    label, sa['max_lcb'], sb['max_lcb'], sb['max_lcb'] - sa['max_lcb'],
+                    sa['slower'], sa['total'], sb['slower'], sb['total'],
+                    sa['sum_lcb'], sb['sum_lcb'], wa, wb,
+                ))
+    return 0
+
+
+def lag(args):
+    """Report worst-case (minimax) lag vs glibc across all cells of a tag or fleet."""
+    if args.fleet or not args.tag:
+        dev_dir = str(ROOT / 'dev')
+        if dev_dir not in sys.path:
+            sys.path.insert(0, dev_dir)
+        import rules
+        sys.stdout.write(rules.audit_view(ROOT, fleet_dir=args.fleet_dir or None))
+        return 0
+    ht = _tag_hosts(args.tag)
+    hosts = [h.strip() for h in args.hosts.split(',') if h.strip()] if args.hosts else sorted(ht)
+    if not hosts:
+        raise SystemExit('no hosts found in %s' % args.tag)
+    data = {}
+    for h in hosts:
+        if h not in ht:
+            raise SystemExit('missing results for host %s' % h)
+        data[h] = _load_tag_host(ht[h])
+    fl = fleet_lag_summary(data, z=args.z, kind=args.kind)
+    print('=== MAX LAG vs glibc (%s, z=%.1f, kind=%s) ===' % (args.tag, args.z, args.kind))
+    print('  %-14s | %4s | %8s | %8s | %8s | %8s | %s' % (
+        'host', 'runs', 'slower', 'max_lcb', 'max_raw', 'sum_lcb', 'worst cell',
+    ))
+    print('  ' + '-' * 88)
+    for h, st in sorted(fl['per_host'].items(), key=lambda kv: (-kv[1]['max_lcb'], -kv[1]['max_raw'], kv[0])):
+        w = st['worst']
+        w_str = '%s (raw %+.2f%% ±%.2f%%)' % (w['what'], w['raw'], w['se']) if w else '-'
+        print('  %-14s | %4d | %3d/%-4d | %+7.2f%% | %+7.2f%% | %+7.2f%% | %s' % (
+            h[:14], data[h]['runs'], st['slower'], st['total'], st['max_lcb'], st['max_raw'], st['sum_lcb'], w_str,
+        ))
+    print('  ' + '-' * 88)
+    fw = ('%s %s' % (fl['worst']['host'], fl['worst']['what'])) if fl['worst'] else '-'
+    fr = ('%s %s' % (fl['worst_raw']['host'], fl['worst_raw']['what'])) if fl['worst_raw'] else '-'
+    print('  FLEET MAX LAG: max_lcb=%+.2f%% (%s), max_raw=%+.2f%% (%s), slower=%d/%d, sum_lcb=%+.2f%%' % (
+        fl['max_lcb'], fw, fl['max_raw'], fr, fl['slower'], fl['total'], fl['sum_lcb'],
+    ))
+    slower_rows = [r for r in fl['rows'] if r['slower']]
+    if slower_rows and args.top > 0:
+        print('')
+        print('=== TOP SLOWER CELLS (lcb > 0; %d total, showing top %d) ===' % (len(slower_rows), min(args.top, len(slower_rows))))
+        print('  %3s | %-10s | %-15s | %8s | %8s | %6s | %8s' % ('#', 'host', 'cell', 'lcb', 'raw', 'se', 'net'))
+        print('  ' + '-' * 72)
+        for idx, r in enumerate(slower_rows[:args.top], 1):
+            print('  %3d | %-10s | %-15s | %+7.2f%% | %+7.2f%% | %5.2f%% | %+7.2f%%' % (
+                idx, r['host'][:10], r['what'][:15], r['lcb'], r['raw'], r['se'], r['net'],
+            ))
+    if args.fail_above is not None and fl['max_lcb'] > args.fail_above:
+        return 1
     return 0
 
 
@@ -579,6 +768,7 @@ def main():
     b.add_argument('--out', default='', help='where the bench and its workload go (default .build/lab)')
     b.add_argument('--sysroot', default='', help='unpacked Arch glibc + linux-api-headers sysroot')
     b.add_argument('-I', dest='includes', action='append', default=[], help='extra module search directory or .sk file for strcc.py')
+    b.add_argument('--bootstrap', action='store_true', help='generate capability-prior configs.sk without reading fleet')
     b.add_argument('--workload', action='store_true', help='generate the workload again')
     b.add_argument('--variants', default='', help='JSON file with extra compiler-profile variants for --tune')
     b.add_argument('--profiles', help='use a separate profiles.json for this build')
@@ -588,7 +778,7 @@ def main():
     r.add_argument('--workers', default=LOCAL_WORKERS)
     r.add_argument('--smt', type=int, default=1, help='load SMT siblings too (1=yes, 0=no)')
     r.add_argument('--parallel', type=int, default=1, help='run slots in parallel across physical cores (1=yes, 0=no)')
-    r.add_argument('--only', default='', help='phases: list, validate, aa, trace, grid, accept, accept-prims, accept-derived')
+    r.add_argument('--only', default='', help='phases: list, validate, aa, trace, accept, accept-prims, accept-derived')
     r.add_argument('--slots', default='')
     r.add_argument('--selftest', action='store_true', help="every tournament of the run becomes the slot's own A/A")
     r.add_argument('--verbose', action='store_true')
@@ -601,8 +791,18 @@ def main():
     c.add_argument('a', help='baseline tag or directory')
     c.add_argument('b', help='candidate tag or directory')
     c.add_argument('--hosts', default='', help='comma-separated host filter')
+    c.add_argument('--z', type=float, default=2.0, help='LCB z-score for max-lag summary')
+    lg = sub.add_parser('lag')
+    lg.add_argument('tag', nargs='?', default='', help='tag or directory (omit or pass --fleet for fleet WLS audit)')
+    lg.add_argument('--fleet', action='store_true', help='audit fleet WLS mode agreement and max lag vs glibc')
+    lg.add_argument('--fleet-dir', default='', help='alternate fleet directory for --fleet')
+    lg.add_argument('--hosts', default='', help='comma-separated host filter')
+    lg.add_argument('--z', type=float, default=2.0, help='LCB z-score (default 2.0)')
+    lg.add_argument('--top', type=int, default=25, help='max slower cells to print')
+    lg.add_argument('--kind', choices=('all', 'grid', 'prim', 'trace'), default='all')
+    lg.add_argument('--fail-above', type=float, default=None, help='exit 1 if fleet max_lcb exceeds this percent')
     args = ap.parse_args()
-    return {'build': build, 'run': run, 'report': report, 'solve': solve, 'compare': compare}[args.cmd](args)
+    return {'build': build, 'run': run, 'report': report, 'solve': solve, 'compare': compare, 'lag': lag}[args.cmd](args)
 
 
 if __name__ == '__main__':

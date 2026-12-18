@@ -669,9 +669,13 @@ class LabTest(unittest.TestCase):
         exp_map = src.expected_slots(bits)
 
         def render_run(drop_meta=(), drop_val=False, bad_val=False, extra_slots=(), drop_slots=(),
-                       extra_cand=None, drop_cand=None, drop_t_cand=None, bad_skip=None):
+                       extra_cand=None, drop_cand=None, drop_t_cand=None, bad_skip=None,
+                       meta_overrides=None):
             lines = ['H facts=0x%x config=avx2' % facts]
             meta = {
+                'format_ver': str(objective.FORMAT_VER),
+                'code_sig': objective.compute_code_sig(DEV.parent),
+                'workload_sig': 'a' * 64,
                 'started': '1700000000',
                 'vendor': '0x756e6547:0x49656e69:0x6c65746e',
                 'eax1': '0x000406f1',
@@ -692,6 +696,8 @@ class LabTest(unittest.TestCase):
                 'fzrm': '0',
                 'l3_incl': '1',
             }
+            if meta_overrides:
+                meta.update(meta_overrides)
             for k, v in meta.items():
                 if k not in drop_meta:
                     lines.append('F key=%s value=%s' % (k, v))
@@ -765,12 +771,25 @@ class LabTest(unittest.TestCase):
             expected_slugs=None,
         )
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('l1d_kb',))), 'missing required')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('code_sig',))), 'missing required')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'code_sig': '0' * 64})), 'stale/mismatched code_sig')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'format_ver': '1'})), 'incompatible format_ver')
+        check_fail(
+            lambda p: (
+                (p / 'test-host.txt').write_text(good),
+                (p / 'other-host.txt').write_text(render_run(meta_overrides={'workload_sig': 'b' * 64})),
+            ),
+            'conflicting workload_sig',
+            expected_slugs=None,
+        )
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_val=True)), 'missing validation')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(bad_val=True)), 'failed validation')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(extra_slots=('obsolete_slot',))), 'extra/obsolete slot')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_slots=('chr.23',))), 'missing new slot')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(extra_cand=('memcpy', 'memcpy_old'))), 'extra/obsolete candidate')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_cand=('memcpy', 'memcpy_avx2'))), 'missing new candidate')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_cand=('memcpy', 'memcpy_glibc'))), 'missing new candidate')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_cand=('copy_no.12', 'copy_no_glibc'))), 'missing new candidate')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_t_cand=('copy_no.12', 'copy_no_rep_sse2'))), 'disconnected/incomplete T pairs')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(bad_skip='cmp.15')), 'required slot\\(s\\) skipped')
 
@@ -816,11 +835,52 @@ class LabTest(unittest.TestCase):
             ('intel-xeon-platinum-8370c-gha', 's06'),
         )
 
-        # Import two copies of an existing valid fleet file under a new slug into a temp fleet dir.
-        manifest_paths = fleet_cli.ensure_manifest_files(DEV.parent)
-        sample_xz = next(p for p in manifest_paths if p.name == 'intel-xeon-e5-2690-v4-lab3.txt.xz')
+        # Import two copies of a valid run under a new slug into a temp fleet dir (self-contained, no fleet.json dependency).
+        import lzma
+        src = rules.Sources(DEV.parent)
+        facts = src.bits['SSE42'] | src.bits['AVX2'] | src.bits['ERMS']
+        bits = {name for name, val in src.bits.items() if facts & val}
+        exp_map = src.expected_slots(bits)
+        slines = [
+            'H facts=0x%x config=avx2' % facts,
+            'F key=format_ver value=%d' % objective.FORMAT_VER,
+            'F key=code_sig value=%s' % objective.compute_code_sig(DEV.parent),
+            'F key=workload_sig value=%s' % ('c' * 64),
+            'F key=started value=1700000000',
+            'F key=vendor value=0x756e6547:0x49656e69:0x6c65746e',
+            'F key=eax1 value=0x000406f1',
+            'F key=ecx1 value=0x7ffefbff',
+            'F key=ebx7 value=0x021cbfbb',
+            'F key=ecx7 value=0x00000000',
+            'F key=edx7 value=0x9c000400',
+            'F key=eax7_1 value=0x00000000',
+            'F key=ecx81 value=0x00000121',
+            'F key=eax821 value=0x00000000',
+            'F key=l1d_kb value=32',
+            'F key=l2_kb value=256',
+            'F key=l3_kb value=35840',
+            'F key=l3_sharing value=32',
+            'F key=cache_flags value=0x2',
+            'F key=fsrm value=0',
+            'F key=fsrs value=0',
+            'F key=fzrm value=0',
+            'F key=l3_incl value=1',
+            'V done bad=0',
+        ]
+        for slot, exp in sorted(exp_map.items()):
+            cs = sorted(exp)
+            slines.append('C slot=%s where=class cands=%s' % (slot, ','.join(cs)))
+            if len(cs) >= 2:
+                leader = cs[0]
+                for c in cs[1:]:
+                    slines.append('T slot=%s where=class stage=1 cand=%s leader=%s runs=10 ratio_ppm=1000 se_ppm=100 verdict=slower' % (slot, c, leader))
+                slines.append('W slot=%s where=class winner=%s best=%s ties=- decided=%d challengers=%d' % (slot, leader, leader, len(cs) - 1, len(cs) - 1))
+        sample_bytes = lzma.compress(('\n'.join(slines) + '\n').encode())
+
         with tempfile.TemporaryDirectory() as tmp:
             troot = Path(tmp)
+            sample_xz = troot / 'intel-xeon-e5-2690-v4-lab3.txt.xz'
+            sample_xz.write_bytes(sample_bytes)
             fdir = troot / 'fleet'
             fdir.mkdir()
             shutil.copy2(sample_xz, fdir / sample_xz.name)
@@ -997,6 +1057,117 @@ class LabTest(unittest.TestCase):
         self.assertEqual(fns_no, ['fill_loop_avx2', 'fill_nt_avx2', 'fill_nt_avx2'])
         self.assertEqual(cuts_no[0], 1 << 20)
         self.assertEqual(cuts_no[1], (1 << 64) - 1)
+
+    def test_dual_mode_solver_and_max_lag_metrics(self):
+        import objective
+
+        src = rules.Sources(DEV.parent)
+        code_sig = objective.compute_code_sig(DEV.parent)
+        wl_sig = 'd' * 64
+
+        def make_run_text(facts, meta_extra, glibc_wins=()):
+            bits = {name for name, val in src.bits.items() if facts & val}
+            exp_map = src.expected_slots(bits)
+            meta = {
+                'format_ver': str(objective.FORMAT_VER),
+                'code_sig': code_sig,
+                'workload_sig': wl_sig,
+                'started': '1700000000',
+                'vendor': '0x756e6547:0x49656e69:0x6c65746e',
+                'eax1': '0x000406f1',
+                'ecx1': '0x7ffefbff',
+                'ebx7': '0x021cbfbb',
+                'ecx7': '0x00000000',
+                'edx7': '0x9c000400',
+                'eax7_1': '0x00000000',
+                'ecx81': '0x00000121',
+                'eax821': '0x00000000',
+                'l1d_kb': '32',
+                'l2_kb': '256',
+                'l3_kb': '16384',
+                'l3_sharing': '16',
+                'cache_flags': '0x2',
+                'fsrm': '0',
+                'fsrs': '0',
+                'fzrm': '0',
+                'l3_incl': '1',
+            }
+            meta.update(meta_extra)
+            lines = ['H facts=0x%x config=avx2' % facts]
+            lines += ['F key=%s value=%s' % (k, v) for k, v in meta.items()]
+            lines.append('V done bad=0')
+            gl_set = set(glibc_wins)
+            for slot, exp in sorted(exp_map.items()):
+                cs = sorted(exp)
+                lines.append('C slot=%s where=class cands=%s' % (slot, ','.join(cs)))
+                if len(cs) < 2:
+                    continue
+                gl_c = next((c for c in cs if objective.is_glibc(c)), None)
+                ours_cs = [c for c in cs if not objective.is_glibc(c)]
+                canon = min(ours_cs, key=lambda c: rules.canonical_rank(c, bits, is_param=(slot in src.params), param_name=slot))
+                if slot in gl_set and gl_c is not None:
+                    # Make glibc the tournament leader beating every our kernel by 8% (tests WLS connectedness too!).
+                    for c in ours_cs:
+                        d = 80000 if c == canon else 90000
+                        lines.append('T slot=%s where=class stage=1 cand=%s leader=%s runs=20 ratio_ppm=%d se_ppm=5000 verdict=slower' % (slot, c, gl_c, d))
+                    lines.append('W slot=%s where=class winner=%s best=%s ties=- decided=%d challengers=%d' % (slot, gl_c, gl_c, len(ours_cs), len(ours_cs)))
+                else:
+                    for c in cs:
+                        if c == canon:
+                            continue
+                        d = 60000 if objective.is_glibc(c) else 30000
+                        lines.append('T slot=%s where=class stage=1 cand=%s leader=%s runs=20 ratio_ppm=%d se_ppm=5000 verdict=slower' % (slot, c, canon, d))
+                    lines.append('W slot=%s where=class winner=%s best=%s ties=- decided=%d challengers=%d' % (slot, canon, canon, len(cs) - 1, len(cs) - 1))
+            return '\n'.join(lines) + '\n'
+
+        f_avx2 = src.bits['SSE42'] | src.bits['AVX2'] | src.bits['ERMS']
+        f_zmm = src.bits['SSE42'] | src.bits['AVX2'] | src.bits['AVX512'] | src.bits['ZMM'] | src.bits['ERMS'] | src.bits['AMD']
+
+        # Case 1: Our kernels beat glibc everywhere -> mode=all and mode=ours match with 0 diffs and 0% max_lcb.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / 'h-avx2.txt').write_text(make_run_text(f_avx2, {}))
+            (p / 'h-zmm.txt').write_text(make_run_text(f_zmm, {'vendor': '0x68747541:0x69746e65:0x444d4163', 'eax1': '0x00a10f11', 'l1d_kb': '48', 'l2_kb': '1024', 'l3_incl': '0'}))
+            gap_ok = rules.evaluate_fleet_gap(DEV.parent, fleet_dir=p)
+            self.assertEqual(gap_ok['mode_diffs'], 0)
+            self.assertEqual(gap_ok['glibc_picks'], 0)
+            self.assertEqual(gap_ok['lag_slower'], 0)
+            self.assertEqual(gap_ok['max_lcb'], 0.0)
+            audit_txt = rules.audit_view(DEV.parent, fleet_dir=p)
+            self.assertIn('FLEET MODE AGREEMENT: diffs=0/', audit_txt)
+            self.assertIn('FLEET MAX LAG vs GLIBC:', audit_txt)
+            self.assertIn('FLEET MAX SOLVER REGRET:', audit_txt)
+
+        # Case 2: glibc beats us on copy_ob.9..23 and memcpy -> mode=all chooses glibc, mode=ours stays our kernels.
+        gl_wins = ['memcpy'] + ['copy_ob.%d' % k for k in range(9, 24)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / 'h-avx2.txt').write_text(make_run_text(f_avx2, {}, glibc_wins=gl_wins))
+            (p / 'h-zmm.txt').write_text(make_run_text(f_zmm, {'vendor': '0x68747541:0x69746e65:0x444d4163', 'eax1': '0x00a10f11', 'l1d_kb': '48', 'l2_kb': '1024', 'l3_incl': '0'}, glibc_wins=gl_wins))
+            gap_bad = rules.evaluate_fleet_gap(DEV.parent, fleet_dir=p)
+            self.assertGreater(gap_bad['mode_diffs'], 0)
+            self.assertGreater(gap_bad['glibc_picks'], 0)
+            self.assertGreater(gap_bad['max_lcb'], 5.0)
+            self.assertEqual(gap_bad['model_all']['scalar']['memcpy'].predict(gap_bad['hosts']['h-avx2']), 'memcpy_glibc')
+            self.assertEqual(gap_bad['model_all']['class']['copy_ob'].predict(gap_bad['hosts']['h-avx2'], 12), 'copy_ob_glibc')
+            self.assertFalse(objective.is_glibc(gap_bad['model_ours']['scalar']['memcpy'].predict(gap_bad['hosts']['h-avx2'])))
+            self.assertFalse(objective.is_glibc(gap_bad['model_ours']['class']['copy_ob'].predict(gap_bad['hosts']['h-avx2'], 12)))
+
+        # Case 3: lab.cell_lag_stats suppresses noisy between-run swings and excludes rollups.
+        m = {
+            'geomean': [(5.0, 5.0, 0.1)],         # rollup -> excluded
+            'copy_no': [(4.0, 4.0, 0.1)],         # rollup -> excluded
+            'copy_no.9': [(10.0, 10.0, 0.5), (10.0, 10.0, 0.5)],
+            'prim.strlen': [(18.0, 18.0, 0.5), (-10.0, -10.0, 0.5)],  # huge between-run noise -> NOT slower
+            'fill.12': [(-5.0, -5.0, 0.5), (-5.0, -5.0, 0.5)],
+        }
+        st = lab.cell_lag_stats(m, z=2.0)
+        self.assertEqual(st['total'], 3)
+        self.assertEqual(st['slower'], 1)
+        self.assertEqual(st['worst']['what'], 'copy_no.9')
+        self.assertGreater(st['max_lcb'], 9.0)
+        st_grid = lab.cell_lag_stats(m, z=2.0, kind='grid')
+        self.assertEqual(st_grid['total'], 2)
 
     def test_must_tail_enforcement(self):
         from opt import codegen, module as opt_module, pipeline, source as opt_source
@@ -1783,11 +1954,21 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
 
 
 class BenchBinaryTest(unittest.TestCase):
+    @staticmethod
+    def _bench_dir():
+        root = DEV.parent
+        cands = [root / '.build/lab', root / '.build/lab_probe']
+        for d in cands:
+            ns = d / 'names.c'
+            if (d / 'bench').exists() and ns.exists() and 'bench_code_sig' in ns.read_text():
+                return d
+        return None
+
     def test_bench_binary_layout_and_jcc_invariants(self):
-        bench = DEV.parent / '.build/lab/bench'
-        if not bench.exists():
+        bdir = self._bench_dir()
+        if bdir is None:
             self.skipTest('lab bench not built yet')
-        info = lab.verify_bench_binary(bench)
+        info = lab.verify_bench_binary(bdir / 'bench')
         secs, syms = info['sections'], info['symbols']
         # .text.libc must be pinned ahead of .text on a 4 KiB page.
         self.assertEqual(secs['.text.libc'][0] % 4096, 0)
@@ -1801,15 +1982,16 @@ class BenchBinaryTest(unittest.TestCase):
 
     def test_bench_binary_shift_invariance(self):
         root = DEV.parent
+        bdir = self._bench_dir()
         sysroot = root / '.build/lab/sysroot'
-        archive = root / '.build/lab/libstr.a'
-        names_src = root / '.build/lab/names.c'
-        if not (sysroot.exists() and archive.exists() and names_src.exists()):
+        if bdir is None or not sysroot.exists():
             self.skipTest('lab sysroot/archive/names.c not built yet')
+        archive = bdir / 'libstr.a'
+        names_src = bdir / 'names.c'
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            flags = ['-I', root, '-I', root / '.build/lab', '-D', 'STR_TEST']
+            flags = ['-I', root, '-I', bdir, '-D', 'STR_TEST']
             bench_c = DEV / 'lab/bench.c'
 
             # 1. Baseline link.

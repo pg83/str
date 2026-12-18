@@ -35,7 +35,12 @@ SK_SOURCES = [*build.glob("$(S)/*.sk")]
 
 RULES_SOURCES = [
     *SK_SOURCES,
-    "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/bench.c",
+    "$(S)/dev/phases.json", "$(S)/dev/profiles.json", "$(S)/dev/strcc.py",
+    "$(S)/dev/encode.py", "$(S)/dev/x86.py", "$(S)/dev/elf.py",
+    "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/str_abi.h",
+    "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
+    "$(S)/dev/lab/arch.py", "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py",
+    "$(S)/dev/lab/real_calls.bin.xz",
     *build.glob("$(S)/dev/opt/*.py"),
     *(node.outputs[0] for node in fleet_files.values()),
 ]
@@ -43,16 +48,16 @@ RULES_SOURCES = [
 SOURCES = [*SK_SOURCES, "$(S)/dev/phases.json", "$(S)/dev/profiles.json", "$(S)/dev/strcc.py",
            "$(S)/dev/encode.py", "$(S)/dev/x86.py", *build.glob("$(S)/dev/opt/*.py")]
 
+_configs_cmd = ["python3", "$(S)/dev/rules.py", "-o", "$(B)/configs.sk"]
+if fleet_files:
+    _configs_cmd += ["--fleet-files", *(node.outputs[0] for node in fleet_files.values())]
+
 configs = command(
     name="configs",
     deps=[*fleet_files.values()],
     inputs=RULES_SOURCES,
     outputs=["$(B)/configs.sk"],
-    cmd=[
-        "python3", "$(S)/dev/rules.py",
-        "-o", "$(B)/configs.sk",
-        "--fleet-files", *(node.outputs[0] for node in fleet_files.values()),
-    ],
+    cmd=_configs_cmd,
     descr="GN",
     color="yellow",
 )
@@ -113,10 +118,35 @@ lab = command(
     inputs=[
         *SOURCES, "$(B)/configs.sk", "$(B)/lab/sysroot",
         "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
-        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz",
+        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/arch.py",
+        "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz",
     ],
     outputs=["$(B)/lab/bench", "$(B)/lab/workload.bin", "$(B)/lab/libstr.a", "$(B)/lab/names.c"],
     cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--sysroot", "$(B)/lab/sysroot", "-I", "$(B)/configs.sk", "--out", "$(B)/lab"],
+    descr="LB",
+    color="magenta",
+)
+
+configs_bootstrap = command(
+    name="configs_bootstrap",
+    inputs=[*SK_SOURCES, "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", *build.glob("$(S)/dev/opt/*.py")],
+    outputs=["$(B)/lab_probe/configs.sk"],
+    cmd=["python3", "$(S)/dev/rules.py", "--bootstrap", "-o", "$(B)/lab_probe/configs.sk"],
+    descr="GN",
+    color="yellow",
+)
+
+lab_probe = command(
+    name="lab_probe",
+    deps=[configs_bootstrap, lab_sysroot],
+    inputs=[
+        *SOURCES, "$(B)/lab_probe/configs.sk", "$(B)/lab/sysroot",
+        "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
+        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/arch.py",
+        "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz",
+    ],
+    outputs=["$(B)/lab_probe/bench", "$(B)/lab_probe/workload.bin", "$(B)/lab_probe/libstr.a", "$(B)/lab_probe/names.c"],
+    cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--sysroot", "$(B)/lab/sysroot", "-I", "$(B)/lab_probe/configs.sk", "--out", "$(B)/lab_probe"],
     descr="LB",
     color="magenta",
 )

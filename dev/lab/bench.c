@@ -147,6 +147,9 @@ struct named {
 extern const unsigned long names_anchor;
 extern const struct named names[];
 extern const unsigned names_count;
+extern const unsigned bench_format_ver;
+extern const char bench_code_sig[];
+extern const char bench_workload_sig[];
 
 enum { WORK_TRACE, WORK_CLASS, WORK_STAND };
 enum { SLOT_NONE, SLOT_SCALAR, SLOT_CLASS, SLOT_VALUE };
@@ -544,6 +547,110 @@ static int count_smt_cpus(void) {
 
 /* ---- the workload ---- */
 
+static char loaded_workload_sig[65];
+
+static inline uint32_t sha_rotr(uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+static void sha256_block(uint32_t st[8], const uint8_t blk[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+    };
+    uint32_t w[64];
+
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
+               ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
+    }
+
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = sha_rotr(w[i - 15], 7) ^ sha_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = sha_rotr(w[i - 2], 17) ^ sha_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint32_t a = st[0], b = st[1], c = st[2], d = st[3], e = st[4], f = st[5], g = st[6], h = st[7];
+
+    for (int i = 0; i < 64; i++) {
+        uint32_t s1 = sha_rotr(e, 6) ^ sha_rotr(e, 11) ^ sha_rotr(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + s1 + ch + k[i] + w[i];
+        uint32_t s0 = sha_rotr(a, 2) ^ sha_rotr(a, 13) ^ sha_rotr(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+
+    st[0] += a;
+    st[1] += b;
+    st[2] += c;
+    st[3] += d;
+    st[4] += e;
+    st[5] += f;
+    st[6] += g;
+    st[7] += h;
+}
+
+static void sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
+    uint32_t st[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    size_t off = 0;
+
+    while (off + 64 <= len) {
+        sha256_block(st, data + off);
+        off += 64;
+    }
+
+    uint8_t tail[128];
+    size_t rem = len - off;
+    memset(tail, 0, sizeof tail);
+
+    if (rem) {
+        memcpy(tail, data + off, rem);
+    }
+
+    tail[rem] = 0x80;
+    size_t total = (rem < 56) ? 64 : 128;
+    uint64_t bits = (uint64_t)len * 8;
+
+    for (int i = 0; i < 8; i++) {
+        tail[total - 1 - i] = (uint8_t)(bits >> (i * 8));
+    }
+
+    sha256_block(st, tail);
+
+    if (total == 128) {
+        sha256_block(st, tail + 64);
+    }
+
+    static const char hex[] = "0123456789abcdef";
+
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 8; j++) {
+            out_hex[i * 8 + j] = hex[(st[i] >> (28 - j * 4)) & 0xf];
+        }
+    }
+
+    out_hex[64] = 0;
+}
+
 static void load_workload(const char *path) {
     int fd = open(path, O_RDONLY);
     struct stat st;
@@ -563,6 +670,12 @@ static void load_workload(const char *path) {
     }
 
     close(fd);
+    sha256_hex(base, (size_t)st.st_size, loaded_workload_sig);
+
+    if (bench_workload_sig[0] && strcmp(loaded_workload_sig, bench_workload_sig)) {
+        fprintf(stderr, "%s: workload sha256 mismatch (bench built for %s, got %s)\n", path, bench_workload_sig, loaded_workload_sig);
+        exit(2);
+    }
 
     if (memcmp(base, "STRL", 4) || *(const uint32_t *)(base + 4) != 3) {
         fprintf(stderr, "%s: not a workload of version 3\n", path);
@@ -2174,7 +2287,7 @@ static int tournament(const char *slot, const char *where, const struct spec *ba
 
 /* ---- simultaneous random-table OLS search with epoch-SE & pruning (mix / str_long) ---- */
 
-enum { DOE_MAX_SLOTS = 16, DOE_MAX_DIM = 96, DOE_MAX_M = 160, DOE_MAX_EPOCHS = 24, DOE_MAX_ROUNDS = 4 };
+enum { DOE_MAX_SLOTS = 16, DOE_MAX_DIM = 128, DOE_MAX_M = 256, DOE_MAX_EPOCHS = 24, DOE_MAX_ROUNDS = 4 };
 
 struct doe_slot {
     char name[64];
@@ -2897,37 +3010,165 @@ static void run_parallel_phase(int nslots, void (*run_one)(void *ctx, int idx), 
     }
 }
 
+/* ---- glibc candidate adapters (libc.a IFUNCs adapted to str_table ABIs) ---- */
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_memcpy(void *d, const void *s, size_t n) {
+    return memcpy(d, s, n);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_memmove(void *d, const void *s, size_t n) {
+    return memmove(d, s, n);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_memset(void *d, int c, size_t n) {
+    return memset(d, c, n);
+}
+
+static __attribute__((noinline, aligned(64))) int glibc_w_memcmp(const void *a, const void *b, size_t n) {
+    return memcmp(a, b, n);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strlen(const char *s) {
+    return strlen(s);
+}
+
+static __attribute__((noinline, aligned(64))) char *glibc_w_strcpy(char *d, const char *s) {
+    return strcpy(d, s);
+}
+
+static __attribute__((noinline, aligned(64))) char *glibc_w_strcat(char *d, const char *s) {
+    return strcat(d, s);
+}
+
+static __attribute__((noinline, aligned(64))) int glibc_w_strcmp(const char *a, const char *b) {
+    return strcmp(a, b);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strspn(const char *s, const char *set) {
+    return strspn(s, set);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strcspn(const char *s, const char *set) {
+    return strcspn(s, set);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_memchr(const void *s, int c, size_t n) {
+    return memchr(s, c, n);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strnlen(const char *s, size_t n) {
+    return strnlen(s, n);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strlen_tail(const u8 *a, const u8 *s) {
+    return (size_t)(a - s) + strlen((const char *)a);
+}
+
+static __attribute__((noinline, aligned(64))) int glibc_w_strcmp_tail(const u8 *a, const u8 *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_strcpy_long(u8 *d, const u8 *s, const u8 *a) {
+    (void)a;
+    return strcpy((char *)d, (const char *)s);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strnlen_large(const u8 *s, const u8 *from, size_t n) {
+    size_t off = (size_t)(from - s);
+    return off + strnlen((const char *)from, n - off);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strspn_1(const u8 *from, const u8 *s, u8 c) {
+    char set[2] = {(char)c, 0};
+    return (size_t)(from - s) + strspn((const char *)from, set);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strspn_2(const u8 *from, const u8 *s, u8 c0, u8 c1) {
+    char set[3] = {(char)c0, (char)c1, 0};
+    return (size_t)(from - s) + strspn((const char *)from, set);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strcspn_1(const u8 *from, const u8 *s, u8 c) {
+    char set[2] = {(char)c, 0};
+    return (size_t)(from - s) + strcspn((const char *)from, set);
+}
+
+static __attribute__((noinline, aligned(64))) size_t glibc_w_strcspn_2(const u8 *from, const u8 *s, u8 c0, u8 c1) {
+    char set[3] = {(char)c0, (char)c1, 0};
+    return (size_t)(from - s) + strcspn((const char *)from, set);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_copy_no(u8 *d, const u8 *s, size_t n) {
+    return memcpy(d, s, n);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_copy_of(u8 *d, const u8 *s, size_t n) {
+    return memmove(d, s, n);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_copy_ob(u8 *d, const u8 *s, size_t n) {
+    return memmove(d, s, n);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_fill(u8 *d, int c, size_t n) {
+    return memset(d, c, n);
+}
+
+static __attribute__((noinline, aligned(64))) int glibc_w_cmp(const u8 *a, const u8 *b, size_t n) {
+    return memcmp(a, b, n);
+}
+
+static __attribute__((noinline, aligned(64))) void *glibc_w_chr(const u8 *s, u8 c, size_t n) {
+    return memchr(s, (int)c, n);
+}
+
 /* ---- the slots and their candidates ---- */
 
 struct scalar_slot {
     const char *name;
     unsigned off;
+    const char *glibc_name;
+    void *glibc_fn;
 };
 
 static const struct scalar_slot scalars[] = {
-    {"memcpy", offsetof(struct str_table, memcpy)},
-    {"memmove", offsetof(struct str_table, memmove)},
-    {"memset", offsetof(struct str_table, memset)},
-    {"memcmp", offsetof(struct str_table, memcmp)},
-    {"strlen", offsetof(struct str_table, strlen)},
-    {"strcpy", offsetof(struct str_table, strcpy)},
-    {"strcat", offsetof(struct str_table, strcat)},
-    {"strcmp", offsetof(struct str_table, strcmp)},
-    {"strspn", offsetof(struct str_table, strspn)},
-    {"strcspn", offsetof(struct str_table, strcspn)},
-    {"memchr", offsetof(struct str_table, memchr)},
-    {"strnlen", offsetof(struct str_table, strnlen)},
-    {"strlen_tail", offsetof(struct str_table, strlen_tail)},
-    {"strcmp_tail", offsetof(struct str_table, strcmp_tail)},
-    {"strcpy_long", offsetof(struct str_table, strcpy_long)},
-    {"strnlen_large", offsetof(struct str_table, strnlen_large)},
-    {"strspn_1", offsetof(struct str_table, strspn_1)},
-    {"strspn_2", offsetof(struct str_table, strspn_2)},
-    {"strcspn_1", offsetof(struct str_table, strcspn_1)},
-    {"strcspn_2", offsetof(struct str_table, strcspn_2)},
+    {"memcpy", offsetof(struct str_table, memcpy), "memcpy_glibc", (void *)glibc_w_memcpy},
+    {"memmove", offsetof(struct str_table, memmove), "memmove_glibc", (void *)glibc_w_memmove},
+    {"memset", offsetof(struct str_table, memset), "memset_glibc", (void *)glibc_w_memset},
+    {"memcmp", offsetof(struct str_table, memcmp), "memcmp_glibc", (void *)glibc_w_memcmp},
+    {"strlen", offsetof(struct str_table, strlen), "strlen_glibc", (void *)glibc_w_strlen},
+    {"strcpy", offsetof(struct str_table, strcpy), "strcpy_glibc", (void *)glibc_w_strcpy},
+    {"strcat", offsetof(struct str_table, strcat), "strcat_glibc", (void *)glibc_w_strcat},
+    {"strcmp", offsetof(struct str_table, strcmp), "strcmp_glibc", (void *)glibc_w_strcmp},
+    {"strspn", offsetof(struct str_table, strspn), "strspn_glibc", (void *)glibc_w_strspn},
+    {"strcspn", offsetof(struct str_table, strcspn), "strcspn_glibc", (void *)glibc_w_strcspn},
+    {"memchr", offsetof(struct str_table, memchr), "memchr_glibc", (void *)glibc_w_memchr},
+    {"strnlen", offsetof(struct str_table, strnlen), "strnlen_glibc", (void *)glibc_w_strnlen},
+    {"strlen_tail", offsetof(struct str_table, strlen_tail), "strlen_tail_glibc", (void *)glibc_w_strlen_tail},
+    {"strcmp_tail", offsetof(struct str_table, strcmp_tail), "strcmp_tail_glibc", (void *)glibc_w_strcmp_tail},
+    {"strcpy_long", offsetof(struct str_table, strcpy_long), "strcpy_long_glibc", (void *)glibc_w_strcpy_long},
+    {"strnlen_large", offsetof(struct str_table, strnlen_large), "strnlen_large_glibc", (void *)glibc_w_strnlen_large},
+    {"strspn_1", offsetof(struct str_table, strspn_1), "strspn_1_glibc", (void *)glibc_w_strspn_1},
+    {"strspn_2", offsetof(struct str_table, strspn_2), "strspn_2_glibc", (void *)glibc_w_strspn_2},
+    {"strcspn_1", offsetof(struct str_table, strcspn_1), "strcspn_1_glibc", (void *)glibc_w_strcspn_1},
+    {"strcspn_2", offsetof(struct str_table, strcspn_2), "strcspn_2_glibc", (void *)glibc_w_strcspn_2},
 };
 
-static const struct scalar_slot values[] = {
+static const char *const family_glibc_names[6] = {
+    "copy_no_glibc", "copy_of_glibc", "copy_ob_glibc", "fill_glibc", "cmp_glibc", "chr_glibc",
+};
+
+static void *const family_glibc_fns[6] = {
+    (void *)glibc_w_copy_no, (void *)glibc_w_copy_of, (void *)glibc_w_copy_ob,
+    (void *)glibc_w_fill, (void *)glibc_w_cmp, (void *)glibc_w_chr,
+};
+
+struct value_slot {
+    const char *name;
+    unsigned off;
+};
+
+static const struct value_slot values[] = {
     {"scan_tables", offsetof(struct str_table, scan_tables)},
 };
 
@@ -3078,6 +3319,14 @@ static int scalar_candidates(unsigned off, unsigned host, struct cand *into) {
 
     n = filter_jcc(into, n, host);
     order_cands(into, n);
+
+    for (unsigned i = 0; i < sizeof scalars / sizeof scalars[0]; i++) {
+        if (scalars[i].off == off && scalars[i].glibc_fn) {
+            n = add_cand(into, n, scalars[i].glibc_name, scalars[i].glibc_fn);
+            break;
+        }
+    }
+
     return n;
 }
 
@@ -3100,8 +3349,13 @@ static int class_candidates(int family, int cls, unsigned host, struct cand *int
         n = add_cand(into, n, k->name, fn);
     }
 
+    if (!n) {
+        return 0;
+    }
+
     n = filter_jcc(into, n, host);
     order_cands(into, n);
+    n = add_cand(into, n, family_glibc_names[family], family_glibc_fns[family]);
     return n;
 }
 
@@ -3474,7 +3728,7 @@ static void phase_trace(unsigned host, char **only, int nonly) {
         tasks[j] = tmp;
     }
 
-    run_parallel_phase(ntasks, run_slot_task, tasks, BG_OURS);
+    run_parallel_phase(ntasks, run_slot_task, tasks, BG_ACCEPT);
 }
 
 static void phase_tune(unsigned host, char **only, int nonly) {
@@ -3714,6 +3968,16 @@ static void phase_validate(unsigned host) {
             if (!ok || verbose) {
                 out("V kernel=%s class=%d %s", k->name, classes[c], ok ? "ok" : "WRONG");
             }
+        }
+    }
+
+    for (int family = 0; family < 6; family++) {
+        uint64_t rng = seed_of(family_glibc_names[family]);
+        int ok = check_class(family, CHECK_CLASS, family_glibc_fns[family], &rng);
+        bad += !ok;
+
+        if (!ok || verbose) {
+            out("V kernel=%s class=%d %s", family_glibc_names[family], CHECK_CLASS, ok ? "ok" : "WRONG");
         }
     }
 
@@ -4579,6 +4843,9 @@ static void report_host(void) {
         hfacts, config->name, measured_cpu, phys_count, nsmt, total_loaders, use_parallel, wl.calls, TRACE_ITERS, CLASS_BYTES, wl.nsegs,
         wl.records - wl.calls);
     char gov[64], mhz[64], cpu_list[1024];
+    out("F key=format_ver value=%u", bench_format_ver);
+    out("F key=code_sig value=%s", bench_code_sig);
+    out("F key=workload_sig value=%s", loaded_workload_sig);
     out("F key=started value=%lld", (long long)time(0));
     out("F key=vendor value=0x%08x:0x%08x:0x%08x", cp.vendor_ebx, cp.vendor_edx, cp.vendor_ecx);
     out("F key=eax1 value=0x%08x", cp.eax1);
@@ -4898,7 +5165,7 @@ int main(int argc, char **argv) {
 
     if (!do_list && !do_validate && !do_trace && !do_accept && !do_accept_prims && !do_accept_derived && !do_accept_cold &&
         !do_diagnose && !do_aa && !do_tune && !probe) {
-        do_validate = do_trace = do_accept = 1;
+        do_validate = do_trace = 1;
     }
 
     report_host();

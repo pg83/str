@@ -2,22 +2,13 @@ name: Fleet Probe
 
 on:
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'Bench phases to run on each runner'
-        type: choice
-        default: trace
-        options:
-          - trace
-          - accept
-          - validate
 
 permissions:
   contents: read
 
 jobs:
   build-bench:
-    name: Build static bench
+    name: Build static probe bench
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,18 +20,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang lld llvm zstd xz-utils
 
-      - name: Build lab bench and verify binary invariants
+      - name: Build probe bench and verify binary invariants
         run: |
-          ./build -j"$(nproc)" lab
-          PYTHONPATH=dev python3 -m unittest test_regressions.BenchBinaryTest -v
+          ./build -j"$(nproc)" lab_probe
+          python3 -c "import sys; sys.path.insert(0, 'dev/lab'); import lab; lab.verify_bench_binary('.build/lab_probe/bench')"
 
       - name: Upload bench binary and workload
         uses: actions/upload-artifact@v4
         with:
           name: lab-bench
           path: |
-            .build/lab/bench
-            .build/lab/workload.bin
+            .build/lab_probe/bench
+            .build/lab_probe/workload.bin
           retention-days: 1
 
   probe:
@@ -73,9 +64,9 @@ jobs:
           - slot: s10
             os: ubuntu-24.04
           - slot: s11
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - slot: s12
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - slot: s13
             os: ubuntu-22.04
           - slot: s14
@@ -84,6 +75,14 @@ jobs:
             os: ubuntu-22.04
           - slot: s16
             os: ubuntu-22.04
+          - slot: s17
+            os: ubuntu-22.04
+          - slot: s18
+            os: ubuntu-22.04
+          - slot: s19
+            os: ubuntu-22.04
+          - slot: s20
+            os: ubuntu-22.04
     steps:
       - name: Download bench binary and workload
         uses: actions/download-artifact@v4
@@ -91,9 +90,8 @@ jobs:
           name: lab-bench
           path: bench-run
 
-      - name: Run bench on runner CPU
+      - name: Run canonical unified bench on runner CPU
         env:
-          PROBE_MODE: ${{ inputs.mode }}
           PROBE_SLOT: ${{ matrix.slot }}
           PROBE_OS: ${{ matrix.os }}
         run: |
@@ -107,19 +105,12 @@ jobs:
           echo "=== slot=$PROBE_SLOT os=$PROBE_OS nproc=$(nproc) model=$MODEL slug=$SLUG ==="
           lscpu | grep -E 'Model name|Vendor|Family|Model:|Stepping|CPU\(s\)|Thread|Core|L1d|L2|L3|Flags' || true
 
-          ARGS=(--workload workload.bin --cpu 0 --workers auto --smt 1 --parallel 1 --validate)
-          case "$PROBE_MODE" in
-            validate) ;;
-            accept)   ARGS+=(--accept --accept-prims) ;;
-            trace)    ARGS+=(--trace --accept --accept-prims) ;;
-          esac
-
-          ./bench "${ARGS[@]}" > out.txt
+          ./bench --workload workload.bin --cpu 0 --workers auto --smt 1 --parallel 1 --validate --trace > out.txt
           grep -q '^V done bad=0$' out.txt || { echo "VALIDATION FAILED"; tail -n 40 out.txt; exit 1; }
 
           mkdir -p out
-          printf 'slot=%s\nos=%s\nmodel=%s\nslug=%s\nmode=%s\n' \
-            "$PROBE_SLOT" "$PROBE_OS" "$MODEL" "$SLUG" "$PROBE_MODE" > "out/${PROBE_SLOT}.meta"
+          printf 'slot=%s\nos=%s\nmodel=%s\nslug=%s\n' \
+            "$PROBE_SLOT" "$PROBE_OS" "$MODEL" "$SLUG" > "out/${PROBE_SLOT}.meta"
           xz -9e -c out.txt > "out/${SLUG}-gha.${PROBE_SLOT}.txt.xz"
           ls -lh out/
 
@@ -164,40 +155,44 @@ jobs:
               xz = xzs[0]
               text = lzma.decompress(xz.read_bytes()).decode('utf-8', 'replace')
               h = {}
+              fmeta = {}
               v_bad = '?'
               stolen = 0
-              acc = {}
+              n_slots = 0
+              gl_best = 0
               for ln in text.splitlines():
                   if ln.startswith('H '):
                       h = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
+                  elif ln.startswith('F '):
+                      kv = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
+                      if 'key' in kv and 'value' in kv:
+                          fmeta[kv['key']] = kv['value']
                   elif ln.startswith('V done '):
                       kv = dict(p.split('=', 1) for p in ln.split()[2:] if '=' in p)
                       v_bad = kv.get('bad', '?')
                   elif ln.startswith('PB phase=all '):
                       kv = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
                       stolen = int(kv.get('stolen_ppm', '0'))
-                  elif ln.startswith('A '):
+                  elif ln.startswith('W '):
                       kv = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
-                      acc[kv['what']] = int(kv['ratio_ppm']) / 1e4
-              rows.append((meta, xz, h, v_bad, stolen, acc))
-
-          def fmt(acc, k):
-              return f'{acc[k]:+.2f}%' if k in acc else '—'
+                      n_slots += 1
+                      if kv.get('best', '').endswith('_glibc'):
+                          gl_best += 1
+              rows.append((meta, xz, h, fmeta, v_bad, stolen, n_slots, gl_best))
 
           lines = [
               '## GitHub Actions Fleet Probe Summary',
               '',
-              '| Slot | OS | CPU Model | Config (`facts`) | `V bad` | `stolen` | `geomean` | `mix` | `str_long` | `copy_no` | `fill` | `cmp` | `chr` | `emu` | `real` |',
-              '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+              '| Slot | OS | CPU Model | Config (`facts`) | `V bad` | `stolen` | `slots` | `glibc best` | `code_sig` |',
+              '|---|---|---|---|---:|---:|---:|---:|---|',
           ]
           by_cpu = collections.defaultdict(list)
-          for meta, xz, h, v_bad, stolen, acc in rows:
+          for meta, xz, h, fmeta, v_bad, stolen, n_slots, gl_best in rows:
               cfg = f"{h.get('config', '?')} (`{h.get('facts', '?')}`)"
+              csig = f"`{fmeta.get('code_sig', '?')[:10]}`"
               lines.append(
                   f"| {meta['slot']} | {meta['os']} | {meta['model']} | {cfg} | {v_bad} | {stolen/1e4:.1f}% "
-                  f"| {fmt(acc, 'geomean')} | {fmt(acc, 'mix')} | {fmt(acc, 'str_long')} "
-                  f"| {fmt(acc, 'copy_no')} | {fmt(acc, 'fill')} | {fmt(acc, 'cmp')} | {fmt(acc, 'chr')} "
-                  f"| {fmt(acc, 'emu')} | {fmt(acc, 'real')} |"
+                  f"| {n_slots} | {gl_best} | {csig} |"
               )
               if v_bad == '0':
                   by_cpu[(meta['slug'], h.get('facts', ''))].append((meta, xz, stolen))

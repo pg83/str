@@ -241,7 +241,7 @@ def main():
     ap.add_argument('--tag', required=True, type=tag_name)
     ap.add_argument('--hosts', default=','.join(HOSTS))
     ap.add_argument('--runs', type=int, default=1)
-    ap.add_argument('--only', default='', help='comma-separated phases (default: full validate,trace,accept)')
+    ap.add_argument('--only', default='', help='comma-separated phases (default: canonical validate,trace)')
     ap.add_argument('--slots', default='')
     ap.add_argument('--workers', default='auto')
     ap.add_argument('--smt', type=int, default=1)
@@ -251,13 +251,25 @@ def main():
     ap.add_argument('--cold', action='store_true', help='8 call-sites + 32 KB L1I/DSB/BTB churn between calls')
     ap.add_argument('--clock', choices=('hold', 'free'), default='hold')
     ap.add_argument('--save-fleet', action='store_true', help='upload validated outputs to view.homelab.cam and update dev/lab/fleet.json')
-    ap.add_argument('--binary', type=Path, default=BUILD / 'bench')
-    ap.add_argument('--workload', type=Path, default=BUILD / 'workload.bin')
+    ap.add_argument('--binary', type=Path, default=None)
+    ap.add_argument('--workload', type=Path, default=None)
     args = ap.parse_args()
 
-    binary, workload = args.binary.resolve(), args.workload.resolve()
+    if args.save_fleet:
+        for flag, val in (
+            ('--only', args.only), ('--slots', args.slots), ('--selftest', args.selftest),
+            ('--diverse', args.diverse), ('--cold', args.cold),
+        ):
+            if val:
+                ap.error('--save-fleet forbids %s (fleet runs always execute canonical --validate --trace)' % flag)
+        args.only = 'validate,trace'
+
+    default_dir = (ROOT / '.build/lab_probe') if (args.save_fleet and (ROOT / '.build/lab_probe/bench').exists()) else BUILD
+    binary = (args.binary or (default_dir / 'bench')).resolve()
+    workload = (args.workload or (default_dir / 'workload.bin')).resolve()
     if not binary.exists() or not workload.exists():
-        raise SystemExit('missing %s or %s: run "./build lab" first' % (binary, workload))
+        hint = './build lab_probe' if args.save_fleet else './build lab'
+        raise SystemExit('missing %s or %s: run "%s" first' % (binary, workload, hint))
 
     commit = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
     dirty = bool(subprocess.run(['git', '-C', str(ROOT), 'status', '--short'], capture_output=True, text=True).stdout.strip())

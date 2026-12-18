@@ -25,13 +25,14 @@ Architecture:
       masks and ISA-tier ladders -- unseen CPUs can never execute illegal ISA.
 
 Usage:
-    python3 dev/rules.py                     # print configs.sk to stdout
+    python3 dev/rules.py                     # print configs.sk to stdout (mode=ours)
     python3 dev/rules.py .build/configs.sk   # write configs.sk
     python3 dev/rules.py --bootstrap OUT     # emit capability-prior configs.sk without fleet
+    python3 dev/rules.py --mode all --smooth # inspect solver built on all kernels (ours + glibc)
     python3 dev/rules.py --why               # Tikhonov weights, regimes, in-sample, LOMO & LOAO-CV
     python3 dev/rules.py --raw               # ANSI 1-char-per-bucket map of raw fleet winners
     python3 dev/rules.py --smooth            # predicted 3-regime curves per host & family
-    python3 dev/rules.py --audit             # audit model vs raw WLS LCB & scalar anomalies
+    python3 dev/rules.py --audit             # mode agreement (all vs ours), max lag vs glibc & oracle audit
     python3 dev/rules.py --fleet DIR ...     # use an alternate fleet directory
 """
 import argparse
@@ -123,9 +124,10 @@ MODE_NEEDS = {
     'nt': frozenset(),
     'nt2': frozenset({'AVX2'}),
     'w256': frozenset(),
-    'w512': frozenset(),
+    'w512': frozenset({'AVX512'}),
+    'glibc': frozenset(),
 }
-MODE_PRIOR_RANK = {'loop': 0, 'w512': 0, 'w256': 1, 'rep': 2, 'nt': 3, 'nt2': 4}
+MODE_PRIOR_RANK = {'loop': 0, 'w512': 0, 'w256': 1, 'rep': 2, 'nt': 3, 'nt2': 4, 'glibc': 5}
 
 # ANSI colors for --raw / --smooth terminal views (1 char per bucket, no emoji).
 ANSI_RESET = '\033[0m'
@@ -137,6 +139,7 @@ ANSI_COLORS = {
     'evex': '\033[32;1m',
     'evex512': '\033[35;1m',
     'rep': '\033[33;1m',
+    'glibc': '\033[31;1m',
 }
 
 # Standard synthetic cache grid used for bundle-fixed verification (superset of check_dispatch.py).
@@ -155,6 +158,8 @@ VERIFY_CACHES = (
 
 def kernel_mode(fam, name):
     """Extract orthogonal algorithm mode from a size-class kernel name."""
+    if objective.is_glibc(name):
+        return 'glibc'
     if fam in ('cmp', 'chr'):
         return 'w512' if name.endswith('_evex512') else 'w256'
     if '_rep' in name:
@@ -167,6 +172,8 @@ def kernel_mode(fam, name):
 
 
 def isa_of_kernel(name):
+    if objective.is_glibc(name):
+        return 'glibc'
     base = name[:-6] if name.endswith('_flags') else name
     for u in reversed(UNIT_ORDER):
         if base.endswith('_' + u):
@@ -177,17 +184,22 @@ def isa_of_kernel(name):
 
 
 def canonical_rank(cand, known_bits=frozenset(), is_param=False, param_name=None):
-    """Domain canonical preference: highest legal ISA (base_needs enforces ZMM), non-flags, non-nt."""
+    """Domain canonical preference: highest legal ISA (base_needs enforces ZMM), non-flags, non-nt, non-glibc."""
     if is_param:
         default = SETTING_DEFAULTS.get(param_name, '4096')
         return (cand != default, 0 if cand == str(objective.NEVER) else 1, int(cand))
     u = isa_of_kernel(cand)
+    is_gl = 1 if objective.is_glibc(cand) else 0
     is_rep = 1 if '_rep' in cand else 0
     is_nt = 1 if ('_nt_' in cand or '_nt2_' in cand) else 0
     is_flags = 1 if cand.endswith('_flags') else 0
-    order = ('evex512', 'evex', 'avx2', 'sse42', 'sse2', 'rep')
+    order = ('evex512', 'evex', 'avx2', 'sse42', 'sse2', 'rep', 'glibc')
     u_rank = order.index(u) if u in order else 99
-    return (is_rep, is_nt, u_rank, is_flags, len(cand), cand)
+    return (is_gl, is_rep, is_nt, u_rank, is_flags, len(cand), cand)
+
+
+def _with_jcc(name, jcc):
+    return (name + '_jcc') if (jcc and not objective.is_glibc(name)) else name
 
 
 class Sources:
@@ -274,12 +286,13 @@ class Sources:
             self.class_from, self.class_to = int(m.group(1)), int(m.group(2))
 
     def expected_slots(self, host_bits):
-        """Exact mapping slot -> set of expected base candidate names for a host CPUID bitset."""
+        """Exact mapping slot -> set of expected base candidate names (ours + glibc) for a host CPUID bitset."""
         bits = frozenset(host_bits)
         exp = {}
         for s in self.slots:
             cs = {objective.strip_jcc(c) for c in self.candidates[s] if set(UNITS[self.unit[c]]) <= bits}
             if cs:
+                cs.add(s + objective.GLIBC_SUFFIX)
                 exp[s] = cs
         for p in self.params:
             exp[p] = set(SETTINGS[p])
@@ -291,6 +304,7 @@ class Sources:
                     if lo <= k <= hi and set(UNITS[self.unit[name]]) <= bits
                 }
                 if cs:
+                    cs.add(fam + objective.GLIBC_SUFFIX)
                     exp['%s.%d' % (fam, k)] = cs
         return exp
 
@@ -563,6 +577,8 @@ def resolve_mode_kernel(fam, mode, host_bits, gcands, base_needs, prefer_evex=Fa
             mcands = [c for c in gcands if kernel_mode(fam, c) == 'nt' and base_needs.get(c, frozenset()) <= host_bits]
         if not mcands:
             mcands = [c for c in gcands if base_needs.get(c, frozenset()) <= host_bits]
+    if mode == 'glibc':
+        return mcands[0]
     if fam in ('cmp', 'chr') and 'AVX512' in host_bits:
         want_u = 'evex512' if mode == 'w512' else 'evex'
         hit = [c for c in mcands if isa_of_kernel(c) == want_u]
@@ -632,7 +648,7 @@ class TikhonovFamilyModel:
             self.fam, mode, host['bits'], self.gcands, self.base_needs,
             prefer_evex=self.prefer_evex(mode, host),
         )
-        return kern + ('_jcc' if jcc else '')
+        return _with_jcc(kern, jcc)
 
     def predict_regimes(self, host, jcc=False):
         if len(self.modes) == 1:
@@ -655,12 +671,16 @@ class TikhonovFamilyModel:
         return fns[2]
 
 
-def fit_model(src, hosts, wls, train_machines):
-    """Fit full Tikhonov-regularized dispatch model on train_machines."""
-    needs = src.base_needs
+def fit_model(src, hosts, wls, train_machines, include_glibc=False):
+    """Fit full Tikhonov-regularized dispatch model on train_machines (ours-only or all=ours+glibc)."""
+    needs = dict(src.base_needs)
     scalar_models = {}
     for s in src.slots:
         cands = sorted({objective.strip_jcc(c) for c in src.candidates[s]})
+        if include_glibc:
+            gl = s + objective.GLIBC_SUFFIX
+            cands.append(gl)
+            needs[gl] = frozenset()
         by_canon = {}
         for canon in cands:
             entries = []
@@ -723,6 +743,10 @@ def fit_model(src, hosts, wls, train_machines):
             fixed_models[(fam, kf)] = TikhonovScalarModel('%s.%d' % (fam, kf), kcands, needs, {}, is_param=False)
 
         gcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= gen_lo and hi >= 63)
+        if include_glibc:
+            gl = fam + objective.GLIBC_SUFFIX
+            gcands.append(gl)
+            needs[gl] = frozenset()
         modes = sorted({kernel_mode(fam, c) for c in gcands}, key=lambda x: MODE_PRIOR_RANK.get(x, 9))
         ks = list(range(gen_lo, TIKHONOV_K_HI))
         seg_pen = TIKHONOV_FIXED_SEG_PEN if fam in BUNDLE_FIXED_FAMILIES else TIKHONOV_SEG_PEN
@@ -734,7 +758,7 @@ def fit_model(src, hosts, wls, train_machines):
             for m in train_machines:
                 if not (MODE_NEEDS[md] <= hosts[m]['bits']):
                     continue
-                if fam in BUNDLE_FIXED_FAMILIES and 'AVX512' not in hosts[m]['bits']:
+                if not include_glibc and fam in BUNDLE_FIXED_FAMILIES and 'AVX512' not in hosts[m]['bits']:
                     continue
                 for k in ks:
                     row = wls[m].get('%s.%d' % (fam, k), {})
@@ -744,7 +768,8 @@ def fit_model(src, hosts, wls, train_machines):
                     best_c = min(mcands, key=lambda c: row[c][0])
                     d, se, _ = row[best_c]
                     X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(hosts[m], k)])
-                    y.append(d + (0.015 if (fam in BUNDLE_FIXED_FAMILIES and md == 'w256') else 0.0))
+                    bias = 0.015 if (fam in BUNDLE_FIXED_FAMILIES and md == 'w256' and 'AVX512' in hosts[m]['bits']) else 0.0
+                    y.append(d + bias)
                     # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
                     w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
             if X:
@@ -907,7 +932,7 @@ def extract_bundles(src, model):
         host = {'bits': bits, 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 24, 'l3_share_log2': 20}
         jcc = 'JCC' in bits
         fns = tuple(
-            model['scalar'][s].predict(host) + ('_jcc' if jcc else '')
+            _with_jcc(model['scalar'][s].predict(host), jcc)
             for s in src.slots
         )
         params = tuple(model['param'][p].predict(host) for p in src.params)
@@ -915,7 +940,7 @@ def extract_bundles(src, model):
         for fam in BUNDLE_FIXED_FAMILIES:
             if fam in class_models:
                 c = _const_family_for_bits(class_models[fam], bits)
-                fixed[fam + '_fixed'] = (c + ('_jcc' if jcc else '')) if c is not None else None
+                fixed[fam + '_fixed'] = _with_jcc(c, jcc) if c is not None else None
         fixed_key = tuple(fixed.get(fam + '_fixed') for fam in BUNDLE_FIXED_FAMILIES)
         key = (fns, params, fixed_key, jcc)
         if key not in by_key:
@@ -925,9 +950,10 @@ def extract_bundles(src, model):
                 bname += '_' + ('_'.join(suffix) or str(len(bundles)))
             needs = set()
             for fn in fns:
-                needs |= set(UNITS[src.unit[fn]])
+                if not objective.is_glibc(fn):
+                    needs |= set(UNITS[src.unit[fn]])
             for fn in fixed.values():
-                if fn is not None:
+                if fn is not None and not objective.is_glibc(fn):
                     needs |= set(UNITS[src.unit[fn]])
             idx = len(bundles)
             by_key[key] = idx
@@ -982,10 +1008,9 @@ def extract_bundles(src, model):
 def predict_host(src, model, host):
     """Predict full table + params for any host facts dict."""
     jcc = 'JCC' in host['bits']
-    suf = '_jcc' if jcc else ''
     out = {}
     for s in src.slots:
-        out[s] = model['scalar'][s].predict(host) + suf
+        out[s] = _with_jcc(model['scalar'][s].predict(host), jcc)
     for p in src.params:
         v = model['param'][p].predict(host)
         out[p] = 'SIZE_MAX' if str(v) == str(objective.NEVER) else str(v)
@@ -993,7 +1018,7 @@ def predict_host(src, model, host):
     for fam in FAMILIES:
         fixed_ks, gen_lo, _ = model['family_meta'][fam]
         for kf in fixed_ks:
-            out['%s.%d' % (fam, kf)] = model['fixed'][(fam, kf)].predict(host) + suf
+            out['%s.%d' % (fam, kf)] = _with_jcc(model['fixed'][(fam, kf)].predict(host), jcc)
         fns, cuts = regimes[fam]
         for k in range(gen_lo, 64):
             n_probe = (1 << k) + 1
@@ -1002,16 +1027,27 @@ def predict_host(src, model, host):
     return out
 
 
-def validate_run(src, run, host_wls=None):
-    """Return list of schema/completeness/correctness violations for a single fleet Run."""
+def validate_run(src, run, host_wls=None, expected_code_sig=None):
+    """Return list of schema/completeness/code-version/correctness violations for a single fleet Run."""
     errors = []
     tag = run.path.name
+    want_code_sig = expected_code_sig if expected_code_sig is not None else objective.compute_code_sig(src.root)
     missing_meta = [k for k in objective.REQUIRED_META if k not in run.meta or run.meta[k] == '']
     if not run.facts:
         errors.append('%s: missing H header / non-zero facts' % tag)
     if missing_meta:
         errors.append('%s: missing required metadata: %s' % (tag, ', '.join(missing_meta)))
     else:
+        if run.meta['format_ver'] != str(objective.FORMAT_VER):
+            errors.append('%s: incompatible format_ver %r (expected %d)' % (
+                tag, run.meta['format_ver'], objective.FORMAT_VER,
+            ))
+        if run.meta['code_sig'] != want_code_sig:
+            errors.append('%s: stale/mismatched code_sig %s (current repo is %s)' % (
+                tag, run.meta['code_sig'][:16], want_code_sig[:16],
+            ))
+        if not re.fullmatch(r'[0-9a-f]{64}', run.meta['workload_sig']):
+            errors.append('%s: invalid workload_sig %r (expected 64-hex sha256)' % (tag, run.meta['workload_sig']))
         try:
             l1d, l2, l3 = int(run.meta['l1d_kb']), int(run.meta['l2_kb']), int(run.meta['l3_kb'])
             l3_sh = int(run.meta['l3_sharing'])
@@ -1041,7 +1077,7 @@ def validate_run(src, run, host_wls=None):
 
     if host_wls is None:
         try:
-            _, wls_all = objective.machine_wls([run], src.bits)
+            _, wls_all = objective.machine_wls([run], src.bits, include_glibc=True)
             host_wls = wls_all.get(run.machine, {})
         except ValueError as exc:
             errors.append('%s: %s' % (tag, exc))
@@ -1144,7 +1180,7 @@ def validate_run(src, run, host_wls=None):
 
 
 def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
-    """Fail hard if fleet data contains anything extra/stale or misses any new host/slot/candidate."""
+    """Fail hard if fleet data contains anything extra/stale, mixes versions/workloads, or misses any candidate."""
     errors = []
     if not runs:
         errors.append('fleet has no runs')
@@ -1157,8 +1193,16 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
             errors.append('extra host file(s) not in expected fleet: %s' % ', '.join(extra_h))
         if missing_h:
             errors.append('missing fleet file(s) for host(s): %s' % ', '.join(missing_h))
+    want_code_sig = objective.compute_code_sig(src.root)
+    wl_sigs = collections.defaultdict(list)
     for r in runs:
-        errors.extend(validate_run(src, r, wls.get(r.machine)))
+        errors.extend(validate_run(src, r, wls.get(r.machine), expected_code_sig=want_code_sig))
+        ws = r.meta.get('workload_sig', '')
+        if ws:
+            wl_sigs[ws].append(r.path.name)
+    if len(wl_sigs) > 1:
+        summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(wl_sigs.items()))
+        errors.append('conflicting workload_sig across fleet runs: %s' % summary)
     if errors:
         raise ValueError('fleet validation failed:\n  ' + '\n  '.join(errors))
 
@@ -1178,16 +1222,19 @@ def load_runs(root=ROOT, fleet_dir=None, fleet_files=None):
     return objective.load_fleet((root / 'dev/lab/fleet').resolve())
 
 
-def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None, fleet_files=None):
+def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None, fleet_files=None, mode='ours'):
+    if mode not in ('ours', 'all'):
+        raise ValueError('invalid solver mode %r (expected ours or all)' % mode)
     root = Path(root).resolve()
     src = Sources(root)
+    include_glibc = mode == 'all'
     if bootstrap:
-        model = fit_model(src, {}, {}, [])
+        model = fit_model(src, {}, {}, [], include_glibc=include_glibc)
         bundles, picker = extract_bundles(src, model)
         return src, {}, {}, model, bundles, picker
     runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
-    hosts, wls = objective.machine_wls(runs, src.bits)
-    validate_fleet(src, runs, hosts, wls, expected_slugs=expected_slugs)
+    hosts, wls_ours, wls_all, _ = objective.machine_wls_full(runs, src.bits)
+    validate_fleet(src, runs, hosts, wls_all, expected_slugs=expected_slugs)
     excl = set(exclude)
     unknown = excl - set(hosts)
     if unknown:
@@ -1195,7 +1242,8 @@ def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slug
     train_machines = sorted(m for m in hosts if m not in excl)
     if not train_machines:
         raise ValueError('cannot exclude every machine in fleet')
-    model = fit_model(src, hosts, wls, train_machines)
+    wls = wls_all if include_glibc else wls_ours
+    model = fit_model(src, hosts, wls, train_machines, include_glibc=include_glibc)
     bundles, picker = extract_bundles(src, model)
     return src, hosts, wls, model, bundles, picker
 
@@ -1554,6 +1602,8 @@ def _eval_model_on_host(src, model, host, host_wls):
 
 
 def _char_of_kernel(name):
+    if objective.is_glibc(name):
+        return 'glibc', 'G'
     isa = isa_of_kernel(name)
     if name.endswith('_rep'):
         return 'rep', 'R'
@@ -1570,19 +1620,21 @@ def _char_of_kernel(name):
     return isa, {'sse2': 'S', 'sse42': '4', 'avx2': 'A', 'evex': 'E', 'evex512': 'Z'}.get(isa, '?')
 
 
-def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None):
+def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None, mode='all'):
     """ANSI 1-char-per-bucket map of raw fleet winners (color = ISA, char = mode)."""
     src = Sources(root)
     runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
-    hosts, wls = objective.machine_wls(runs, src.bits)
+    hosts, wls_ours, wls_all, _ = objective.machine_wls_full(runs, src.bits)
+    validate_fleet(src, runs, hosts, wls_all)
+    wls = wls_all if mode == 'all' else wls_ours
     by_m = {r.machine: r for r in runs}
     paint = lambda isa, ch: ('%s%s%s' % (ANSI_COLORS[isa], ch, ANSI_RESET)) if color else ch
     dim = (lambda s: ANSI_DIM + s + ANSI_RESET) if color else (lambda s: s)
-    lines = ['Legend: L=loop R=rep N=nt 2=nt2  |  white=sse2 yellow=sse42/rep blue=avx2 green=evex magenta=evex512']
+    lines = ['Legend: L=loop R=rep N=nt 2=nt2 G=glibc  |  white=sse2 yellow=sse42/rep blue=avx2 green=evex magenta=evex512 red=glibc']
     for fam in FAMILIES:
         _, gen_lo, _ = src.family_structure(fam)
         ks = list(range(gen_lo, 24))
-        lines.append('\n=== %s (k = %d..%d) ===' % (fam, ks[0], ks[-1]))
+        lines.append('\n=== %s (k = %d..%d, mode=%s) ===' % (fam, ks[0], ks[-1], mode))
         lines.append('  %-28s  %s  caches/bits' % ('machine', ''.join('%x' % (k % 16) for k in ks)))
         for m in sorted(hosts):
             h = hosts[m]
@@ -1605,12 +1657,12 @@ def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None):
     return '\n'.join(lines) + '\n'
 
 
-def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None):
+def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
     """Per-host Tikhonov 3-regime dispatch summary for every family."""
-    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files)
+    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files, mode=mode)
     lines = []
     for fam in FAMILIES:
-        lines.append('=== %s (Tikhonov 3-regime predictions) ===' % fam)
+        lines.append('=== %s (Tikhonov 3-regime predictions, mode=%s) ===' % (fam, mode))
         _, gen_lo, _ = model['family_meta'][fam]
         for m in sorted(hosts):
             h = hosts[m]
@@ -1639,14 +1691,186 @@ def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None):
     return '\n'.join(lines)
 
 
+def evaluate_fleet_gap(root=ROOT, fleet_dir=None, fleet_files=None, z=2.0):
+    """Build BOTH solver modes (ours vs all=ours+glibc) and evaluate mode agreement + max lag vs glibc."""
+    root = Path(root).resolve()
+    src = Sources(root)
+    runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
+    hosts, wls_ours, wls_all, vs_glibc = objective.machine_wls_full(runs, src.bits, z=z)
+    validate_fleet(src, runs, hosts, wls_all)
+    train_machines = sorted(hosts)
+    model_ours = fit_model(src, hosts, wls_ours, train_machines, include_glibc=False)
+    model_all = fit_model(src, hosts, wls_all, train_machines, include_glibc=True)
+
+    per_host = {}
+    all_lag_rows = []
+    total_mode_cells = 0
+    total_mode_diffs = 0
+    total_glibc_picks = 0
+
+    for m in train_machines:
+        h = hosts[m]
+        p_ours = predict_host(src, model_ours, h)
+        p_all = predict_host(src, model_all, h)
+        # Compare all scalar slots + all measured class buckets [gen_lo..23]
+        keys = list(src.slots) + list(src.params)
+        for fam in FAMILIES:
+            _, gen_lo, _ = model_ours['family_meta'][fam]
+            keys.extend('%s.%d' % (fam, k) for k in range(gen_lo, TIKHONOV_K_HI))
+        h_diffs = []
+        h_glibc = 0
+        for key in keys:
+            va, vb = p_ours.get(key), p_all.get(key)
+            if va != vb:
+                h_diffs.append((key, va, vb))
+                if vb and objective.is_glibc(vb):
+                    h_glibc += 1
+        total_mode_cells += len(keys)
+        total_mode_diffs += len(h_diffs)
+        total_glibc_picks += h_glibc
+
+        # Per-cell WLS lag vs glibc for our shipped model's pick
+        lag_rows = []
+        for s in src.slots:
+            pick = model_ours['scalar'][s].predict(h)
+            g = vs_glibc[m].get(s, {}).get(pick)
+            if g is None:
+                continue
+            delta, se, lcb = g
+            raw_pct = 100.0 * math.expm1(delta)
+            lcb_pct = 100.0 * math.expm1(lcb)
+            orow = wls_ours[m].get(s, {})
+            best_ours = min(orow, key=lambda c: orow[c][0]) if orow else pick
+            our_lcb = orow[pick][2] if pick in orow else 0.0
+            our_d = orow[pick][0] if pick in orow else 0.0
+            cause = 'SOLVER' if our_lcb >= 0.01 else 'KERNEL'
+            lag_rows.append({
+                'host': m, 'cell': s, 'pick': pick, 'all_pick': model_all['scalar'][s].predict(h),
+                'lcb': lcb_pct, 'raw': raw_pct, 'se': 100.0 * se, 'slower': lcb > 0.0,
+                'cause': cause, 'best_ours': best_ours, 'our_delta': 100.0 * our_d, 'our_lcb': 100.0 * our_lcb,
+            })
+        for fam in FAMILIES:
+            _, gen_lo, _ = model_ours['family_meta'][fam]
+            for k in range(gen_lo, TIKHONOV_K_HI):
+                slot = '%s.%d' % (fam, k)
+                pick = model_ours['class'][fam].predict(h, k)
+                g = vs_glibc[m].get(slot, {}).get(pick)
+                if g is None:
+                    continue
+                delta, se, lcb = g
+                raw_pct = 100.0 * math.expm1(delta)
+                lcb_pct = 100.0 * math.expm1(lcb)
+                orow = wls_ours[m].get(slot, {})
+                best_ours = min(orow, key=lambda c: orow[c][0]) if orow else pick
+                our_lcb = orow[pick][2] if pick in orow else 0.0
+                our_d = orow[pick][0] if pick in orow else 0.0
+                cause = 'SOLVER' if our_lcb >= 0.01 else 'KERNEL'
+                lag_rows.append({
+                    'host': m, 'cell': slot, 'pick': pick, 'all_pick': model_all['class'][fam].predict(h, k),
+                    'lcb': lcb_pct, 'raw': raw_pct, 'se': 100.0 * se, 'slower': lcb > 0.0,
+                    'cause': cause, 'best_ours': best_ours, 'our_delta': 100.0 * our_d, 'our_lcb': 100.0 * our_lcb,
+                })
+        lag_rows.sort(key=lambda r: (-r['lcb'], -r['raw'], r['cell']))
+        all_lag_rows.extend(lag_rows)
+        per_host[m] = {
+            'mode_total': len(keys),
+            'mode_diffs': h_diffs,
+            'mode_diff_strs': diff_predictions(
+                {k: p_ours[k] for k in keys},
+                {k: p_all[k] for k in keys},
+            ),
+            'glibc_picks': h_glibc,
+            'lag_rows': lag_rows,
+            'lag_total': len(lag_rows),
+            'lag_slower': sum(1 for r in lag_rows if r['slower']),
+            'max_lcb': lag_rows[0]['lcb'] if lag_rows else 0.0,
+            'max_raw': max((r['raw'] for r in lag_rows), default=0.0),
+            'sum_lcb': sum(r['lcb'] for r in lag_rows if r['slower']),
+            'worst': lag_rows[0] if lag_rows else None,
+        }
+
+    all_lag_rows.sort(key=lambda r: (-r['lcb'], -r['raw'], r['host'], r['cell']))
+    worst_lag = all_lag_rows[0] if all_lag_rows else None
+    worst_raw = max(all_lag_rows, key=lambda r: (r['raw'], r['host'], r['cell'])) if all_lag_rows else None
+    return {
+        'src': src, 'hosts': hosts, 'wls_ours': wls_ours, 'wls_all': wls_all, 'vs_glibc': vs_glibc,
+        'model_ours': model_ours, 'model_all': model_all,
+        'per_host': per_host,
+        'mode_total': total_mode_cells,
+        'mode_diffs': total_mode_diffs,
+        'glibc_picks': total_glibc_picks,
+        'lag_rows': all_lag_rows,
+        'lag_total': len(all_lag_rows),
+        'lag_slower': sum(1 for r in all_lag_rows if r['slower']),
+        'max_lcb': worst_lag['lcb'] if worst_lag else 0.0,
+        'max_raw': max(0.0, worst_raw['raw']) if worst_raw else 0.0,
+        'sum_lcb': sum(r['lcb'] for r in all_lag_rows if r['slower']),
+        'worst': worst_lag,
+        'worst_raw': worst_raw,
+    }
+
+
 def audit_view(root=ROOT, fleet_dir=None, fleet_files=None):
-    """Audit Tikhonov model against raw WLS LCB and flag scalar anomalies."""
-    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files)
-    lines = ['=== TIKHONOV CLASS MODEL AUDIT (model vs raw WLS LCB) ===']
+    """Audit mode agreement (all vs ours), max lag vs glibc across all cells, and Tikhonov oracle regret."""
+    gap = evaluate_fleet_gap(root, fleet_dir, fleet_files=fleet_files)
+    src, hosts, wls = gap['src'], gap['hosts'], gap['wls_ours']
+    model = gap['model_ours']
+
+    lines = ['=== TARGET METRIC: SOLVER MODE AGREEMENT (all=ours+glibc vs ours-only) ===']
+    for m in sorted(hosts):
+        ph = gap['per_host'][m]
+        dstr = ('  [' + '; '.join(ph['mode_diff_strs'][:4]) + (' ...' if len(ph['mode_diff_strs']) > 4 else '') + ']') if ph['mode_diff_strs'] else ''
+        lines.append('  %-28s  diffs=%3d/%-3d  glibc_picks=%2d%s' % (
+            m[:28], len(ph['mode_diffs']), ph['mode_total'], ph['glibc_picks'], dstr,
+        ))
+    lines.append('  FLEET MODE AGREEMENT: diffs=%d/%d (glibc_picks=%d, target=0)' % (
+        gap['mode_diffs'], gap['mode_total'], gap['glibc_picks'],
+    ))
+
+    lines.append('')
+    lines.append('=== MAX LAG vs GLIBC (ours model pick vs glibc across all cells, z=2.0) ===')
+    for m in sorted(hosts, key=lambda x: (-gap['per_host'][x]['max_lcb'], -gap['per_host'][x]['max_raw'], x)):
+        ph = gap['per_host'][m]
+        w = ph['worst']
+        w_str = '%s (%+.2f%% raw ±%.2f%%, %s)' % (w['cell'], w['raw'], w['se'], w['cause']) if w else '-'
+        lines.append('  %-28s  slower=%2d/%-3d  max_lcb=%+6.2f%%  max_raw=%+6.2f%%  sum_lcb=%+6.2f%%  | %s' % (
+            m[:28], ph['lag_slower'], ph['lag_total'], ph['max_lcb'], max(0.0, ph['max_raw']), ph['sum_lcb'], w_str,
+        ))
+    fw = ('%s %s' % (gap['worst']['host'], gap['worst']['cell'])) if gap['worst'] else '-'
+    fr = ('%s %s' % (gap['worst_raw']['host'], gap['worst_raw']['cell'])) if gap['worst_raw'] else '-'
+    lines.append('  FLEET MAX LAG vs GLIBC: max_lcb=%+.2f%% (%s), max_raw=%+.2f%% (%s), slower=%d/%d, sum_lcb=%+.2f%%' % (
+        gap['max_lcb'], fw, gap['max_raw'], fr, gap['lag_slower'], gap['lag_total'], gap['sum_lcb'],
+    ))
+    slower_rows = [r for r in gap['lag_rows'] if r['slower']]
+    if slower_rows:
+        n_sol = sum(1 for r in slower_rows if r['cause'] == 'SOLVER')
+        s_sol = sum(r['lcb'] for r in slower_rows if r['cause'] == 'SOLVER')
+        n_ker = len(slower_rows) - n_sol
+        s_ker = sum(r['lcb'] for r in slower_rows if r['cause'] == 'KERNEL')
+        lines.append('  causes (%d slower): SOLVER=%d (sum_lcb=%+.2f%%), KERNEL=%d (sum_lcb=%+.2f%%)' % (
+            len(slower_rows), n_sol, s_sol, n_ker, s_ker,
+        ))
+        lines.append('  top slower cells:')
+        for idx, r in enumerate(slower_rows[:20], 1):
+            extra = (' -> best=%s -%.1f%% (lcb %.1f%%)' % (r['best_ours'], r['our_delta'], r['our_lcb'])) if r['cause'] == 'SOLVER' else ''
+            all_tag = ' [all->glibc]' if objective.is_glibc(r['all_pick']) else ''
+            lines.append('    %2d. %-26s %-14s lcb=%+6.2f%% raw=%+6.2f%% ±%4.2f%%  %-6s %s%s%s' % (
+                idx, r['host'][:26], r['cell'], r['lcb'], r['raw'], r['se'], r['cause'], r['pick'], extra, all_tag,
+            ))
+
+    lines.append('')
+    lines.append('=== TIKHONOV CLASS MODEL AUDIT (ours model vs ours WLS LCB) ===')
+    fleet_max_lcb = 0.0
+    fleet_worst = None
+    fleet_misses = 0
+    fleet_tot_lcb = 0.0
+    fleet_n_tot = 0
     for m in sorted(hosts):
         h = hosts[m]
         misses = []
         tot_lcb = n_tot = 0.0
+        max_lcb = 0.0
+        worst_cell = None
         for fam in FAMILIES:
             _, gen_lo, _ = model['family_meta'][fam]
             for k in range(gen_lo, 24):
@@ -1659,18 +1883,34 @@ def audit_view(root=ROOT, fleet_dir=None, fleet_files=None):
                 _, _, lcb = row[pick]
                 tot_lcb += lcb
                 n_tot += 1
+                if lcb > max_lcb:
+                    max_lcb = lcb
+                    best = min(row, key=lambda c: row[c][0])
+                    worst_cell = '%s.%d(%s vs %s)' % (fam, k, pick.replace(fam + '_', ''), best.replace(fam + '_', ''))
                 if lcb >= 0.03:
                     best = min(row, key=lambda c: row[c][0])
-                    misses.append('%s.%d(%s +%.1f%% vs %s)' % (
+                    misses.append((lcb, '%s.%d(%s +%.1f%% vs %s)' % (
                         fam, k, pick.replace(fam + '_', ''), 100.0 * lcb, best.replace(fam + '_', ''),
-                    ))
-        lines.append('  %-28s  mean_lcb=%.2f%%  misses(>=3%%)=%d%s' % (
-            m[:28], 100.0 * tot_lcb / max(1, n_tot), len(misses),
-            ('  [' + ', '.join(misses[:5]) + (' ...' if len(misses) > 5 else '') + ']') if misses else '',
+                    )))
+        misses.sort(key=lambda x: -x[0])
+        miss_strs = [s for _, s in misses]
+        fleet_misses += len(misses)
+        fleet_tot_lcb += tot_lcb
+        fleet_n_tot += n_tot
+        if max_lcb > fleet_max_lcb:
+            fleet_max_lcb = max_lcb
+            fleet_worst = (m, worst_cell)
+        lines.append('  %-28s  mean_lcb=%.2f%%  max_lcb=%.2f%%  misses(>=3%%)=%d%s' % (
+            m[:28], 100.0 * tot_lcb / max(1, n_tot), 100.0 * max_lcb, len(misses),
+            ('  [' + ', '.join(miss_strs[:5]) + (' ...' if len(miss_strs) > 5 else '') + ']') if miss_strs else '',
         ))
+    worst_desc = (' (%s %s)' % fleet_worst) if fleet_worst else ''
+    lines.append('  FLEET MAX SOLVER REGRET: max_lcb=%.2f%%%s, mean_lcb=%.2f%%, misses(>=3%%)=%d' % (
+        100.0 * fleet_max_lcb, worst_desc, 100.0 * fleet_tot_lcb / max(1, fleet_n_tot), fleet_misses,
+    ))
 
     lines.append('')
-    lines.append('=== SCALAR ANOMALIES (chosen kernel has LCB >= 2% vs best measured) ===')
+    lines.append('=== SCALAR ANOMALIES (chosen kernel has LCB >= 2% vs best ours measured) ===')
     any_anom = False
     for m in sorted(hosts):
         h = hosts[m]
@@ -1690,11 +1930,12 @@ def audit_view(root=ROOT, fleet_dir=None, fleet_files=None):
     return '\n'.join(lines) + '\n'
 
 
-def why(root=ROOT, fleet_dir=None, fleet_files=None):
-    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir, fleet_files=fleet_files)
+def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
+    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir, fleet_files=fleet_files, mode=mode)
+    include_glibc = mode == 'all'
     lines = []
     say = lines.append
-    say('=== TIKHONOV REGULARIZED DISPATCH MODEL (%d machines, %d bundles) ===' % (len(hosts), len(bundles)))
+    say('=== TIKHONOV REGULARIZED DISPATCH MODEL (%d machines, %d bundles, mode=%s) ===' % (len(hosts), len(bundles), mode))
     say('  alpha_mode=%.1f  alpha_evex=%.1f  alpha_scalar=(%.1f,%.1f)  alpha_param=%.1f  scale=%d' % (
         TIKHONOV_ALPHA_MODE, TIKHONOV_ALPHA_EVEX, TIKHONOV_ALPHA_SCALAR_INT, TIKHONOV_ALPHA_SCALAR_SLOPE,
         TIKHONOV_ALPHA_PARAM, TIKHONOV_SCALE,
@@ -1710,7 +1951,7 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None):
             say('  %-18s  %s' % ('%s/%s' % (fam, md), ' '.join('%7d' % v for v in w)))
     say('')
     say('=== PREDICTED 3-REGIME TABLES PER FLEET HOST ===')
-    say(smooth_view(root, fleet_dir, fleet_files=fleet_files).rstrip())
+    say(smooth_view(root, fleet_dir, fleet_files=fleet_files, mode=mode).rstrip())
     say('')
     say('=== IN-SAMPLE REGRET (vs per-machine WLS oracle) ===')
     for m, h in sorted(hosts.items()):
@@ -1725,7 +1966,7 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None):
         tot_s = tot_c = 0.0
         for test_m in all_m:
             train_m = [m for m in all_m if m != test_m]
-            lm = fit_model(src, hosts, wls, train_m)
+            lm = fit_model(src, hosts, wls, train_m, include_glibc=include_glibc)
             sr, cr = _eval_model_on_host(src, lm, hosts[test_m], wls[test_m])
             sm = 100.0 * sum(r for _, _, r in sr) / max(1, len(sr))
             cm = 100.0 * sum(r for f in FAMILIES for _, _, r in cr[f]) / max(1, sum(len(cr[f]) for f in FAMILIES))
@@ -1742,7 +1983,7 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None):
             say('=== LEAVE-ONE-ARCH-OUT (LOAO-CV) GENERALIZATION ===')
             for akey, group in sorted(by_arch.items()):
                 train_m = [m for m in all_m if m not in group]
-                lm = fit_model(src, hosts, wls, train_m)
+                lm = fit_model(src, hosts, wls, train_m, include_glibc=include_glibc)
                 for test_m in group:
                     sr, cr = _eval_model_on_host(src, lm, hosts[test_m], wls[test_m])
                     sm = 100.0 * sum(r for _, _, r in sr) / max(1, len(sr))
@@ -1757,10 +1998,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out', nargs='?', help='output path (default stdout)')
     ap.add_argument('-o', '--out', dest='out_opt', default='', help='output path (alternative to positional out)')
+    ap.add_argument('--mode', choices=('ours', 'all'), default='ours',
+                    help='solver candidate set: ours (shipping kernels only) or all (ours + glibc)')
     ap.add_argument('--why', action='store_true')
     ap.add_argument('--raw', action='store_true', help='ANSI 1-char-per-bucket map of raw fleet winners')
     ap.add_argument('--smooth', action='store_true', help='Tikhonov 3-regime predictions per host & family')
-    ap.add_argument('--audit', action='store_true', help='audit model vs raw WLS LCB and flag scalar anomalies')
+    ap.add_argument('--audit', action='store_true', help='audit mode agreement (all vs ours), max lag vs glibc & oracle')
     ap.add_argument('--no-color', action='store_true', help='disable ANSI color in --raw')
     ap.add_argument('--bootstrap', action='store_true', help='emit capability-prior configs.sk without reading fleet')
     ap.add_argument('--fleet', default='', help='fleet directory (default dev/lab/fleet.json)')
@@ -1771,17 +2014,19 @@ def main():
     ffiles = args.fleet_files
     excl = tuple(x.strip() for x in args.exclude.split(',') if x.strip())
     if args.raw:
-        sys.stdout.write(raw_view(ROOT, fdir, color=not args.no_color, fleet_files=ffiles))
+        sys.stdout.write(raw_view(ROOT, fdir, color=not args.no_color, fleet_files=ffiles, mode=args.mode))
         return
     if args.smooth:
-        sys.stdout.write(smooth_view(ROOT, fdir, fleet_files=ffiles))
+        sys.stdout.write(smooth_view(ROOT, fdir, fleet_files=ffiles, mode=args.mode))
         return
     if args.audit:
         sys.stdout.write(audit_view(ROOT, fdir, fleet_files=ffiles))
         return
     if args.why:
-        sys.stdout.write(why(ROOT, fdir, fleet_files=ffiles))
+        sys.stdout.write(why(ROOT, fdir, fleet_files=ffiles, mode=args.mode))
         return
+    if args.mode != 'ours':
+        ap.error('configs.sk codegen only supports --mode ours (use --why, --smooth, --raw, or --audit with --mode all)')
     text = make(ROOT, fdir, exclude=excl, bootstrap=args.bootstrap, fleet_files=ffiles)
     out_path = args.out_opt or args.out
     if out_path:

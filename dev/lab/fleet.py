@@ -332,21 +332,24 @@ def hw_signature(run):
     return (run.facts,) + tuple(run.meta.get(k) for k in HW_KEYS)
 
 
-def format_status(runs, hosts, label):
+def format_status(runs, hosts, label, gap=None):
     by_m = collections.defaultdict(list)
     for r in runs:
         by_m[r.machine].append(r)
 
+    code_sig = runs[0].meta.get('code_sig', '?')[:12] if runs else '?'
+    wl_sig = runs[0].meta.get('workload_sig', '?')[:12] if runs else '?'
     lines = [
-        'Fleet: %s (%d machines, %d files, %.1f KiB)' % (
+        'Fleet: %s (%d machines, %d files, %.1f KiB, code_sig=%s, wl=%s)' % (
             label, len(hosts), len(runs),
             sum(r.path.stat().st_size for r in runs) / 1024.0,
+            code_sig, wl_sig,
         ),
         '',
-        '%-30s %4s  %-9s %5s %6s  %-36s %4s  %8s' % (
-            'Machine', 'Runs', 'Arch', 'L2', 'L3sh', 'Bits', 'Vbad', 'geomean',
+        '%-30s %4s  %-9s %5s %6s  %-34s %4s  %8s  %8s' % (
+            'Machine', 'Runs', 'Arch', 'L2', 'L3sh', 'Bits', 'Vbad', 'all!=our', 'max_lcb',
         ),
-        '-' * 112,
+        '-' * 120,
     ]
     for m in sorted(hosts):
         h = hosts[m]
@@ -355,14 +358,20 @@ def format_status(runs, hosts, label):
         bits = ','.join(b for b in SHOW_BITS if b in h['bits'])
         vbads = [r.validate_done for r in mruns]
         vbad = str(sum(v for v in vbads if v is not None)) if all(v is not None for v in vbads) else '?'
-        gms = [
-            int(r.accept[k]['ratio_ppm']) / 1e4
-            for r in mruns
-            for k in (('geomean',) if 'geomean' in r.accept else ('cut',) if 'cut' in r.accept else ())
-        ]
-        gm_s = ('%+7.2f%%' % statistics.median(gms)) if gms else '     n/a'
-        lines.append('%-30s %4d  %-9s %4dK %5dK  %-36s %4s  %8s' % (
-            m[:30], h['nruns'], arch, h['l2_kb'], h['l3_share_kb'], bits[:36], vbad, gm_s,
+        if gap and m in gap['per_host']:
+            ph = gap['per_host'][m]
+            diff_s = '%3d/%-4d' % (len(ph['mode_diffs']), ph['mode_total'])
+            lag_s = '%+7.2f%%' % ph['max_lcb']
+        else:
+            diff_s = '     n/a'
+            lag_s = '     n/a'
+        lines.append('%-30s %4d  %-9s %4dK %5dK  %-34s %4s  %8s  %8s' % (
+            m[:30], h['nruns'], arch, h['l2_kb'], h['l3_share_kb'], bits[:34], vbad, diff_s, lag_s,
+        ))
+    if gap:
+        lines.append('-' * 120)
+        lines.append('Target (all == ours): diffs=%d/%d (glibc_picks=%d), fleet max_lcb vs glibc=%+.2f%% (slower=%d/%d)' % (
+            gap['mode_diffs'], gap['mode_total'], gap['glibc_picks'], gap['max_lcb'], gap['lag_slower'], gap['lag_total'],
         ))
     return '\n'.join(lines) + '\n'
 
@@ -387,14 +396,14 @@ def cmd_status(args):
         fdir = Path(args.fleet).resolve()
         runs = objective.load_fleet(fdir)
         label = str(fdir)
+        gap = rules.evaluate_fleet_gap(ROOT, fleet_dir=fdir)
     else:
         mpath = Path(args.manifest).resolve()
         paths = ensure_manifest_files(ROOT, manifest_path=mpath)
         runs = objective.load_fleet_files(paths, label=str(mpath))
         label = str(mpath)
-    hosts, wls = objective.machine_wls(runs, src.bits)
-    rules.validate_fleet(src, runs, hosts, wls)
-    sys.stdout.write(format_status(runs, hosts, label))
+        gap = rules.evaluate_fleet_gap(ROOT, fleet_files=paths)
+    sys.stdout.write(format_status(runs, gap['hosts'], label, gap=gap))
     return 0
 
 

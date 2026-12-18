@@ -5,6 +5,7 @@ hysteresis across runs in start-time order.
 """
 import collections
 import gzip
+import hashlib
 import lzma
 import math
 import re
@@ -12,15 +13,76 @@ import statistics
 from pathlib import Path
 
 UNITS = ('sse2', 'rep', 'sse42', 'avx2', 'evex', 'evex512')
+FORMAT_VER = 2
+GLIBC_SUFFIX = '_glibc'
 LOOKS = 2
 RES_BAND = 0.004
 HYSTERESIS = 0.25
 NEVER = (1 << 64) - 1
 REQUIRED_META = (
+    'format_ver', 'code_sig', 'workload_sig',
     'started', 'vendor', 'eax1', 'ecx1', 'ebx7', 'ecx7', 'edx7', 'eax7_1',
     'ecx81', 'eax821', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'cache_flags',
     'fsrm', 'fsrs', 'fzrm', 'l3_incl',
 )
+
+CODE_SIG_FIXED_FILES = (
+    'dev/phases.json',
+    'dev/profiles.json',
+    'dev/strcc.py',
+    'dev/encode.py',
+    'dev/x86.py',
+    'dev/elf.py',
+    'dev/lab/str_abi.h',
+    'dev/lab/bench.c',
+    'dev/lab/bench.lds',
+    'dev/lab/stubs.c',
+    'dev/lab/arch.py',
+    'dev/lab/workload.py',
+    'dev/lab/emu.py',
+    'dev/lab/real_calls.bin.xz',
+)
+
+
+def is_glibc(name):
+    return name.endswith(GLIBC_SUFFIX)
+
+
+def code_sig_paths(root):
+    """Deterministic ordered list of source files that define kernels, compiler, bench, glibc pin, and workload."""
+    r = Path(root).resolve()
+    paths = []
+    for p in sorted(r.glob('*.sk')):
+        if p.name == 'configs.sk' or p.is_symlink():
+            continue
+        if p.is_file():
+            paths.append(p)
+    for rel in CODE_SIG_FIXED_FILES:
+        p = r / rel
+        if not p.is_file():
+            raise FileNotFoundError('code_sig missing required source file: %s' % p)
+        paths.append(p)
+    opt_dir = r / 'dev/opt'
+    for p in sorted(opt_dir.glob('*.py')):
+        if p.is_file():
+            paths.append(p)
+    return sorted(paths, key=lambda x: x.relative_to(r).as_posix())
+
+
+def compute_code_sig(root):
+    """SHA-256 fingerprint of all sources affecting measured kernel/bench/glibc/workload behavior."""
+    r = Path(root).resolve()
+    h = hashlib.sha256()
+    h.update(('format_ver=%d\n' % FORMAT_VER).encode())
+    for p in code_sig_paths(r):
+        rel = p.relative_to(r).as_posix().encode()
+        data = p.read_bytes()
+        h.update(rel)
+        h.update(b'\0')
+        h.update(str(len(data)).encode())
+        h.update(b'\0')
+        h.update(data)
+    return h.hexdigest()
 
 
 def l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1):
@@ -360,13 +422,16 @@ class Solver:
         return pick
 
 
-def machine_wls(runs, bit_map, res=RES_BAND, z=2.0):
-    """Pool runs per physical machine via 1/SE^2 WLS, stripping orthogonal _jcc suffixes.
+def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
+    """Pool runs per physical machine via 1/SE^2 WLS on the FULL candidate graph (ours + glibc).
 
-    Returns (hosts, wls):
+    Solving WLS on the full graph preserves all variance-covariance relations even when
+    a *_glibc candidate was the tournament leader. Returns (hosts, wls_ours, wls_all, vs_glibc):
       hosts[m] = {'bits': frozenset[str], 'l1_log2': int, 'l2_log2': int, 'l3_log2': int,
-                  'l1d_kb': int, 'l2_kb': int, 'l3_kb': int, 'nruns': int}
-      wls[m][slot][cand] = (delta, se, lcb_regret)
+                  'l1d_kb': int, 'l2_kb': int, 'l3_kb': int, 'nruns': int, ...}
+      wls_ours[m][slot][cand] = (delta, se, lcb_regret)  # non-glibc candidates vs best non-glibc
+      wls_all[m][slot][cand]  = (delta, se, lcb_regret)  # all candidates (ours + glibc) vs best all
+      vs_glibc[m][slot][cand] = (delta, se, lcb_lag)     # cost[cand] - cost[glibc], SE, max(0, delta - z*se)
     """
     by_machine = collections.defaultdict(list)
     for r in runs:
@@ -374,7 +439,9 @@ def machine_wls(runs, bit_map, res=RES_BAND, z=2.0):
 
     floor = math.log1p(res)
     hosts = {}
-    wls = {}
+    wls_ours = {}
+    wls_all = {}
+    vs_glibc = {}
     for m, mruns in sorted(by_machine.items()):
         mruns = sorted(mruns, key=lambda r: (r.started, r.name))
         meta = {}
@@ -448,7 +515,9 @@ def machine_wls(runs, bit_map, res=RES_BAND, z=2.0):
             'nruns': len(mruns),
         }
 
-        wls[m] = {}
+        wls_ours[m] = {}
+        wls_all[m] = {}
+        vs_glibc[m] = {}
         slots = sorted({s for r in mruns for s in r.pairs})
         for slot in slots:
             rows = []
@@ -486,13 +555,41 @@ def machine_wls(runs, bit_map, res=RES_BAND, z=2.0):
             if not got:
                 continue
             cost, var = got
-            best = min(cost, key=cost.get)
-            wls[m][slot] = {
+            best_all = min(cost, key=cost.get)
+            wls_all[m][slot] = {
                 c: (
-                    max(0.0, cost[c] - cost[best]),
-                    math.sqrt(max(0.0, var(c, best))),
-                    max(0.0, (cost[c] - cost[best]) - max(floor, z * math.sqrt(max(0.0, var(c, best))))),
+                    max(0.0, cost[c] - cost[best_all]),
+                    math.sqrt(max(0.0, var(c, best_all))),
+                    max(0.0, (cost[c] - cost[best_all]) - max(floor, z * math.sqrt(max(0.0, var(c, best_all))))),
                 )
                 for c in best_comp
             }
-    return hosts, wls
+            ours_cands = [c for c in best_comp if not is_glibc(c)]
+            if ours_cands:
+                best_ours = min(ours_cands, key=cost.get)
+                wls_ours[m][slot] = {
+                    c: (
+                        max(0.0, cost[c] - cost[best_ours]),
+                        math.sqrt(max(0.0, var(c, best_ours))),
+                        max(0.0, (cost[c] - cost[best_ours]) - max(floor, z * math.sqrt(max(0.0, var(c, best_ours))))),
+                    )
+                    for c in ours_cands
+                }
+            gl_cands = [c for c in best_comp if is_glibc(c)]
+            if len(gl_cands) == 1 and ours_cands:
+                g = gl_cands[0]
+                vs_glibc[m][slot] = {
+                    c: (
+                        cost[c] - cost[g],
+                        math.sqrt(max(0.0, var(c, g))),
+                        max(0.0, (cost[c] - cost[g]) - z * math.sqrt(max(0.0, var(c, g)))),
+                    )
+                    for c in ours_cands
+                }
+    return hosts, wls_ours, wls_all, vs_glibc
+
+
+def machine_wls(runs, bit_map, res=RES_BAND, z=2.0, include_glibc=False):
+    """Pool runs per physical machine via 1/SE^2 WLS, stripping orthogonal _jcc suffixes."""
+    hosts, wls_ours, wls_all, _ = machine_wls_full(runs, bit_map, res=res, z=z)
+    return hosts, (wls_all if include_glibc else wls_ours)
