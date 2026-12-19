@@ -10,11 +10,12 @@ enum:
     STR_FSRS = 256
     STR_FZRM = 512
     STR_L3_INCL = 1024
+    STR_ZEN5 = 2048
 
 
 enum:
-    TIKHONOV_MODE_F = 54
-    TIKHONOV_HW_F = 7
+    TIKHONOV_MODE_F = 85
+    TIKHONOV_HW_F = 9
     TIKHONOV_K_HI = 24
     TIKHONOV_EVEX_BAR = 82
     TIKHONOV_STRIDE = 24
@@ -74,8 +75,6 @@ struct str_bundle:
     strcspn_1: fn(from: *u8, s: *u8, c: u8) -> usize
     strcspn_2: fn(from: *u8, s: *u8, c0: u8, c1: u8) -> usize
     scan_tables: usize
-    cmp_fixed: cmp_fn
-    chr_fixed: chr_fn
 
 
 struct str_config:
@@ -251,8 +250,14 @@ fn str_host_of(c: *str_cpuid) -> u32:
     if bit(c.eax7_1, 12):
         have |= u32(STR_FZRM)
 
+    if (have & u32(STR_FSRS | STR_FZRM)) != 0:
+        have |= u32(STR_FSRM)
+
     if c.cache_flags & 2:
         have |= u32(STR_L3_INCL)
+
+    if (have & u32(STR_AMD)) != 0 and family >= 0x1a:
+        have |= u32(STR_ZEN5)
 
     if intel:
         for i in 0..len(jcc_erratum):
@@ -350,79 +355,58 @@ fn tikhonov_hw_bits(bits: u32, b: *mut i32):
     b[3] = tikhonov_flag(bits, u32(STR_FZRM))
     b[4] = tikhonov_flag(bits, u32(STR_L3_INCL))
     b[5] = tikhonov_flag(bits, u32(STR_AMD))
+    b[6] = tikhonov_flag(bits, u32(STR_JCC))
+    b[7] = tikhonov_flag(bits, u32(STR_ZEN5))
 
 
 @noinline
 fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
-    b: [6]i32
+    b: [8]i32
     tikhonov_hw_bits(f.bits, &b[0])
     ki = i32(k)
     l1 = i32(f.l1_log2)
     l2 = i32(f.l2_log2)
+    l3 = i32(f.l3_log2)
     l3s = i32(f.l3_share_log2)
-    s_small = 0
-    s_l1 = 0
-    s_l2m = 0
-    s_l2 = 0
-    s_l3m = 0
-    s_l3 = 0
-    s_l3p = 0
-    s_l3p2 = 0
-    r_mid = 0
-
-    if ki <= 11:
-        s_small = 1
-
-    if ki >= l1 - 1:
-        s_l1 = 1
-
-    if ki >= l2 - 4:
-        s_l2m = 1
-
-    if ki >= l2:
-        s_l2 = 1
-
-    if ki >= l3s - 1:
-        s_l3m = 1
-
-    if ki >= l3s:
-        s_l3 = 1
-
-    if ki >= l3s + 1:
-        s_l3p = 1
-
-    if ki >= l3s + 2:
-        s_l3p2 = 1
-
-    if ki >= 12 and ki < l3s:
-        r_mid = 1
 
     x[0] = 4
 
-    for j in 0..6:
+    for j in 0..8:
         x[1 + j] = b[j] * 4
 
-    x[7] = s_small * 4
-    x[8] = s_l1 * 4
-    x[9] = s_l2m * 4
-    x[10] = s_l2 * 4
-    x[11] = s_l3m * 4
-    x[12] = s_l3 * 4
-    x[13] = s_l3p * 4
-    x[14] = s_l3p2 * 4
-    x[15] = tikhonov_clamp(ki - l1, 0, 8)
-    x[16] = tikhonov_clamp(ki - l2, 0, 6)
-    x[17] = tikhonov_clamp(ki - l3s, 0, 4)
+    x[9] = select(ki <= 11, 4, 0)
+    x[10] = select(ki >= l1 - 1, 4, 0)
+    x[11] = select(ki >= l2 - 4, 4, 0)
+    x[12] = select(ki >= l2, 4, 0)
+    x[13] = select(ki >= l3s - 1, 4, 0)
+    x[14] = select(ki >= l3s, 4, 0)
+    x[15] = select(ki >= l3s + 1, 4, 0)
+    x[16] = select(ki >= l3s + 2, 4, 0)
+    x[17] = select(ki >= l3 - 1, 4, 0)
+    x[18] = tikhonov_clamp(ki - l1, 0, 8)
+    x[19] = tikhonov_clamp(ki - l2, 0, 6)
+    x[20] = tikhonov_clamp(ki - l3s, 0, 4)
 
-    for j in 0..6:
-        bv = b[j] * 4
-        base = 18 + j * 6
-        x[base] = bv * s_small
-        x[base + 1] = bv * r_mid
-        x[base + 2] = bv * s_l2
-        x[base + 3] = bv * s_l3
-        x[base + 4] = bv * s_l3p
-        x[base + 5] = bv * s_l3p2
+    r: [8]i32
+    r[0] = x[9]
+    r[1] = x[10]
+    r[2] = 0
+
+    if ki >= 12 and ki < l3s:
+        r[2] = 4
+
+    r[3] = x[12]
+    r[4] = x[14]
+    r[5] = x[15]
+    r[6] = x[16]
+    r[7] = x[17]
+
+    for j in 0..8:
+        bj = b[j]
+        base = 21 + j * 8
+
+        for t in 0..8:
+            x[base + t] = select(bj != 0, r[t], 0)
 
 
 @noinline
@@ -440,12 +424,12 @@ fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
     if not (f.bits & STR_AVX512):
         return false
 
-    b: [6]i32
+    b: [8]i32
     tikhonov_hw_bits(f.bits, &b[0])
-    x: [7]i32
+    x: [9]i32
     x[0] = 4
 
-    for j in 0..6:
+    for j in 0..8:
         x[1 + j] = b[j] * 4
 
     return tikhonov_dot(w, &x[0], TIKHONOV_HW_F) > TIKHONOV_EVEX_BAR
@@ -488,7 +472,7 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     seg_pen = spec.seg_pen
     n = u32(TIKHONOV_K_HI) - gen_lo
     pref: [120]i64
-    feat: [54]i32
+    feat: [85]i32
     p = &pref[0]
 
     where n_modes <= 5, n <= 23:

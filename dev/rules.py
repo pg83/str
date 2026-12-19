@@ -9,13 +9,14 @@ Architecture:
   decomposed along the orthogonal Mode x ISA axes:
     - Mode cost model (per family & algorithm mode: loop / rep / nt / nt2):
       Predicts expected regret over physical hardware bits (ERMS, FSRM, FSRS,
-      FZRM, L3_INCL, AMD) and cache-relative size features (L1, L2, L3/thread)
-      with bit x regime interactions. Quantized to i16 fixed-point weights in
-      .rodata and evaluated directly at startup by tikhonov_solve_regimes() in
-      dispatch.sk (exact globally optimal <=3-regime partition over legal modes).
+      FZRM, L3_INCL, AMD, JCC, ZEN5) and cache-relative size features (L1, L2,
+      L3/thread, L3 total) with bit x regime interactions. Quantized to i16
+      fixed-point weights in .rodata and evaluated directly at startup by
+      tikhonov_solve_regimes() in dispatch.sk (exact globally optimal <=3-regime
+      partition over legal modes, with per-family seg_pen tuned via LOAO-CV).
     - EVEX width model (ZMM tier, evex 256-bit vs evex512 512-bit):
       Predicts advantage of 256-bit EVEX over 512-bit EVEX over physical HW bits
-      (7 i16 weights per mode) evaluated at startup by tikhonov_prefer_evex().
+      (9 i16 weights per mode) evaluated at startup by tikhonov_prefer_evex().
     - Scalar & parameter models (per ISA tier):
       Predicts advantage over the canonical ISA kernel / default setting over
       physical HW bits (shrinking to the canonical ISA baseline under weak data),
@@ -59,7 +60,6 @@ UNIT_ORDER = ('sse2', 'sse42', 'avx2', 'evex', 'evex512')
 FAMILIES = ('copy_no', 'copy_of', 'copy_ob', 'fill', 'cmp', 'chr')
 STR_REGIMES = 3
 STR_CUTS = 2
-BUNDLE_FIXED_FAMILIES = ('cmp', 'chr')
 FAMILY_TYPE = {
     'copy_no': 'copy_fn',
     'copy_of': 'copy_fn',
@@ -95,7 +95,7 @@ ISA_FORBIDS = {
 ZMM_STORE_PREFIXES = ('memcpy_', 'memmove_', 'memset_', 'strcpy_', 'strcat_', 'copy_', 'fill_loop_')
 
 # Physical non-ISA bits used by Tikhonov models (order MUST match tikhonov_hw_bits in dispatch.sk).
-TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD')
+TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5')
 TIKHONOV_SCALAR_HW_BITS = ('ZMM',) + TIKHONOV_HW_BITS  # build-time scalar Tikhonov features (cross-tier)
 MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 
@@ -103,13 +103,14 @@ MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 TIKHONOV_SCALE = 4096          # i16 weight scale (1.0 == 4096, step == 0.024%)
 TIKHONOV_FEAT_SCALE = 4        # integer feature scale (1.0 == 4, hinges in 0.25 units)
 TIKHONOV_K_HI = 24             # exclusive upper measured size-class k (k >= 24 inherits last regime)
-TIKHONOV_MODE_F = 54           # 1 + 6 bits + 11 size/cache + 6*6 interactions
-TIKHONOV_HW_F = 7              # 1 + 6 physical HW bits
+TIKHONOV_MODE_F = 85           # 1 + 8 bits + 12 size/cache + 8*8 interactions
+TIKHONOV_HW_F = 9              # 1 + 8 physical HW bits
 TIKHONOV_EVEX_BAR = 82         # 0.005 * SCALE * FEAT_SCALE (RES_BAND tie-break on same EVEX domain)
 TIKHONOV_SCALAR_BAR = 246      # 0.015 * SCALE * FEAT_SCALE (canonical ISA prior margin for scalar)
 TIKHONOV_PARAM_BAR = 82        # 0.005 * SCALE * FEAT_SCALE (default setting margin for scan_tables)
-TIKHONOV_SEG_PEN = 410         # 0.025 * SCALE * FEAT_SCALE (regime transition parsimony penalty)
-TIKHONOV_FIXED_SEG_PEN = 5734  # 0.350 * SCALE * FEAT_SCALE (cmp/chr: splitting forfeits devirtualization)
+TIKHONOV_SEG_PEN = 410         # 0.025 * SCALE * FEAT_SCALE (default fallback when <3 architectures)
+TIKHONOV_SEG_PEN_GRID = (164, 328, 410, 655)  # 1%, 2%, 2.5%, 4% LOAO-CV grid (bounded so 2*seg_pen never blocks real 3-regime middle segments)
+TIKHONOV_SEG_PEN_TIE_EPS = 1e-5  # 0.001% tie-break preferring larger seg_pen (fewer regime switches)
 
 # Tikhonov regularization strengths alpha (diagonal D = diag(alpha_int, alpha_slope, ...)).
 TIKHONOV_ALPHA_MODE = 10.0
@@ -354,6 +355,7 @@ class Node:
             if jcc_mode:
                 can_jcc = (
                     'AMD' not in self.known_bits
+                    and 'ZEN5' not in self.known_bits
                     and 'ZMM' not in self.known_bits
                     and 'AVX2' not in self.forbidden_isa
                     and 'SSE42' not in self.forbidden_isa
@@ -421,11 +423,12 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
     A = [[0.0] * p for _ in range(p)]
     b = [0.0] * p
     for xi, yi, wi in zip(X, y, w):
-        for j in range(p):
+        nz = [j for j, v in enumerate(xi) if v != 0.0]
+        for idx_a, j in enumerate(nz):
             wx = wi * xi[j]
             b[j] += wx * yi
             row = A[j]
-            for l in range(j, p):
+            for l in nz[idx_a:]:
                 row[l] += wx * xi[l]
     a0 = alpha_intercept if alpha_intercept is not None else (alpha if penalize_intercept else 1e-9)
     for j in range(p):
@@ -439,13 +442,13 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
 
 
 def _mode_alpha_diag():
-    """Diagonal Tikhonov penalties for the 54-feature mode model."""
+    """Diagonal Tikhonov penalties for the 85-feature mode model."""
     diag = [TIKHONOV_ALPHA_MODE] * TIKHONOV_MODE_F
     diag[0] = 1e-9
     amd_idx = TIKHONOV_HW_BITS.index('AMD')
     diag[1 + amd_idx] = TIKHONOV_ALPHA_MODE_VENDOR
-    base = 1 + len(TIKHONOV_HW_BITS) + 11 + amd_idx * 6
-    for j in range(base, base + 6):
+    base = 1 + len(TIKHONOV_HW_BITS) + 12 + amd_idx * 8
+    for j in range(base, base + 8):
         diag[j] = TIKHONOV_ALPHA_MODE_VENDOR_INTER
     return diag
 
@@ -478,7 +481,7 @@ def tikhonov_mode_feat(host, k):
     bits = host['bits']
     S = TIKHONOV_FEAT_SCALE
     b = [1 if name in bits else 0 for name in TIKHONOV_HW_BITS]
-    l1, l2, l3s = host['l1_log2'], host['l2_log2'], host['l3_share_log2']
+    l1, l2, l3, l3s = host['l1_log2'], host['l2_log2'], host['l3_log2'], host['l3_share_log2']
     s_small = 1 if k <= 11 else 0
     s_l1 = 1 if k >= l1 - 1 else 0
     s_l2m = 1 if k >= l2 - 4 else 0
@@ -487,10 +490,11 @@ def tikhonov_mode_feat(host, k):
     s_l3 = 1 if k >= l3s else 0
     s_l3p = 1 if k >= l3s + 1 else 0
     s_l3p2 = 1 if k >= l3s + 2 else 0
+    s_l3t = 1 if k >= l3 - 1 else 0
     r_mid = 1 if (k >= 12 and k < l3s) else 0
     f = [S] + [v * S for v in b] + [
         s_small * S, s_l1 * S, s_l2m * S, s_l2 * S,
-        s_l3m * S, s_l3 * S, s_l3p * S, s_l3p2 * S,
+        s_l3m * S, s_l3 * S, s_l3p * S, s_l3p2 * S, s_l3t * S,
         _clamp_i(k - l1, 0, 8),
         _clamp_i(k - l2, 0, 6),
         _clamp_i(k - l3s, 0, 4),
@@ -499,11 +503,13 @@ def tikhonov_mode_feat(host, k):
         bv4 = bv * S
         f.extend([
             bv4 * s_small,
+            bv4 * s_l1,
             bv4 * r_mid,
             bv4 * s_l2,
             bv4 * s_l3,
             bv4 * s_l3p,
             bv4 * s_l3p2,
+            bv4 * s_l3t,
         ])
     return f
 
@@ -689,7 +695,143 @@ class TikhonovFamilyModel:
         return fns[2]
 
 
-def fit_model(src, hosts, wls, train_machines, include_glibc=False):
+def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_glibc=False):
+    """Fit Tikhonov mode-regret + EVEX-width models for every family given per-family seg_pen."""
+    fixed_models = {}
+    class_models = {}
+    family_meta = {}
+    for fam in FAMILIES:
+        fixed_ks, gen_lo, cand_ranges = src.family_structure(fam)
+        family_meta[fam] = (fixed_ks, gen_lo, cand_ranges)
+        for kf in fixed_ks:
+            kcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= kf <= hi and 'ERMS' not in needs.get(c, ()))
+            if not kcands:
+                kcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= kf <= hi)
+            fixed_models[(fam, kf)] = TikhonovScalarModel('%s.%d' % (fam, kf), kcands, needs, {}, is_param=False)
+
+        gcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= gen_lo and hi >= 63)
+        if include_glibc:
+            gl = fam + objective.GLIBC_SUFFIX
+            gcands.append(gl)
+            needs[gl] = frozenset()
+        modes = sorted({kernel_mode(fam, c) for c in gcands}, key=lambda x: MODE_PRIOR_RANK.get(x, 9))
+        ks = list(range(gen_lo, TIKHONOV_K_HI))
+        seg_pen = seg_pens.get(fam, TIKHONOV_SEG_PEN)
+
+        mode_weights = []
+        evex_weights = {}
+        for m_idx, md in enumerate(modes):
+            X, y, w = [], [], []
+            for m in train_machines:
+                mbits = hosts[m]['bits']
+                if not (MODE_NEEDS[md] <= mbits):
+                    continue
+                if sum(1 for x in modes if MODE_NEEDS[x] <= mbits) < 2:
+                    continue
+                for k in ks:
+                    row = wls[m].get('%s.%d' % (fam, k), {})
+                    mcands = [c for c in gcands if kernel_mode(fam, c) == md and c in row and needs.get(c, frozenset()) <= mbits]
+                    if not mcands:
+                        continue
+                    best_c = min(mcands, key=lambda c: row[c][0])
+                    d, se, _ = row[best_c]
+                    X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(hosts[m], k)])
+                    y.append(min(d, TIKHONOV_REGRET_CAP))
+                    # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
+                    w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
+            if X:
+                beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, alpha_diag=_mode_alpha_diag())
+                mode_weights.append(quantize_i16(beta))
+            else:
+                # Bootstrap / unmeasured mode prior: canonical mode (index 0) = 0, others = +1.0.
+                mode_weights.append([0 if m_idx == 0 else TIKHONOV_SCALE] + [0] * (TIKHONOV_MODE_F - 1))
+
+            # EVEX 256-bit vs 512-bit Tikhonov model across all machines where both kernels are legal.
+            mcands = [c for c in gcands if kernel_mode(fam, c) == md]
+            e256 = [c for c in mcands if isa_of_kernel(c) == 'evex']
+            e512 = [c for c in mcands if isa_of_kernel(c) == 'evex512']
+            if e256 and e512:
+                EX, Ey, Ew = [], [], []
+                k_lo = 20 if md in ('nt', 'nt2') else gen_lo
+                need_both = needs.get(e256[0], frozenset()) | needs.get(e512[0], frozenset())
+                for m in train_machines:
+                    if not (need_both <= hosts[m]['bits']):
+                        continue
+                    wsum = wd = 0.0
+                    for k in range(k_lo, TIKHONOV_K_HI):
+                        row = wls[m].get('%s.%d' % (fam, k), {})
+                        if e256[0] in row and e512[0] in row:
+                            diff = row[e512[0]][0] - row[e256[0]][0]
+                            se = math.hypot(max(row[e512[0]][1], 0.005), max(row[e256[0]][1], 0.005))
+                            wk = 1.0 / (se * se)
+                            wsum += wk
+                            wd += wk * diff
+                    if wsum > 0:
+                        EX.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_hw_feat(hosts[m])])
+                        Ey.append(wd / wsum)
+                        Ew.append(1.0)
+                if EX:
+                    ebeta = tikhonov_fit(EX, Ey, Ew, TIKHONOV_ALPHA_EVEX, penalize_intercept=False)
+                    evex_weights[md] = quantize_i16(ebeta)
+                else:
+                    evex_weights[md] = [0] * TIKHONOV_HW_F
+
+        class_models[fam] = TikhonovFamilyModel(
+            fam, gen_lo, gcands, modes, mode_weights, evex_weights, seg_pen, needs,
+        )
+    return fixed_models, class_models, family_meta
+
+
+def _select_seg_pens_loao(src, hosts, wls, train_machines, needs, include_glibc=False):
+    """Select per-family seg_pen by leave-one-architecture-out CV over TIKHONOV_SEG_PEN_GRID."""
+    by_arch = collections.defaultdict(list)
+    for m in train_machines:
+        by_arch[hosts[m].get('arch_key', (m,))].append(m)
+    if len(by_arch) < 3:
+        return {fam: TIKHONOV_SEG_PEN for fam in FAMILIES}
+    default_pens = {fam: TIKHONOV_SEG_PEN for fam in FAMILIES}
+    err_sum = {fam: {sp: 0.0 for sp in TIKHONOV_SEG_PEN_GRID} for fam in FAMILIES}
+    err_cnt = {fam: {sp: 0 for sp in TIKHONOV_SEG_PEN_GRID} for fam in FAMILIES}
+    for _, held_group in sorted(by_arch.items()):
+        held_set = set(held_group)
+        fold_train = [m for m in train_machines if m not in held_set]
+        _, fold_class, fold_meta = _fit_class_models(
+            src, hosts, wls, fold_train, dict(needs), default_pens, include_glibc=include_glibc,
+        )
+        for fam in FAMILIES:
+            fm = fold_class[fam]
+            _, gen_lo, _ = fold_meta[fam]
+            if len(fm.modes) <= 1:
+                continue
+            for sp in TIKHONOV_SEG_PEN_GRID:
+                fm.seg_pen = sp
+                tot = 0.0
+                cnt = 0
+                for m in held_group:
+                    h = hosts[m]
+                    fns, cuts = fm.predict_regimes(h, jcc=False)
+                    for k in range(gen_lo, TIKHONOV_K_HI):
+                        row = wls[m].get('%s.%d' % (fam, k), {})
+                        if not row:
+                            continue
+                        n_probe = (1 << k) + 1
+                        pick = fns[0] if n_probe <= cuts[0] else (fns[1] if n_probe <= cuts[1] else fns[2])
+                        tot += row[pick][0] if pick in row else 0.5
+                        cnt += 1
+                err_sum[fam][sp] += tot
+                err_cnt[fam][sp] += cnt
+    chosen = {}
+    for fam in FAMILIES:
+        if all(err_cnt[fam][sp] == 0 for sp in TIKHONOV_SEG_PEN_GRID):
+            chosen[fam] = TIKHONOV_SEG_PEN
+            continue
+        errs = {sp: err_sum[fam][sp] / max(1, err_cnt[fam][sp]) for sp in TIKHONOV_SEG_PEN_GRID}
+        best_err = min(errs.values())
+        chosen[fam] = max(sp for sp in TIKHONOV_SEG_PEN_GRID if errs[sp] <= best_err + TIKHONOV_SEG_PEN_TIE_EPS)
+    return chosen
+
+
+def fit_model(src, hosts, wls, train_machines, include_glibc=False, seg_pens=None):
     """Fit full Tikhonov-regularized dispatch model on train_machines (ours-only or all=ours+glibc)."""
     needs = dict(src.base_needs)
     scalar_models = {}
@@ -748,88 +890,11 @@ def fit_model(src, hosts, wls, train_machines, include_glibc=False):
                 entries.append((c, quantize_i16(beta)))
         param_models[p] = TikhonovScalarModel(p, cands, needs, {canon: entries} if entries else {}, is_param=True)
 
-    fixed_models = {}
-    class_models = {}
-    family_meta = {}
-    for fam in FAMILIES:
-        fixed_ks, gen_lo, cand_ranges = src.family_structure(fam)
-        family_meta[fam] = (fixed_ks, gen_lo, cand_ranges)
-        for kf in fixed_ks:
-            kcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= kf <= hi and 'ERMS' not in needs.get(c, ()))
-            if not kcands:
-                kcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= kf <= hi)
-            fixed_models[(fam, kf)] = TikhonovScalarModel('%s.%d' % (fam, kf), kcands, needs, {}, is_param=False)
-
-        gcands = sorted(c for c, (lo, hi) in cand_ranges.items() if lo <= gen_lo and hi >= 63)
-        if include_glibc:
-            gl = fam + objective.GLIBC_SUFFIX
-            gcands.append(gl)
-            needs[gl] = frozenset()
-        modes = sorted({kernel_mode(fam, c) for c in gcands}, key=lambda x: MODE_PRIOR_RANK.get(x, 9))
-        ks = list(range(gen_lo, TIKHONOV_K_HI))
-        seg_pen = TIKHONOV_FIXED_SEG_PEN if fam in BUNDLE_FIXED_FAMILIES else TIKHONOV_SEG_PEN
-
-        mode_weights = []
-        evex_weights = {}
-        for m_idx, md in enumerate(modes):
-            X, y, w = [], [], []
-            for m in train_machines:
-                if not (MODE_NEEDS[md] <= hosts[m]['bits']):
-                    continue
-                if not include_glibc and fam in BUNDLE_FIXED_FAMILIES and 'AVX512' not in hosts[m]['bits']:
-                    continue
-                for k in ks:
-                    row = wls[m].get('%s.%d' % (fam, k), {})
-                    mcands = [c for c in gcands if kernel_mode(fam, c) == md and c in row and needs.get(c, frozenset()) <= hosts[m]['bits']]
-                    if not mcands:
-                        continue
-                    best_c = min(mcands, key=lambda c: row[c][0])
-                    d, se, _ = row[best_c]
-                    X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(hosts[m], k)])
-                    bias = 0.015 if (fam in BUNDLE_FIXED_FAMILIES and md == 'w256' and 'AVX512' in hosts[m]['bits']) else 0.0
-                    y.append(min(d, TIKHONOV_REGRET_CAP) + bias)
-                    # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
-                    w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
-            if X:
-                beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, alpha_diag=_mode_alpha_diag())
-                mode_weights.append(quantize_i16(beta))
-            else:
-                # Bootstrap / unmeasured mode prior: canonical mode (index 0) = 0, others = +1.0.
-                mode_weights.append([0 if m_idx == 0 else TIKHONOV_SCALE] + [0] * (TIKHONOV_MODE_F - 1))
-
-            # EVEX 256-bit vs 512-bit Tikhonov model across all machines where both kernels are legal.
-            mcands = [c for c in gcands if kernel_mode(fam, c) == md]
-            e256 = [c for c in mcands if isa_of_kernel(c) == 'evex']
-            e512 = [c for c in mcands if isa_of_kernel(c) == 'evex512']
-            if e256 and e512:
-                EX, Ey, Ew = [], [], []
-                k_lo = 20 if md in ('nt', 'nt2') else gen_lo
-                need_both = needs.get(e256[0], frozenset()) | needs.get(e512[0], frozenset())
-                for m in train_machines:
-                    if not (need_both <= hosts[m]['bits']):
-                        continue
-                    wsum = wd = 0.0
-                    for k in range(k_lo, TIKHONOV_K_HI):
-                        row = wls[m].get('%s.%d' % (fam, k), {})
-                        if e256[0] in row and e512[0] in row:
-                            diff = row[e512[0]][0] - row[e256[0]][0]
-                            se = math.hypot(max(row[e512[0]][1], 0.005), max(row[e256[0]][1], 0.005))
-                            wk = 1.0 / (se * se)
-                            wsum += wk
-                            wd += wk * diff
-                    if wsum > 0:
-                        EX.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_hw_feat(hosts[m])])
-                        Ey.append(wd / wsum)
-                        Ew.append(1.0)
-                if EX:
-                    ebeta = tikhonov_fit(EX, Ey, Ew, TIKHONOV_ALPHA_EVEX, penalize_intercept=False)
-                    evex_weights[md] = quantize_i16(ebeta)
-                else:
-                    evex_weights[md] = [0] * TIKHONOV_HW_F
-
-        class_models[fam] = TikhonovFamilyModel(
-            fam, gen_lo, gcands, modes, mode_weights, evex_weights, seg_pen, needs,
-        )
+    if seg_pens is None:
+        seg_pens = _select_seg_pens_loao(src, hosts, wls, train_machines, needs, include_glibc=include_glibc)
+    fixed_models, class_models, family_meta = _fit_class_models(
+        src, hosts, wls, train_machines, needs, seg_pens, include_glibc=include_glibc,
+    )
 
     return {
         'scalar': scalar_models,
@@ -857,32 +922,36 @@ def valid_cpu_bitsets():
     for tier in tiers:
         amd_opts = (False,) if ('AVX512' in tier and 'ZMM' not in tier) else (False, True)
         for amd in amd_opts:
-            jcc_opts = (False, True) if (not amd and 'AVX2' in tier and 'ZMM' not in tier) else (False,)
-            for jcc in jcc_opts:
-                for erms in (False, True):
-                    fsrm_opts = (False, True) if erms else (False,)
-                    for fsrm in fsrm_opts:
-                        fsrs_opts = (False, True) if erms else (False,)
-                        for fsrs in fsrs_opts:
-                            fzrm_opts = (False, True) if erms else (False,)
-                            for fzrm in fzrm_opts:
-                                for l3_incl in (False, True):
-                                    b = set(tier)
-                                    if amd:
-                                        b.add('AMD')
-                                    if jcc:
-                                        b.add('JCC')
-                                    if erms:
-                                        b.add('ERMS')
-                                    if fsrm:
-                                        b.add('FSRM')
-                                    if fsrs:
-                                        b.add('FSRS')
-                                    if fzrm:
-                                        b.add('FZRM')
-                                    if l3_incl:
-                                        b.add('L3_INCL')
-                                    out.append(frozenset(b))
+            zen5_opts = (False, True) if amd else (False,)
+            for zen5 in zen5_opts:
+                jcc_opts = (False, True) if (not amd and 'AVX2' in tier and 'ZMM' not in tier) else (False,)
+                for jcc in jcc_opts:
+                    for erms in (False, True):
+                        fsrm_opts = (False, True) if erms else (False,)
+                        for fsrm in fsrm_opts:
+                            fsrs_opts = (False, True) if fsrm else (False,)
+                            for fsrs in fsrs_opts:
+                                fzrm_opts = (False, True) if fsrm else (False,)
+                                for fzrm in fzrm_opts:
+                                    for l3_incl in (False, True):
+                                        b = set(tier)
+                                        if amd:
+                                            b.add('AMD')
+                                        if zen5:
+                                            b.add('ZEN5')
+                                        if jcc:
+                                            b.add('JCC')
+                                        if erms:
+                                            b.add('ERMS')
+                                        if fsrm:
+                                            b.add('FSRM')
+                                        if fsrs:
+                                            b.add('FSRS')
+                                        if fzrm:
+                                            b.add('FZRM')
+                                        if l3_incl:
+                                            b.add('L3_INCL')
+                                        out.append(frozenset(b))
     return out
 
 
@@ -901,32 +970,6 @@ def bundle_name_of(bits):
     return base
 
 
-def _const_family_for_bits(fmodel, bits):
-    """If fmodel always returns the same single kernel across all cache configs for bits, return it."""
-    if isinstance(fmodel, Node):
-        def walk(node):
-            if node.choice is not None:
-                return node.choice
-            if node.pred[0] == 'bit':
-                return walk(node.yes if node.pred[1] in bits else node.no)
-            y, n = walk(node.yes), walk(node.no)
-            return y if y is not None and y == n else None
-        return walk(fmodel)
-    seen = set()
-    size_max = (1 << 64) - 1
-    for l1, l2, l3, l3s in VERIFY_CACHES:
-        fns, cuts = fmodel.predict_regimes(
-            {'bits': bits, 'l1_log2': l1, 'l2_log2': l2, 'l3_log2': l3, 'l3_share_log2': l3s},
-            jcc=False,
-        )
-        if cuts[0] != size_max:
-            return None
-        seen.add(fns[0])
-        if len(seen) > 1:
-            return None
-    return next(iter(seen)) if len(seen) == 1 else None
-
-
 def predict_regimes(src, model, host):
     """Return {fam: (fns[STR_REGIMES], cuts[STR_CUTS])} for every size-class family on host."""
     jcc = 'JCC' in host['bits']
@@ -942,10 +985,9 @@ def extract_bundles(src, model):
         valid_cpu_bitsets(),
         key=lambda b: (
             'AVX512' in b, 'ZMM' in b, 'AVX2' in b, 'SSE42' in b,
-            'JCC' in b, 'AMD' in b, 'ERMS' in b, 'FSRM' in b, 'FSRS' in b, 'FZRM' in b, 'L3_INCL' in b,
+            'JCC' in b, 'AMD' in b, 'ZEN5' in b, 'ERMS' in b, 'FSRM' in b, 'FSRS' in b, 'FZRM' in b, 'L3_INCL' in b,
         ),
     )
-    class_models = model.get('class', {})
     for bits in all_bitsets:
         host = {'bits': bits, 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 24, 'l3_share_log2': 20}
         jcc = 'JCC' in bits
@@ -954,24 +996,15 @@ def extract_bundles(src, model):
             for s in src.slots
         )
         params = tuple(model['param'][p].predict(host) for p in src.params)
-        fixed = {}
-        for fam in BUNDLE_FIXED_FAMILIES:
-            if fam in class_models:
-                c = _const_family_for_bits(class_models[fam], bits)
-                fixed[fam + '_fixed'] = _with_jcc(c, jcc) if c is not None else None
-        fixed_key = tuple(fixed.get(fam + '_fixed') for fam in BUNDLE_FIXED_FAMILIES)
-        key = (fns, params, fixed_key, jcc)
+        key = (fns, params, jcc)
         if key not in by_key:
             bname = bundle_name_of(bits)
             if any(b['name'] == bname for b in bundles):
-                suffix = [x.lower() for x in ('AMD', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL') if x in bits]
+                suffix = [x.lower() for x in ('AMD', 'ZEN5', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL') if x in bits]
                 bname += '_' + ('_'.join(suffix) or str(len(bundles)))
             needs = set()
             for fn in fns:
                 if not objective.is_glibc(fn):
-                    needs |= set(UNITS[src.unit[fn]])
-            for fn in fixed.values():
-                if fn is not None and not objective.is_glibc(fn):
                     needs |= set(UNITS[src.unit[fn]])
             idx = len(bundles)
             by_key[key] = idx
@@ -980,12 +1013,11 @@ def extract_bundles(src, model):
                 'needs': sorted(needs, key=src.bits.get),
                 'table': dict(zip(src.slots, fns)),
                 'params': dict(zip(src.params, params)),
-                'fixed': fixed,
                 'jcc': jcc,
             })
         bit_to_bundle[bits] = by_key[key]
 
-    split_order = ('AVX512', 'ZMM', 'AVX2', 'SSE42', 'AMD', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
+    split_order = ('AVX512', 'ZMM', 'AVX2', 'SSE42', 'AMD', 'ZEN5', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
 
     def build_picker(bsets, used=frozenset()):
         targets = {bit_to_bundle[b] for b in bsets}
@@ -1396,10 +1428,6 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             at += n
         for s in src.params:
             out.append(indent + '.%s = %s,' % (s, fmt_param(bundle['params'][s])))
-        for fam in BUNDLE_FIXED_FAMILIES:
-            fname = fam + '_fixed'
-            val = bundle.get('fixed', {}).get(fname)
-            out.append(indent + '.%s = %s,' % (fname, val if val is not None else 'null'))
         return '\n'.join(out)
 
     base_host = {'bits': frozenset(), 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 24, 'l3_share_log2': 20}
@@ -1447,15 +1475,8 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         '',
     ]
 
-    all_bundle_fixed = {
-        fam: (fam in BUNDLE_FIXED_FAMILIES and all(b.get('fixed', {}).get(fam + '_fixed') is not None for b in bundles))
-        for fam in FAMILIES
-    }
-
-    # Emit Tikhonov i16 weight tables and mode-to-kernel resolvers for each non-fixed family.
+    # Emit Tikhonov i16 weight tables and mode-to-kernel resolvers for every family.
     for fam in FAMILIES:
-        if all_bundle_fixed[fam]:
-            continue
         fmodel = model['class'][fam]
         fty = FAMILY_TYPE[fam]
         if len(fmodel.modes) > 1:
@@ -1498,7 +1519,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
     for s in src.params:
         text.append('    t.%s = b.%s' % (s, s))
 
-    has_multi = any((not all_bundle_fixed[fam]) and len(model['class'][fam].modes) > 1 for fam in FAMILIES)
+    has_multi = any(len(model['class'][fam].modes) > 1 for fam in FAMILIES)
     if has_multi:
         text += [
             '    legal_mask: u32 = 0',
@@ -1510,13 +1531,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
     for fam in FAMILIES:
         fmodel = model['class'][fam]
         text.append('')
-        if all_bundle_fixed[fam]:
-            fname = fam + '_fixed'
-            for i in range(STR_REGIMES):
-                text.append('    t.%s[%d] = b.%s' % (fam, i, fname))
-            for i in range(STR_CUTS):
-                text.append('    t.%s_cut[%d] = SIZE_MAX' % (fam, i))
-        elif len(fmodel.modes) == 1:
+        if len(fmodel.modes) == 1:
             text.append('    cur_%s = resolve_%s(f)' % (fam, fam))
             for i in range(STR_REGIMES):
                 text.append('    t.%s[%d] = cur_%s' % (fam, i, fam))
@@ -1958,6 +1973,11 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
         TIKHONOV_ALPHA_MODE, TIKHONOV_ALPHA_EVEX, TIKHONOV_ALPHA_SCALAR_INT, TIKHONOV_ALPHA_SCALAR_SLOPE,
         TIKHONOV_ALPHA_PARAM, TIKHONOV_SCALE,
     ))
+    sp_str = ' '.join(
+        '%s=%d(%.1f%%)' % (fam, model['class'][fam].seg_pen, 100.0 * model['class'][fam].seg_pen / (TIKHONOV_SCALE * TIKHONOV_FEAT_SCALE))
+        for fam in FAMILIES
+    )
+    say('  seg_pen (LOAO-CV): %s' % sp_str)
     say('  bundles: %s' % ', '.join(b['name'] for b in bundles))
     say('')
     say('=== EVEX 256b vs 512b TIKHONOV WEIGHTS (i16, bar=%d) ===' % TIKHONOV_EVEX_BAR)
@@ -1999,6 +2019,7 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
         if len(by_arch) >= 2 and any(len(ms) > 1 for ms in by_arch.values()):
             say('')
             say('=== LEAVE-ONE-ARCH-OUT (LOAO-CV) GENERALIZATION ===')
+            loao_s = loao_c = 0.0
             for akey, group in sorted(by_arch.items()):
                 train_m = [m for m in all_m if m not in group]
                 lm = fit_model(src, hosts, wls, train_m, include_glibc=include_glibc)
@@ -2006,9 +2027,12 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
                     sr, cr = _eval_model_on_host(src, lm, hosts[test_m], wls[test_m])
                     sm = 100.0 * sum(r for _, _, r in sr) / max(1, len(sr))
                     cm = 100.0 * sum(r for f in FAMILIES for _, _, r in cr[f]) / max(1, sum(len(cr[f]) for f in FAMILIES))
+                    loao_s += sm
+                    loao_c += cm
                     say('  held out arch %s (%-22s): scalar=%.2f%%  class=%.2f%%' % (
                         'fam=%x/mod=%x' % (akey[1], akey[2]), test_m[:22], sm, cm,
                     ))
+            say('  MEAN LOAO (%d hosts): scalar=%.2f%%  class=%.2f%%' % (len(all_m), loao_s / len(all_m), loao_c / len(all_m)))
     return '\n'.join(lines) + '\n'
 
 

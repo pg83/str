@@ -38,7 +38,7 @@ DEFAULT_UPLOAD_URL = os.environ.get('STR_VIEW_UPLOAD_URL', 'https://upload.view.
 SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 TAG_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 HW_KEYS = ('vendor', 'eax1', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'fsrm', 'fsrs', 'fzrm', 'l3_incl')
-SHOW_BITS = ('AMD', 'AVX2', 'AVX512', 'ZMM', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
+SHOW_BITS = ('AMD', 'ZEN5', 'AVX2', 'AVX512', 'ZMM', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
 
 
 def _imports():

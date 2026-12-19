@@ -817,8 +817,8 @@ class LabTest(unittest.TestCase):
         _, var_no = objective.solve_wls(['a', 'b'], disagree, overdisperse=False)
         self.assertAlmostEqual(math.sqrt(var_no('b', 'a')), 0.01 / math.sqrt(5), places=6)
 
-        # 2. Granite Rapids feature combination (ERMS + FSRS + FZRM with FSRM=0) must be covered.
-        gnr = frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRS', 'FZRM'})
+        # 2. Granite Rapids feature combination (normalized to FSRM=1 by monotonic ERMS in str_host_of) must be covered.
+        gnr = frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRM', 'FSRS', 'FZRM'})
         self.assertIn(gnr, set(rules.valid_cpu_bitsets()))
 
         # 3. fleet.py slug normalization and end-to-end dry-run + --apply import.
@@ -1027,13 +1027,14 @@ class LabTest(unittest.TestCase):
         w_loop = [0] * rules.TIKHONOV_MODE_F
         w_rep = [0] * rules.TIKHONOV_MODE_F
         w_nt = [0] * rules.TIKHONOV_MODE_F
+        # Indices in 85-feature vector: 0=const, 1..8=HW bits, 9=s_small, 12=s_l2, 14=s_l3.
         w_loop[0] = 1500
-        w_loop[7] = -1500
+        w_loop[9] = -1500
         w_rep[0] = 2000
-        w_rep[10] = -1500
-        w_rep[12] = 2000
+        w_rep[12] = -1500
+        w_rep[14] = 2000
         w_nt[0] = 4000
-        w_nt[12] = -4000
+        w_nt[14] = -4000
         fm = rules.TikhonovFamilyModel(
             'fill', 9,
             ['fill_loop_sse2', 'fill_loop_avx2', 'fill_rep', 'fill_nt_sse2', 'fill_nt_avx2'],
@@ -1057,6 +1058,23 @@ class LabTest(unittest.TestCase):
         self.assertEqual(fns_no, ['fill_loop_avx2', 'fill_nt_avx2', 'fill_nt_avx2'])
         self.assertEqual(cuts_no[0], 1 << 20)
         self.assertEqual(cuts_no[1], (1 << 64) - 1)
+
+        # 3. Microarch features (ZEN5, JCC, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
+        bsets = rules.valid_cpu_bitsets()
+        self.assertTrue(any('ZEN5' in b for b in bsets))
+        for b in bsets:
+            if 'FSRS' in b or 'FZRM' in b:
+                self.assertIn('FSRM', b)
+            if 'ZEN5' in b:
+                self.assertIn('AMD', b)
+        h_z5 = {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRM', 'AMD', 'ZEN5'}),
+                'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21}
+        f_lo = rules.tikhonov_mode_feat(h_z5, 23)
+        f_hi = rules.tikhonov_mode_feat(h_z5, 24)
+        self.assertEqual(len(f_lo), rules.TIKHONOV_MODE_F)
+        self.assertEqual(f_lo[1 + rules.TIKHONOV_HW_BITS.index('ZEN5')], rules.TIKHONOV_FEAT_SCALE)
+        self.assertEqual(f_lo[17], 0)  # s_l3t: k=23 < l3-1=24
+        self.assertEqual(f_hi[17], rules.TIKHONOV_FEAT_SCALE)  # s_l3t: k=24 >= l3-1=24
 
     def test_dual_mode_solver_and_max_lag_metrics(self):
         import objective

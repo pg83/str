@@ -20,6 +20,7 @@ enum {
     STR_FSRS = 256,
     STR_FZRM = 512,
     STR_L3_INCL = 1024,
+    STR_ZEN5 = 2048,
 };
 
 struct str_table {

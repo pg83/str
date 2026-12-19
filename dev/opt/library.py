@@ -442,16 +442,6 @@ def devirtualize_table(fn, config, table_fields):
                 scalar_at[foff] = ('const', config.values[fname])
         else:
             arr_at[foff] = (fname, cnt)
-            fixed = fname + '_fixed'
-            if fixed in config.slots:
-                sym = slot_target(config, fixed)
-                for i in range(cnt):
-                    scalar_at[foff + 8 * i] = ('sym', sym)
-            elif fname.endswith('_cut'):
-                base = fname[:-4]
-                if base + '_fixed' in config.slots:
-                    for i in range(cnt):
-                        scalar_at[foff + 8 * i] = ('const', (1 << 64) - 1)
 
     def table_offset(v):
         op = v.op
@@ -540,9 +530,8 @@ def collect_slot_targets(dispatch, configs, table_fields, data_names=()):
         slot_targets.setdefault(fname, set())
     for c in configs:
         for fname in c.slots:
-            target = fname[:-6] if fname.endswith('_fixed') else fname
-            if target in slot_targets:
-                slot_targets[target].add(slot_target(c, fname))
+            if fname in slot_targets:
+                slot_targets[fname].add(slot_target(c, fname))
     table_sec = _find_data_section(dispatch, 'str_table')
     if table_sec is not None:
         for r in table_sec.relocs:
