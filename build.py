@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import build
 
@@ -9,8 +10,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev
 from lab import arch as lab_arch
 from proof import targets as proof_targets
 
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev/lab/fleet.json")) as _f:
-    FLEET_MANIFEST = json.load(_f)
+build.flags.allow({"FLEET_DIR": {"descr": "use a local fleet directory under the source tree"}})
+_root = Path(__file__).resolve().parent
+FLEET_MANIFEST = {}
+if build.flags.FLEET_DIR:
+    _dir = (_root / build.flags.FLEET_DIR).resolve()
+    _rel = _dir.relative_to(_root)
+    _fleet_inputs = [f"$(S)/{_rel}/{p.name}" for p in sorted(_dir.iterdir())]
+    if not _fleet_inputs:
+        raise ValueError(f"empty fleet directory: {_dir}")
+else:
+    with open(_root / "dev/lab/fleet.json") as _f:
+        FLEET_MANIFEST = json.load(_f)
+    _fleet_inputs = [f"$(B)/lab/fleet/{name}" for name in sorted(FLEET_MANIFEST)]
 
 fleet_files = {
     name: command(
@@ -33,28 +45,54 @@ group("fleet", *fleet_files.values())
 
 SK_SOURCES = [*build.glob("$(S)/*.sk")]
 
-RULES_SOURCES = [
-    *SK_SOURCES,
-    "$(S)/dev/phases.json", "$(S)/dev/profiles.json", "$(S)/dev/strcc.py",
-    "$(S)/dev/encode.py", "$(S)/dev/x86.py", "$(S)/dev/elf.py",
-    "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/str_abi.h",
-    "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
-    "$(S)/dev/lab/arch.py", "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py",
-    "$(S)/dev/lab/real_calls.bin.xz",
-    *build.glob("$(S)/dev/opt/*.py"),
-    *(node.outputs[0] for node in fleet_files.values()),
-]
-
 SOURCES = [*SK_SOURCES, "$(S)/dev/phases.json", "$(S)/dev/profiles.json", "$(S)/dev/strcc.py",
            "$(S)/dev/encode.py", "$(S)/dev/x86.py", *build.glob("$(S)/dev/opt/*.py")]
 
-_configs_cmd = ["python3", "$(S)/dev/rules.py", "-o", "$(B)/configs.sk"]
-if fleet_files:
-    _configs_cmd += ["--fleet-files", *(node.outputs[0] for node in fleet_files.values())]
+configs_bootstrap = command(
+    name="configs_bootstrap",
+    inputs=[*SK_SOURCES, "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", *build.glob("$(S)/dev/opt/*.py")],
+    outputs=["$(B)/lab_probe/configs.sk"],
+    cmd=["python3", "$(S)/dev/rules.py", "--bootstrap", "-o", "$(B)/lab_probe/configs.sk"],
+    descr="GN",
+    color="yellow",
+)
+
+libstr_probe = command(
+    name="libstr_probe",
+    deps=[configs_bootstrap],
+    inputs=[*SOURCES, "$(B)/lab_probe/configs.sk"],
+    outputs=["$(B)/lab_probe/libstr.a", "$(B)/lab_probe/post/libstr.o"],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-D", "STR_TEST", "-I", "$(B)/lab_probe/configs.sk",
+         "-o", "$(B)/lab_probe/libstr.a", "--out", "$(B)/lab_probe/post"],
+    descr="CC",
+    color="cyan",
+)
+
+our_sigs = command(
+    name="our_sigs",
+    deps=[libstr_probe],
+    inputs=["$(B)/lab_probe/libstr.a", "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py"],
+    outputs=["$(B)/our_sigs.json"],
+    cmd=["python3", "$(S)/dev/lab/sigs.py", "--libstr", "$(B)/lab_probe/libstr.a", "--json", "$(B)/our_sigs.json"],
+    descr="SG",
+    color="yellow",
+)
+
+RULES_SOURCES = [
+    *SK_SOURCES,
+    "$(B)/our_sigs.json",
+    "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py",
+    *build.glob("$(S)/dev/opt/*.py"),
+    *_fleet_inputs,
+]
+
+_configs_cmd = ["python3", "$(S)/dev/rules.py", "--sigs", "$(B)/our_sigs.json", "-o", "$(B)/configs.sk"]
+if _fleet_inputs:
+    _configs_cmd += ["--fleet-files", *_fleet_inputs]
 
 configs = command(
     name="configs",
-    deps=[*fleet_files.values()],
+    deps=[our_sigs, *fleet_files.values()],
     inputs=RULES_SOURCES,
     outputs=["$(B)/configs.sk"],
     cmd=_configs_cmd,
@@ -112,41 +150,104 @@ lab_sysroot = command(
     color="yellow",
 )
 
+lab_workload = command(
+    name="lab_workload",
+    inputs=["$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz"],
+    outputs=["$(B)/lab/workload.bin"],
+    cmd=["python3", "$(S)/dev/lab/workload.py", "$(B)/lab/workload.bin"],
+    descr="WL",
+    color="yellow",
+)
+
+libstr_lab = command(
+    name="libstr_lab",
+    deps=[configs],
+    inputs=[*SOURCES, "$(B)/configs.sk"],
+    outputs=["$(B)/lab/libstr.a", "$(B)/lab/post/libstr.o"],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-D", "STR_TEST", "-I", "$(B)/configs.sk",
+         "-o", "$(B)/lab/libstr.a", "--out", "$(B)/lab/post"],
+    descr="CC",
+    color="cyan",
+)
+
+lab_sigs = command(
+    name="lab_sigs",
+    deps=[libstr_lab, lab_sysroot, lab_workload],
+    inputs=[
+        "$(B)/lab/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
+        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
+    ],
+    outputs=["$(B)/lab/sigs.c", "$(B)/lab/sigs.json"],
+    cmd=[
+        "python3", "$(S)/dev/lab/sigs.py",
+        "--libstr", "$(B)/lab/libstr.a",
+        "--libc", "$(B)/lab/sysroot/usr/lib/libc.a",
+        "--workload", "$(B)/lab/workload.bin",
+        "--c-out", "$(B)/lab/sigs.c",
+        "--json", "$(B)/lab/sigs.json",
+    ],
+    descr="SG",
+    color="yellow",
+)
+
 lab = command(
     name="lab",
-    deps=[configs, lab_sysroot],
+    deps=[libstr_lab, lab_sigs, lab_sysroot, lab_workload],
     inputs=[
-        *SOURCES, "$(B)/configs.sk", "$(B)/lab/sysroot",
+        "$(B)/lab/libstr.a", "$(B)/lab/sigs.c", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
         "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
-        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/arch.py",
-        "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz",
+        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/arch.py",
     ],
-    outputs=["$(B)/lab/bench", "$(B)/lab/workload.bin", "$(B)/lab/libstr.a", "$(B)/lab/names.c"],
-    cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--sysroot", "$(B)/lab/sysroot", "-I", "$(B)/configs.sk", "--out", "$(B)/lab"],
+    outputs=["$(B)/lab/bench"],
+    cmd=[
+        "python3", "$(S)/dev/lab/lab.py", "build",
+        "--sysroot", "$(B)/lab/sysroot",
+        "--libstr", "$(B)/lab/libstr.a",
+        "--sigs-c", "$(B)/lab/sigs.c",
+        "--workload-in", "$(B)/lab/workload.bin",
+        "--out", "$(B)/lab",
+    ],
     descr="LB",
     color="magenta",
 )
 
-configs_bootstrap = command(
-    name="configs_bootstrap",
-    inputs=[*SK_SOURCES, "$(S)/dev/rules.py", "$(S)/dev/lab/objective.py", *build.glob("$(S)/dev/opt/*.py")],
-    outputs=["$(B)/lab_probe/configs.sk"],
-    cmd=["python3", "$(S)/dev/rules.py", "--bootstrap", "-o", "$(B)/lab_probe/configs.sk"],
-    descr="GN",
+lab_probe_sigs = command(
+    name="lab_probe_sigs",
+    deps=[libstr_probe, lab_sysroot, lab_workload],
+    inputs=[
+        "$(B)/lab_probe/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
+        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
+    ],
+    outputs=["$(B)/lab_probe/sigs.c", "$(B)/lab_probe/sigs.json"],
+    cmd=[
+        "python3", "$(S)/dev/lab/sigs.py",
+        "--libstr", "$(B)/lab_probe/libstr.a",
+        "--libc", "$(B)/lab/sysroot/usr/lib/libc.a",
+        "--workload", "$(B)/lab/workload.bin",
+        "--c-out", "$(B)/lab_probe/sigs.c",
+        "--json", "$(B)/lab_probe/sigs.json",
+    ],
+    descr="SG",
     color="yellow",
 )
 
 lab_probe = command(
     name="lab_probe",
-    deps=[configs_bootstrap, lab_sysroot],
+    deps=[libstr_probe, lab_probe_sigs, lab_sysroot, lab_workload],
     inputs=[
-        *SOURCES, "$(B)/lab_probe/configs.sk", "$(B)/lab/sysroot",
+        "$(B)/lab_probe/libstr.a", "$(B)/lab_probe/sigs.c", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
         "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
-        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/objective.py", "$(S)/dev/lab/arch.py",
-        "$(S)/dev/lab/workload.py", "$(S)/dev/lab/emu.py", "$(S)/dev/lab/real_calls.bin.xz",
+        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/arch.py",
     ],
-    outputs=["$(B)/lab_probe/bench", "$(B)/lab_probe/workload.bin", "$(B)/lab_probe/libstr.a", "$(B)/lab_probe/names.c"],
-    cmd=["python3", "$(S)/dev/lab/lab.py", "build", "--sysroot", "$(B)/lab/sysroot", "-I", "$(B)/lab_probe/configs.sk", "--out", "$(B)/lab_probe"],
+    outputs=["$(B)/lab_probe/bench", "$(B)/lab_probe/workload.bin"],
+    cmd=[
+        "python3", "$(S)/dev/lab/lab.py", "build",
+        "--sysroot", "$(B)/lab/sysroot",
+        "--libstr", "$(B)/lab_probe/libstr.a",
+        "--sigs-c", "$(B)/lab_probe/sigs.c",
+        "--workload-in", "$(B)/lab/workload.bin",
+        "--out", "$(B)/lab_probe",
+    ],
     descr="LB",
     color="magenta",
 )

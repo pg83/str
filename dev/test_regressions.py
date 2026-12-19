@@ -4,6 +4,7 @@ import io
 import json
 import math
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ DEV = Path(__file__).resolve().parent
 sys.path.insert(0, str(DEV / 'lab'))
 import lab
 import lomo
+import sandbox_probe
 import tune
 import rules
 from opt.lang import SKParser
@@ -662,19 +664,26 @@ class LabTest(unittest.TestCase):
 
     def test_fleet_strict_validation(self):
         import objective
+        import sigs as sigs_mod
 
         src = rules.Sources(DEV.parent)
+        sigs_m = objective.load_kernel_sigs(DEV.parent)
+        gl_sig = sigs_m['glibc_sig'] or ('f' * 64)
+        gl_sym, gl_info = (next(iter(sorted(sigs_m['glibc'].items())))
+                           if sigs_m['glibc'] else ('__glibc_stub', {'size': 64, 'sha256': 'e' * 64}))
         facts = src.bits['SSE42'] | src.bits['AVX2'] | src.bits['ERMS']
         bits = {name for name, val in src.bits.items() if facts & val}
         exp_map = src.expected_slots(bits)
 
         def render_run(drop_meta=(), drop_val=False, bad_val=False, extra_slots=(), drop_slots=(),
                        extra_cand=None, drop_cand=None, drop_t_cand=None, bad_skip=None,
-                       meta_overrides=None):
+                       meta_overrides=None, drop_ksigs=(), bad_ksig=None):
             lines = ['H facts=0x%x config=avx2' % facts]
             meta = {
                 'format_ver': str(objective.FORMAT_VER),
-                'code_sig': objective.compute_code_sig(DEV.parent),
+                'ours_sig': sigs_m['ours_sig'],
+                'glibc_sig': gl_sig,
+                'code_sig': sigs_mod.combine_code_sig(sigs_m['ours_sig'], gl_sig),
                 'workload_sig': 'a' * 64,
                 'started': '1700000000',
                 'vendor': '0x756e6547:0x49656e69:0x6c65746e',
@@ -701,6 +710,21 @@ class LabTest(unittest.TestCase):
             for k, v in meta.items():
                 if k not in drop_meta:
                     lines.append('F key=%s value=%s' % (k, v))
+            for cfn, cinfo in sorted(sigs_m['cpuid'].items()):
+                if cfn not in drop_ksigs:
+                    sha = bad_ksig[1] if (bad_ksig and bad_ksig[0] == cfn) else cinfo['sha256']
+                    lines.append('K name=%s sym=%s size=%d sha=%s' % (cfn, cinfo['sym'], cinfo['size'], sha))
+            used = sorted({c for sl, exp in exp_map.items() if sl not in src.params for c in exp})
+            for c in used:
+                if c in drop_ksigs:
+                    continue
+                if objective.is_glibc(c):
+                    sha = bad_ksig[1] if (bad_ksig and bad_ksig[0] == c) else gl_info['sha256']
+                    lines.append('K name=%s sym=%s size=%d sha=%s' % (c, gl_sym, gl_info['size'], sha))
+                else:
+                    oi = sigs_m['ours'][c]
+                    sha = bad_ksig[1] if (bad_ksig and bad_ksig[0] == c) else oi['sha256']
+                    lines.append('K name=%s sym=%s size=%d sha=%s' % (c, oi['sym'], oi['size'], sha))
             if not drop_val:
                 lines.append('V done bad=%d' % (1 if bad_val else 0))
             for slot, exp in sorted(exp_map.items()):
@@ -772,7 +796,10 @@ class LabTest(unittest.TestCase):
         )
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('l1d_kb',))), 'missing required')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('code_sig',))), 'missing required')
-        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'code_sig': '0' * 64})), 'stale/mismatched code_sig')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'code_sig': '0' * 64})), 'inconsistent code_sig')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'ours_sig': '0' * 64})), 'stale/mismatched ours_sig')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_ksigs=('copy_no_loop_avx2',))), 'missing K kernel hash')
+        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(bad_ksig=('copy_no_loop_avx2', '0' * 64))), 'stale/mismatched kernel ASM hash.*copy_no_loop_avx2')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'format_ver': '1'})), 'incompatible format_ver')
         check_fail(
             lambda p: (
@@ -837,14 +864,21 @@ class LabTest(unittest.TestCase):
 
         # Import two copies of a valid run under a new slug into a temp fleet dir (self-contained, no fleet.json dependency).
         import lzma
+        import sigs as sigs_mod
         src = rules.Sources(DEV.parent)
+        sigs_m = objective.load_kernel_sigs(DEV.parent)
+        gl_sig = sigs_m['glibc_sig'] or ('f' * 64)
+        gl_sym, gl_info = (next(iter(sorted(sigs_m['glibc'].items())))
+                           if sigs_m['glibc'] else ('__glibc_stub', {'size': 64, 'sha256': 'e' * 64}))
         facts = src.bits['SSE42'] | src.bits['AVX2'] | src.bits['ERMS']
         bits = {name for name, val in src.bits.items() if facts & val}
         exp_map = src.expected_slots(bits)
         slines = [
             'H facts=0x%x config=avx2' % facts,
             'F key=format_ver value=%d' % objective.FORMAT_VER,
-            'F key=code_sig value=%s' % objective.compute_code_sig(DEV.parent),
+            'F key=ours_sig value=%s' % sigs_m['ours_sig'],
+            'F key=glibc_sig value=%s' % gl_sig,
+            'F key=code_sig value=%s' % sigs_mod.combine_code_sig(sigs_m['ours_sig'], gl_sig),
             'F key=workload_sig value=%s' % ('c' * 64),
             'F key=started value=1700000000',
             'F key=vendor value=0x756e6547:0x49656e69:0x6c65746e',
@@ -867,6 +901,14 @@ class LabTest(unittest.TestCase):
             'F key=l3_incl value=1',
             'V done bad=0',
         ]
+        for cfn, cinfo in sorted(sigs_m['cpuid'].items()):
+            slines.append('K name=%s sym=%s size=%d sha=%s' % (cfn, cinfo['sym'], cinfo['size'], cinfo['sha256']))
+        for c in sorted({c for sl, exp in exp_map.items() if sl not in src.params for c in exp}):
+            if objective.is_glibc(c):
+                slines.append('K name=%s sym=%s size=%d sha=%s' % (c, gl_sym, gl_info['size'], gl_info['sha256']))
+            else:
+                oi = sigs_m['ours'][c]
+                slines.append('K name=%s sym=%s size=%d sha=%s' % (c, oi['sym'], oi['size'], oi['sha256']))
         for slot, exp in sorted(exp_map.items()):
             cs = sorted(exp)
             slines.append('C slot=%s where=class cands=%s' % (slot, ','.join(cs)))
@@ -1078,9 +1120,14 @@ class LabTest(unittest.TestCase):
 
     def test_dual_mode_solver_and_max_lag_metrics(self):
         import objective
+        import sigs as sigs_mod
 
         src = rules.Sources(DEV.parent)
-        code_sig = objective.compute_code_sig(DEV.parent)
+        sigs_m = objective.load_kernel_sigs(DEV.parent)
+        gl_sig = sigs_m['glibc_sig'] or ('f' * 64)
+        gl_sym, gl_info = (next(iter(sorted(sigs_m['glibc'].items())))
+                           if sigs_m['glibc'] else ('__glibc_stub', {'size': 64, 'sha256': 'e' * 64}))
+        code_sig = sigs_mod.combine_code_sig(sigs_m['ours_sig'], gl_sig)
         wl_sig = 'd' * 64
 
         def make_run_text(facts, meta_extra, glibc_wins=()):
@@ -1088,6 +1135,8 @@ class LabTest(unittest.TestCase):
             exp_map = src.expected_slots(bits)
             meta = {
                 'format_ver': str(objective.FORMAT_VER),
+                'ours_sig': sigs_m['ours_sig'],
+                'glibc_sig': gl_sig,
                 'code_sig': code_sig,
                 'workload_sig': wl_sig,
                 'started': '1700000000',
@@ -1113,6 +1162,14 @@ class LabTest(unittest.TestCase):
             meta.update(meta_extra)
             lines = ['H facts=0x%x config=avx2' % facts]
             lines += ['F key=%s value=%s' % (k, v) for k, v in meta.items()]
+            for cfn, cinfo in sorted(sigs_m['cpuid'].items()):
+                lines.append('K name=%s sym=%s size=%d sha=%s' % (cfn, cinfo['sym'], cinfo['size'], cinfo['sha256']))
+            for c in sorted({c for sl, exp in exp_map.items() if sl not in src.params for c in exp}):
+                if objective.is_glibc(c):
+                    lines.append('K name=%s sym=%s size=%d sha=%s' % (c, gl_sym, gl_info['size'], gl_info['sha256']))
+                else:
+                    oi = sigs_m['ours'][c]
+                    lines.append('K name=%s sym=%s size=%d sha=%s' % (c, oi['sym'], oi['size'], oi['sha256']))
             lines.append('V done bad=0')
             gl_set = set(glibc_wins)
             for slot, exp in sorted(exp_map.items()):
@@ -1998,16 +2055,132 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
             self.assertTrue(any('chain_top' in fn.name for fn in m_chain.functions.values()))
 
 
+class SandboxProbeTest(unittest.TestCase):
+    def test_epyc_memory_request_accounts_for_visible_workers(self):
+        host = sandbox_probe.Platform('AMD7713', ncpu=255, multi=1)
+        spec = sandbox_probe.task_spec(1, 'test', 1, 'AMD_7713', 'owner', host)
+        self.assertEqual(spec['requirements']['cores'], 4)
+        self.assertEqual(spec['requirements']['ram'], 57 << 30)
+
+    def test_select_models_and_only_force_single_slot_when_needed(self):
+        hosts = [
+            dict(cpu='E5-2660 v4', ncpu=16, tags=['INTEL_E5_2660', 'INTEL_E5_2660V4', 'MULTISLOT']),
+            dict(cpu='E5-2660 v4', ncpu=16, tags=['INTEL_E5_2660V4']),
+            dict(cpu='E5645', ncpu=24, tags=['INTEL_E5645']),
+            dict(cpu='AMD7713', ncpu=2, tags=['AMD_7713']),
+        ]
+        pages = [dict(items=hosts[:2], total=4), dict(items=hosts[2:], total=4)]
+        args = ['probe', 'run', '--all-cpus', '--tag', 'test', '--runs', '2', '--dry-run']
+        with patch.object(sandbox_probe, 'api', side_effect=pages) as api, patch.object(sys, 'argv', args), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            sandbox_probe.main()
+        self.assertEqual(api.call_args.kwargs['offset'], 2)
+        specs = [json.loads(line) for line in buf.getvalue().splitlines()]
+        self.assertEqual(len(specs), 4)
+        tags = [s['requirements']['client_tags'] for s in specs]
+        self.assertEqual(tags.count('GENERIC & LINUX & INTEL_E5_2660V4'), 2)
+        self.assertEqual(tags.count('GENERIC & LINUX & ~MULTISLOT & INTEL_E5645'), 2)
+        for spec in specs:
+            self.assertEqual(spec['requirements']['cores'], 4)
+            fields = {f['name']: f['value'] for f in spec['custom_fields']}
+            self.assertIn('--workers auto --smt 1 --parallel 1 --validate --trace', fields['cmdline'])
+            self.assertNotIn('--cpu 0', fields['cmdline'])
+
+    def test_submit_saves_drafts_and_reports_partial_start_failure(self):
+        replies = [{'login': 'test-owner'}, {'id': 42}, {'id': 43},
+                   [{'id': 42, 'status': 'SUCCESS'}, {'id': 43, 'status': 'ERROR'}]]
+        args = ['probe', 'run', '--tag', 'series', '--runs', '2', '--detach']
+        fake_sigs = {'code_sig': 'c' * 64, 'ours_sig': 'o' * 64, 'glibc_sig': 'g' * 64}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lab, 'RUNS', Path(tmp)), \
+                patch.object(sandbox_probe, 'api', side_effect=replies) as api, \
+                patch.object(sandbox_probe, 'upload', return_value=123) as upload, \
+                patch.object(sandbox_probe.objective, 'load_kernel_sigs', return_value=fake_sigs), \
+                patch.object(sandbox_probe.fleet, 'sha256_file', return_value='a' * 64), \
+                patch.object(sys, 'argv', args), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(sandbox_probe.main(), 1)
+            upload.assert_called_once_with('test-owner')
+            self.assertEqual(api.call_args_list[1].args[2]['owner'], 'test-owner')
+            api.assert_called_with('batch/tasks/start', 'PUT', {'id': [42, 43]})
+            state = json.loads((Path(tmp) / 'series/sandbox.json').read_text())
+            self.assertEqual([t['id'] for t in state['tasks']], [42, 43])
+            self.assertEqual(state['code_sig'], 'c' * 64)
+            with self.assertRaisesRegex(SystemExit, 'already exists'):
+                sandbox_probe.main()
+
+    def test_collect_validates_before_install_and_can_resume(self):
+        state = dict(code_sig='a' * 64, ours_sig='d' * 64, glibc_sig='e' * 64,
+                     workload_sig='b' * 64, tasks=[dict(cpu='AMD_7702', id=12)])
+        task = {'id': 12, 'status': 'SUCCESS', 'execution.client': {'id': 'worker'}}
+        resource = dict(type='OTHER_RESOURCE', file_name='script/str-probe.txt', state='READY', id=301)
+        data = ('model name : AMD EPYC 7702 64-Core Processor\nH facts=0x23 config=avx2\n'
+                'F key=code_sig value=%s\nF key=ours_sig value=%s\nF key=glibc_sig value=%s\n'
+                'F key=workload_sig value=%s\nV done bad=0\n' %
+                (state['code_sig'], state['ours_sig'], state['glibc_sig'], state['workload_sig'])).encode()
+        replies = [dict(items=[task]), dict(items=[resource])] * 3
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sandbox_probe, 'api', side_effect=replies), \
+                patch.object(sandbox_probe, 'request', side_effect=[data.replace(b'b' * 64, b'c' * 64), data, data]), \
+                patch.object(rules, 'Sources'), patch.object(rules, 'validate_run', return_value=[]) as validate, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            path = Path(tmp) / 'sandbox.json'
+            path.write_text(json.dumps(state))
+            self.assertEqual(sandbox_probe.collect(path, wait=False), 1)
+            self.assertFalse(list((path.parent / 'probes').iterdir()))
+            self.assertEqual(sandbox_probe.collect(path, wait=False), 0)
+            self.assertEqual(sandbox_probe.collect(path, wait=False), 0)
+            validate.assert_called_once()
+            result = json.loads(path.read_text())['tasks'][0]
+            self.assertEqual(result['host'], 'worker')
+            self.assertEqual(result['output'], 'amd-epyc-7702-sb.12.txt.xz')
+            self.assertIn('AMD EPYC 7702', (path.parent / 'summary.tsv').read_text())
+            output = path.parent / 'probes' / result['output']
+            output.write_bytes(b'truncated')
+            self.assertEqual(sandbox_probe.collect(path, wait=False), 0)
+            self.assertEqual(sandbox_probe.fleet.read_raw_bytes(output), data.split(b'\n', 1)[1])
+
+
 class BenchBinaryTest(unittest.TestCase):
     @staticmethod
     def _bench_dir():
         root = DEV.parent
         cands = [root / '.build/lab', root / '.build/lab_probe']
         for d in cands:
-            ns = d / 'names.c'
+            ns = d / 'sigs.c'
             if (d / 'bench').exists() and ns.exists() and 'bench_code_sig' in ns.read_text():
                 return d
         return None
+
+    def test_table_replacements_can_clobber_caller_saved_registers(self):
+        bdir = self._bench_dir()
+        sysroot = DEV.parent / '.build/lab/sysroot'
+        if bdir is None or not sysroot.exists():
+            self.skipTest('lab sysroot/archive not built yet')
+        # Exercise the actual pre-AVX2 glibc targets even on a modern build host.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'replace.c'
+            source.write_text(r"""#include <string.h>
+#include "str_abi.h"
+
+extern size_t __strlen_sse2(const char *);
+extern size_t __strnlen_sse2(const char *, size_t);
+
+int main(void) {
+    char dst[160];
+    memset(dst, 'x', 80);
+    dst[80] = 0;
+    str_table.strlen = __strlen_sse2;
+    str_strncat(dst, "abcd", 2);
+    if (strcmp(dst + 80, "ab") != 0)
+        return 1;
+    str_table.strnlen = __strnlen_sse2;
+    if (str_strlcat(dst, "ef", sizeof dst) != 84 || strcmp(dst + 80, "abef") != 0)
+        return 2;
+    return 0;
+}
+""")
+            binary = Path(tmp) / 'replace'
+            lab.link_static(sysroot, binary, source, bdir / 'libstr.a')
+            subprocess.run([binary], check=True, cwd=tmp)
 
     def test_bench_binary_layout_and_jcc_invariants(self):
         bdir = self._bench_dir()
@@ -2030,9 +2203,9 @@ class BenchBinaryTest(unittest.TestCase):
         bdir = self._bench_dir()
         sysroot = root / '.build/lab/sysroot'
         if bdir is None or not sysroot.exists():
-            self.skipTest('lab sysroot/archive/names.c not built yet')
+            self.skipTest('lab sysroot/archive/sigs.c not built yet')
         archive = bdir / 'libstr.a'
-        names_src = bdir / 'names.c'
+        names_src = bdir / 'sigs.c'
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)

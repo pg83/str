@@ -144,12 +144,27 @@ struct named {
     unsigned long at;
 };
 
+struct kernel_sig {
+    const char *name;
+    const char *sym;
+    unsigned long at;
+    const void *fn;
+    unsigned size;
+    const char *sha;
+};
+
 extern const unsigned long names_anchor;
 extern const struct named names[];
 extern const unsigned names_count;
 extern const unsigned bench_format_ver;
 extern const char bench_code_sig[];
+extern const char bench_ours_sig[];
+extern const char bench_glibc_sig[];
 extern const char bench_workload_sig[];
+extern const struct kernel_sig bench_our_sigs[];
+extern const unsigned bench_our_sigs_count;
+extern const struct kernel_sig bench_glibc_sigs[];
+extern const unsigned bench_glibc_sigs_count;
 
 enum { WORK_TRACE, WORK_CLASS, WORK_STAND };
 enum { SLOT_NONE, SLOT_SCALAR, SLOT_CLASS, SLOT_VALUE };
@@ -3129,29 +3144,30 @@ struct scalar_slot {
     unsigned off;
     const char *glibc_name;
     void *glibc_fn;
+    const void *glibc_impl;
 };
 
 static const struct scalar_slot scalars[] = {
-    {"memcpy", offsetof(struct str_table, memcpy), "memcpy_glibc", (void *)glibc_w_memcpy},
-    {"memmove", offsetof(struct str_table, memmove), "memmove_glibc", (void *)glibc_w_memmove},
-    {"memset", offsetof(struct str_table, memset), "memset_glibc", (void *)glibc_w_memset},
-    {"memcmp", offsetof(struct str_table, memcmp), "memcmp_glibc", (void *)glibc_w_memcmp},
-    {"strlen", offsetof(struct str_table, strlen), "strlen_glibc", (void *)glibc_w_strlen},
-    {"strcpy", offsetof(struct str_table, strcpy), "strcpy_glibc", (void *)glibc_w_strcpy},
-    {"strcat", offsetof(struct str_table, strcat), "strcat_glibc", (void *)glibc_w_strcat},
-    {"strcmp", offsetof(struct str_table, strcmp), "strcmp_glibc", (void *)glibc_w_strcmp},
-    {"strspn", offsetof(struct str_table, strspn), "strspn_glibc", (void *)glibc_w_strspn},
-    {"strcspn", offsetof(struct str_table, strcspn), "strcspn_glibc", (void *)glibc_w_strcspn},
-    {"memchr", offsetof(struct str_table, memchr), "memchr_glibc", (void *)glibc_w_memchr},
-    {"strnlen", offsetof(struct str_table, strnlen), "strnlen_glibc", (void *)glibc_w_strnlen},
-    {"strlen_tail", offsetof(struct str_table, strlen_tail), "strlen_tail_glibc", (void *)glibc_w_strlen_tail},
-    {"strcmp_tail", offsetof(struct str_table, strcmp_tail), "strcmp_tail_glibc", (void *)glibc_w_strcmp_tail},
-    {"strcpy_long", offsetof(struct str_table, strcpy_long), "strcpy_long_glibc", (void *)glibc_w_strcpy_long},
-    {"strnlen_large", offsetof(struct str_table, strnlen_large), "strnlen_large_glibc", (void *)glibc_w_strnlen_large},
-    {"strspn_1", offsetof(struct str_table, strspn_1), "strspn_1_glibc", (void *)glibc_w_strspn_1},
-    {"strspn_2", offsetof(struct str_table, strspn_2), "strspn_2_glibc", (void *)glibc_w_strspn_2},
-    {"strcspn_1", offsetof(struct str_table, strcspn_1), "strcspn_1_glibc", (void *)glibc_w_strcspn_1},
-    {"strcspn_2", offsetof(struct str_table, strcspn_2), "strcspn_2_glibc", (void *)glibc_w_strcspn_2},
+    {"memcpy", offsetof(struct str_table, memcpy), "memcpy_glibc", (void *)glibc_w_memcpy, (const void *)memcpy},
+    {"memmove", offsetof(struct str_table, memmove), "memmove_glibc", (void *)glibc_w_memmove, (const void *)memmove},
+    {"memset", offsetof(struct str_table, memset), "memset_glibc", (void *)glibc_w_memset, (const void *)memset},
+    {"memcmp", offsetof(struct str_table, memcmp), "memcmp_glibc", (void *)glibc_w_memcmp, (const void *)memcmp},
+    {"strlen", offsetof(struct str_table, strlen), "strlen_glibc", (void *)glibc_w_strlen, (const void *)strlen},
+    {"strcpy", offsetof(struct str_table, strcpy), "strcpy_glibc", (void *)glibc_w_strcpy, (const void *)strcpy},
+    {"strcat", offsetof(struct str_table, strcat), "strcat_glibc", (void *)glibc_w_strcat, (const void *)strcat},
+    {"strcmp", offsetof(struct str_table, strcmp), "strcmp_glibc", (void *)glibc_w_strcmp, (const void *)strcmp},
+    {"strspn", offsetof(struct str_table, strspn), "strspn_glibc", (void *)glibc_w_strspn, (const void *)strspn},
+    {"strcspn", offsetof(struct str_table, strcspn), "strcspn_glibc", (void *)glibc_w_strcspn, (const void *)strcspn},
+    {"memchr", offsetof(struct str_table, memchr), "memchr_glibc", (void *)glibc_w_memchr, (const void *)memchr},
+    {"strnlen", offsetof(struct str_table, strnlen), "strnlen_glibc", (void *)glibc_w_strnlen, (const void *)strnlen},
+    {"strlen_tail", offsetof(struct str_table, strlen_tail), "strlen_tail_glibc", (void *)glibc_w_strlen_tail, (const void *)strlen},
+    {"strcmp_tail", offsetof(struct str_table, strcmp_tail), "strcmp_tail_glibc", (void *)glibc_w_strcmp_tail, (const void *)strcmp},
+    {"strcpy_long", offsetof(struct str_table, strcpy_long), "strcpy_long_glibc", (void *)glibc_w_strcpy_long, (const void *)strcpy},
+    {"strnlen_large", offsetof(struct str_table, strnlen_large), "strnlen_large_glibc", (void *)glibc_w_strnlen_large, (const void *)strnlen},
+    {"strspn_1", offsetof(struct str_table, strspn_1), "strspn_1_glibc", (void *)glibc_w_strspn_1, (const void *)strspn},
+    {"strspn_2", offsetof(struct str_table, strspn_2), "strspn_2_glibc", (void *)glibc_w_strspn_2, (const void *)strspn},
+    {"strcspn_1", offsetof(struct str_table, strcspn_1), "strcspn_1_glibc", (void *)glibc_w_strcspn_1, (const void *)strcspn},
+    {"strcspn_2", offsetof(struct str_table, strcspn_2), "strcspn_2_glibc", (void *)glibc_w_strcspn_2, (const void *)strcspn},
 };
 
 static const char *const family_glibc_names[6] = {
@@ -3161,6 +3177,11 @@ static const char *const family_glibc_names[6] = {
 static void *const family_glibc_fns[6] = {
     (void *)glibc_w_copy_no, (void *)glibc_w_copy_of, (void *)glibc_w_copy_ob,
     (void *)glibc_w_fill, (void *)glibc_w_cmp, (void *)glibc_w_chr,
+};
+
+static const void *const family_glibc_impls[6] = {
+    (const void *)memcpy, (const void *)memmove, (const void *)memmove,
+    (const void *)memset, (const void *)memcmp, (const void *)memchr,
 };
 
 struct value_slot {
@@ -4832,6 +4853,125 @@ static const struct lib lib_ours = {
     str_strlcat,  str_strncat, str_strsep,  str_strtok,  str_strtok_r, str_bcmp,   str_bzero,   str_bcopy,
 };
 
+static const void *resolve_iplt(const void *p) {
+    const u8 *b = (const u8 *)p;
+
+    if (b[0] == 0xf3 && b[1] == 0x0f && b[2] == 0x1e && b[3] == 0xfa) {
+        b += 4;
+    }
+
+    if (b[0] == 0xff && b[1] == 0x25) {
+        int32_t disp;
+        memcpy(&disp, b + 2, sizeof disp);
+        const void *const *slot = (const void *const *)(b + 6 + (intptr_t)disp);
+        return *slot;
+    }
+
+    return p;
+}
+
+static const struct kernel_sig *find_our_sig(const char *name) {
+    for (unsigned i = 0; i < bench_our_sigs_count; i++) {
+        if (!strcmp(bench_our_sigs[i].name, name) || !strcmp(bench_our_sigs[i].sym, name)) {
+            return &bench_our_sigs[i];
+        }
+    }
+
+    return 0;
+}
+
+static const struct kernel_sig *find_glibc_sig(const void *fn) {
+    const void *target = resolve_iplt(fn);
+
+    for (unsigned i = 0; i < bench_glibc_sigs_count; i++) {
+        if (bench_glibc_sigs[i].fn == target) {
+            return &bench_glibc_sigs[i];
+        }
+    }
+
+    return 0;
+}
+
+static int seen_kname(const char **seen, unsigned *nseen, const char *name) {
+    for (unsigned i = 0; i < *nseen; i++) {
+        if (!strcmp(seen[i], name)) {
+            return 1;
+        }
+    }
+
+    if (*nseen < 512) {
+        seen[(*nseen)++] = name;
+    }
+
+    return 0;
+}
+
+static void emit_our_ksig(const char **seen, unsigned *nseen, const char *name) {
+    const struct kernel_sig *ks = find_our_sig(name);
+
+    if (!ks) {
+        fprintf(stderr, "missing machine-code signature for kernel %s\n", name);
+        exit(1);
+    }
+
+    if (seen_kname(seen, nseen, ks->name)) {
+        return;
+    }
+
+    out("K name=%s sym=%s size=%u sha=%s", ks->name, ks->sym, ks->size, ks->sha);
+}
+
+static void emit_glibc_ksig(const char **seen, unsigned *nseen, const char *name, const void *impl) {
+    if (seen_kname(seen, nseen, name)) {
+        return;
+    }
+
+    const struct kernel_sig *ks = find_glibc_sig(impl);
+
+    if (!ks) {
+        fprintf(stderr, "unresolved glibc IFUNC implementation for %s (%p -> %p)\n", name, impl, resolve_iplt(impl));
+        exit(1);
+    }
+
+    out("K name=%s sym=%s size=%u sha=%s", name, ks->sym, ks->size, ks->sha);
+}
+
+static void report_kernel_sigs(unsigned host) {
+    const char *seen[512];
+    unsigned nseen = 0;
+    emit_our_ksig(seen, &nseen, "str_cpuid_read");
+    emit_our_ksig(seen, &nseen, "str_host_of");
+    emit_our_ksig(seen, &nseen, "str_facts_of");
+
+    for (unsigned i = 0; i < sizeof scalars / sizeof scalars[0]; i++) {
+        struct cand cands[CANDS_MAX];
+        int n = scalar_candidates(scalars[i].off, host, cands);
+
+        for (int k = 0; k < n; k++) {
+            if (!strcmp(cands[k].name, scalars[i].glibc_name)) {
+                emit_glibc_ksig(seen, &nseen, cands[k].name, scalars[i].glibc_impl);
+            } else {
+                emit_our_ksig(seen, &nseen, cands[k].name);
+            }
+        }
+    }
+
+    for (int family = 0; family < 6; family++) {
+        for (int cls = 0; cls <= CLASS_TO; cls++) {
+            struct cand cands[CANDS_MAX];
+            int n = class_candidates(family, cls, host, cands);
+
+            for (int k = 0; k < n; k++) {
+                if (!strcmp(cands[k].name, family_glibc_names[family])) {
+                    emit_glibc_ksig(seen, &nseen, cands[k].name, family_glibc_impls[family]);
+                } else {
+                    emit_our_ksig(seen, &nseen, cands[k].name);
+                }
+            }
+        }
+    }
+}
+
 static void report_host(void) {
     const struct str_config *config = str_choose();
     struct str_cpuid cp;
@@ -4845,6 +4985,8 @@ static void report_host(void) {
     char gov[64], mhz[64], cpu_list[1024];
     out("F key=format_ver value=%u", bench_format_ver);
     out("F key=code_sig value=%s", bench_code_sig);
+    out("F key=ours_sig value=%s", bench_ours_sig);
+    out("F key=glibc_sig value=%s", bench_glibc_sig);
     out("F key=workload_sig value=%s", loaded_workload_sig);
     out("F key=started value=%lld", (long long)time(0));
     out("F key=vendor value=0x%08x:0x%08x:0x%08x", cp.vendor_ebx, cp.vendor_edx, cp.vendor_ecx);
@@ -4900,6 +5042,7 @@ static void report_host(void) {
     out("G memcpy=%p memmove=%p memset=%p memcmp=%p strlen=%p strcpy=%p strcmp=%p memchr=%p", (void *)lib_glibc.memcpy, (void *)lib_glibc.memmove,
         (void *)lib_glibc.memset, (void *)lib_glibc.memcmp, (void *)lib_glibc.strlen, (void *)lib_glibc.strcpy, (void *)lib_glibc.strcmp,
         (void *)lib_glibc.memchr);
+    report_kernel_sigs(hfacts);
 }
 
 static void *kernel_by_name(const char *name, unsigned host) {

@@ -5,7 +5,9 @@
 /lab
 /lab_*
 /libstr
+/libstr_probe
 /libstr_wasm2o
+/our_sigs
 /proof_*
 /prove_ir
 __pycache__/

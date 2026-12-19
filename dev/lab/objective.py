@@ -13,68 +13,42 @@ import statistics
 from pathlib import Path
 
 UNITS = ('sse2', 'rep', 'sse42', 'avx2', 'evex', 'evex512')
-FORMAT_VER = 2
+FORMAT_VER = 3
 GLIBC_SUFFIX = '_glibc'
 LOOKS = 2
 RES_BAND = 0.004
 HYSTERESIS = 0.25
 NEVER = (1 << 64) - 1
 REQUIRED_META = (
-    'format_ver', 'code_sig', 'workload_sig',
+    'format_ver', 'code_sig', 'ours_sig', 'glibc_sig', 'workload_sig',
     'started', 'vendor', 'eax1', 'ecx1', 'ebx7', 'ecx7', 'edx7', 'eax7_1',
     'ecx81', 'eax821', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'cache_flags',
     'fsrm', 'fsrs', 'fzrm', 'l3_incl',
 )
 
-CODE_SIG_FIXED_FILES = (
-    'dev/phases.json',
-    'dev/profiles.json',
-    'dev/strcc.py',
-    'dev/encode.py',
-    'dev/x86.py',
-    'dev/elf.py',
-    'dev/lab/str_abi.h',
-    'dev/lab/bench.c',
-    'dev/lab/bench.lds',
-    'dev/lab/stubs.c',
-    'dev/lab/arch.py',
-    'dev/lab/workload.py',
-    'dev/lab/emu.py',
-    'dev/lab/real_calls.bin.xz',
-)
+_SIGS_MEM_CACHE = {}
 
 
 def is_glibc(name):
     return name.endswith(GLIBC_SUFFIX)
 
 
-def code_sig_paths(root):
-    """Deterministic ordered list of source files that define kernels, compiler, bench, glibc pin, and workload."""
-    r = Path(root).resolve()
-    paths = []
-    for p in sorted(r.glob('*.sk')):
-        if p.name == 'configs.sk' or p.is_symlink():
-            continue
-        if p.is_file():
-            paths.append(p)
-    for rel in CODE_SIG_FIXED_FILES:
-        p = r / rel
-        if not p.is_file():
-            raise FileNotFoundError('code_sig missing required source file: %s' % p)
-        paths.append(p)
-    opt_dir = r / 'dev/opt'
-    for p in sorted(opt_dir.glob('*.py')):
-        if p.is_file():
-            paths.append(p)
-    return sorted(paths, key=lambda x: x.relative_to(r).as_posix())
-
-
-def compute_code_sig(root):
-    """SHA-256 fingerprint of all sources affecting measured kernel/bench/glibc/workload behavior."""
+def _compiler_source_fingerprint(root):
+    """Fast fingerprint of compiler + .sk sources used ONLY to cache automatic sigs extraction."""
     r = Path(root).resolve()
     h = hashlib.sha256()
-    h.update(('format_ver=%d\n' % FORMAT_VER).encode())
-    for p in code_sig_paths(r):
+    paths = []
+    for p in sorted(r.glob('*.sk')):
+        if p.name != 'configs.sk' and not p.is_symlink() and p.is_file():
+            paths.append(p)
+    for rel in ('dev/phases.json', 'dev/profiles.json', 'dev/strcc.py', 'dev/encode.py', 'dev/x86.py', 'dev/elf.py', 'dev/lab/sigs.py'):
+        p = r / rel
+        if p.is_file():
+            paths.append(p)
+    for p in sorted((r / 'dev/opt').glob('*.py')):
+        if p.is_file():
+            paths.append(p)
+    for p in paths:
         rel = p.relative_to(r).as_posix().encode()
         data = p.read_bytes()
         h.update(rel)
@@ -83,6 +57,69 @@ def compute_code_sig(root):
         h.update(b'\0')
         h.update(data)
     return h.hexdigest()
+
+
+def load_kernel_sigs(root, sigs_path=None):
+    """Return machine-code kernel signature manifest for the current repo.
+
+    When sigs_path is given (e.g. from build.py's our_sigs/lab_sigs node), reads it directly.
+    Otherwise builds/caches machine-code hashes from a bootstrap libstr.a (+ sysroot libc.a if present).
+    """
+    import json
+    if sigs_path is not None:
+        return json.loads(Path(sigs_path).read_text())
+    r = Path(root).resolve()
+    libc_p = r / '.build/lab/sysroot/usr/lib/libc.a'
+    libc_key = (libc_p.stat().st_size, libc_p.stat().st_mtime_ns) if libc_p.is_file() else None
+    src_fp = _compiler_source_fingerprint(r)
+    mkey = (str(r), src_fp, libc_key)
+    if mkey in _SIGS_MEM_CACHE:
+        return _SIGS_MEM_CACHE[mkey]
+
+    cache_file = r / '.build/sigs_auto_cache.json'
+    if cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text())
+            if cached.get('_src_fp') == src_fp and cached.get('_libc_key') == (list(libc_key) if libc_key else None):
+                manifest = cached['manifest']
+                _SIGS_MEM_CACHE[mkey] = manifest
+                return manifest
+        except (OSError, ValueError, KeyError):
+            pass
+
+    import subprocess
+    import sys as _sys
+    import tempfile
+    here = Path(__file__).resolve().parent
+    if str(here) not in _sys.path:
+        _sys.path.insert(0, str(here))
+    import sigs as sigs_mod
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        cfg = td / 'configs.sk'
+        liba = td / 'libstr.a'
+        subprocess.run([_sys.executable, str(r / 'dev/rules.py'), '--bootstrap', '-o', str(cfg)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([
+            _sys.executable, str(r / 'dev/strcc.py'), str(r), '-D', 'STR_TEST',
+            '-I', str(cfg), '-o', str(liba), '--out', str(td / 'post'),
+        ], check=True, stdout=subprocess.DEVNULL)
+        manifest, _, _ = sigs_mod.build_manifest(liba, libc_p if libc_key else None)
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps({
+            '_src_fp': src_fp,
+            '_libc_key': list(libc_key) if libc_key else None,
+            'manifest': manifest,
+        }) + '\n')
+    except OSError:
+        pass
+    _SIGS_MEM_CACHE[mkey] = manifest
+    return manifest
+
+
+def compute_code_sig(root, sigs_path=None):
+    """Machine-code signature of all kernels (ours + glibc if sysroot present)."""
+    return load_kernel_sigs(root, sigs_path=sigs_path)['code_sig']
 
 
 def l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1):
@@ -153,6 +190,7 @@ class Run:
         self.skipped = {}     # slot -> kv
         self.pairs = collections.defaultdict(list)  # slot -> [(leader, cand, log_ratio, se, runs, verdict, stage), ...]
         self.accept = {}      # what -> dict
+        self.kernel_sigs = {}  # cand_name -> (sym, size, sha256)
         self.validate_done = None  # int bad count from 'V done bad=N', or None if missing
         self.validate_errors = []  # raw failing V lines
 
@@ -209,6 +247,16 @@ class Run:
                     self.validate_errors.append(line)
             elif kind == 'A':
                 self.accept[kv.get('what', 'cut')] = kv
+            elif kind == 'K':
+                kname = kv.get('name', '')
+                ksym = kv.get('sym', '')
+                ksha = kv.get('sha', '')
+                if kname and ksym and ksha:
+                    try:
+                        ksz = int(kv.get('size', '0'))
+                    except ValueError:
+                        ksz = 0
+                    self.kernel_sigs[norm_cand(kname)] = (ksym, ksz, ksha)
 
         for (slot, stage, leader, cand), kv in last_t.items():
             ratio = int(kv['ratio_ppm']) / 1e6

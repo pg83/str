@@ -1084,11 +1084,12 @@ def predict_host(src, model, host):
     return out
 
 
-def validate_run(src, run, host_wls=None, expected_code_sig=None):
-    """Return list of schema/completeness/code-version/correctness violations for a single fleet Run."""
+def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
+    """Return list of schema/completeness/kernel-ASM-hash/correctness violations for a single fleet Run."""
+    import sigs as sigs_mod
     errors = []
     tag = run.path.name
-    want_code_sig = expected_code_sig if expected_code_sig is not None else objective.compute_code_sig(src.root)
+    want_sigs = expected_sigs if expected_sigs is not None else objective.load_kernel_sigs(src.root, sigs_path=sigs_path)
     missing_meta = [k for k in objective.REQUIRED_META if k not in run.meta or run.meta[k] == '']
     if not run.facts:
         errors.append('%s: missing H header / non-zero facts' % tag)
@@ -1099,12 +1100,22 @@ def validate_run(src, run, host_wls=None, expected_code_sig=None):
             errors.append('%s: incompatible format_ver %r (expected %d)' % (
                 tag, run.meta['format_ver'], objective.FORMAT_VER,
             ))
-        if run.meta['code_sig'] != want_code_sig:
-            errors.append('%s: stale/mismatched code_sig %s (current repo is %s)' % (
-                tag, run.meta['code_sig'][:16], want_code_sig[:16],
+        for skey in ('code_sig', 'ours_sig', 'glibc_sig', 'workload_sig'):
+            if not re.fullmatch(r'[0-9a-f]{64}', run.meta[skey]):
+                errors.append('%s: invalid %s %r (expected 64-hex sha256)' % (tag, skey, run.meta[skey]))
+        exp_combined = sigs_mod.combine_code_sig(run.meta['ours_sig'], run.meta['glibc_sig'])
+        if run.meta['code_sig'] != exp_combined:
+            errors.append('%s: inconsistent code_sig %s (expected combine(ours_sig, glibc_sig)=%s)' % (
+                tag, run.meta['code_sig'][:16], exp_combined[:16],
             ))
-        if not re.fullmatch(r'[0-9a-f]{64}', run.meta['workload_sig']):
-            errors.append('%s: invalid workload_sig %r (expected 64-hex sha256)' % (tag, run.meta['workload_sig']))
+        if run.meta['ours_sig'] != want_sigs['ours_sig']:
+            errors.append('%s: stale/mismatched ours_sig %s (current repo is %s)' % (
+                tag, run.meta['ours_sig'][:16], want_sigs['ours_sig'][:16],
+            ))
+        if want_sigs.get('glibc_sig') and run.meta['glibc_sig'] != want_sigs['glibc_sig']:
+            errors.append('%s: stale/mismatched glibc_sig %s (current sysroot is %s)' % (
+                tag, run.meta['glibc_sig'][:16], want_sigs['glibc_sig'][:16],
+            ))
         try:
             l1d, l2, l3 = int(run.meta['l1d_kb']), int(run.meta['l2_kb']), int(run.meta['l3_kb'])
             l3_sh = int(run.meta['l3_sharing'])
@@ -1127,6 +1138,48 @@ def validate_run(src, run, host_wls=None, expected_code_sig=None):
 
     if not run.facts:
         return errors
+
+    # Per-kernel machine-code SHA-256 verification (K lines: CPUID + every used our & glibc kernel).
+    missing_ksigs, stale_ksigs = [], []
+    for cfn, cinfo in sorted(want_sigs.get('cpuid', {}).items()):
+        got = run.kernel_sigs.get(cfn)
+        if got is None:
+            missing_ksigs.append(cfn)
+        elif got[2] != cinfo['sha256']:
+            stale_ksigs.append('%s(run=%s!=now=%s)' % (cfn, got[2][:10], cinfo['sha256'][:10]))
+
+    used_cands = set()
+    for slot, raw_c in run.cands.items():
+        if slot not in src.params:
+            used_cands.update(raw_c)
+    want_ours = want_sigs.get('ours', {})
+    want_glibc = want_sigs.get('glibc', {})
+    for cand in sorted(used_cands):
+        got = run.kernel_sigs.get(cand)
+        if got is None:
+            missing_ksigs.append(cand)
+            continue
+        gsym, gsz, gsha = got
+        if gsz <= 0 or not re.fullmatch(r'[0-9a-f]{64}', gsha):
+            stale_ksigs.append('%s(invalid K size=%d sha=%s)' % (cand, gsz, gsha[:12]))
+            continue
+        if objective.is_glibc(cand):
+            if want_glibc:
+                exp_g = want_glibc.get(gsym)
+                if exp_g is None:
+                    stale_ksigs.append('%s(unknown glibc sym %s)' % (cand, gsym))
+                elif gsha != exp_g['sha256']:
+                    stale_ksigs.append('%s/%s(run=%s!=now=%s)' % (cand, gsym, gsha[:10], exp_g['sha256'][:10]))
+        else:
+            exp_o = want_ours.get(cand)
+            if exp_o is None:
+                stale_ksigs.append('%s(not in current libstr)' % cand)
+            elif gsha != exp_o['sha256']:
+                stale_ksigs.append('%s(run=%s!=now=%s)' % (cand, gsha[:10], exp_o['sha256'][:10]))
+    if missing_ksigs:
+        errors.append('%s: missing K kernel hash line(s) (%d): %s' % (tag, len(missing_ksigs), ', '.join(missing_ksigs[:8])))
+    if stale_ksigs:
+        errors.append('%s: stale/mismatched kernel ASM hash(es) (%d): %s' % (tag, len(stale_ksigs), ', '.join(stale_ksigs[:8])))
 
     bits = {name for name, val in src.bits.items() if run.facts & val}
     is_jcc = 'JCC' in bits
@@ -1236,8 +1289,8 @@ def validate_run(src, run, host_wls=None, expected_code_sig=None):
     return errors
 
 
-def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
-    """Fail hard if fleet data contains anything extra/stale, mixes versions/workloads, or misses any candidate."""
+def validate_fleet(src, runs, hosts, wls, expected_slugs=None, sigs_path=None):
+    """Fail hard if fleet data contains anything extra/stale, mixes kernel/glibc/workload versions, or misses any candidate."""
     errors = []
     if not runs:
         errors.append('fleet has no runs')
@@ -1250,16 +1303,31 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None):
             errors.append('extra host file(s) not in expected fleet: %s' % ', '.join(extra_h))
         if missing_h:
             errors.append('missing fleet file(s) for host(s): %s' % ', '.join(missing_h))
-    want_code_sig = objective.compute_code_sig(src.root)
+    want_sigs = objective.load_kernel_sigs(src.root, sigs_path=sigs_path)
     wl_sigs = collections.defaultdict(list)
+    gl_sigs = collections.defaultdict(list)
+    gl_sym_shas = collections.defaultdict(lambda: collections.defaultdict(list))
     for r in runs:
-        errors.extend(validate_run(src, r, wls.get(r.machine), expected_code_sig=want_code_sig))
+        errors.extend(validate_run(src, r, wls.get(r.machine), expected_sigs=want_sigs))
         ws = r.meta.get('workload_sig', '')
         if ws:
             wl_sigs[ws].append(r.path.name)
+        gs = r.meta.get('glibc_sig', '')
+        if gs:
+            gl_sigs[gs].append(r.path.name)
+        for cname, (gsym, _, gsha) in r.kernel_sigs.items():
+            if objective.is_glibc(cname):
+                gl_sym_shas[gsym][gsha].append(r.path.name)
     if len(wl_sigs) > 1:
         summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(wl_sigs.items()))
         errors.append('conflicting workload_sig across fleet runs: %s' % summary)
+    if len(gl_sigs) > 1:
+        summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(gl_sigs.items()))
+        errors.append('conflicting glibc_sig across fleet runs: %s' % summary)
+    for gsym, by_sha in sorted(gl_sym_shas.items()):
+        if len(by_sha) > 1:
+            summary = '; '.join('%s (%d)' % (k[:12], len(v)) for k, v in sorted(by_sha.items()))
+            errors.append('conflicting glibc ASM hash for %s across fleet: %s' % (gsym, summary))
     if errors:
         raise ValueError('fleet validation failed:\n  ' + '\n  '.join(errors))
 
@@ -1279,7 +1347,7 @@ def load_runs(root=ROOT, fleet_dir=None, fleet_files=None):
     return objective.load_fleet((root / 'dev/lab/fleet').resolve())
 
 
-def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None, fleet_files=None, mode='ours'):
+def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None, fleet_files=None, mode='ours', sigs_path=None):
     if mode not in ('ours', 'all'):
         raise ValueError('invalid solver mode %r (expected ours or all)' % mode)
     root = Path(root).resolve()
@@ -1291,7 +1359,7 @@ def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slug
         return src, {}, {}, model, bundles, picker
     runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
     hosts, wls_ours, wls_all, _ = objective.machine_wls_full(runs, src.bits)
-    validate_fleet(src, runs, hosts, wls_all, expected_slugs=expected_slugs)
+    validate_fleet(src, runs, hosts, wls_all, expected_slugs=expected_slugs, sigs_path=sigs_path)
     excl = set(exclude)
     unknown = excl - set(hosts)
     if unknown:
@@ -1410,9 +1478,9 @@ def _emit_mode_resolver_body(fam, md, fmodel, evex_sym, indent):
     return out
 
 
-def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=None):
+def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=None, sigs_path=None):
     src, hosts, wls, model, bundles, picker = decide(
-        root, fleet_dir, exclude=exclude, bootstrap=bootstrap, fleet_files=fleet_files,
+        root, fleet_dir, exclude=exclude, bootstrap=bootstrap, fleet_files=fleet_files, sigs_path=sigs_path,
     )
     mask = lambda needs: ' | '.join('STR_' + f for f in needs) if needs else '0'
 
@@ -1660,12 +1728,12 @@ def _char_of_kernel(name):
     return isa, {'sse2': 'S', 'sse42': '4', 'avx2': 'A', 'evex': 'E', 'evex512': 'Z'}.get(isa, '?')
 
 
-def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None, mode='all'):
+def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None, mode='all', sigs_path=None):
     """ANSI 1-char-per-bucket map of raw fleet winners (color = ISA, char = mode)."""
     src = Sources(root)
     runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
     hosts, wls_ours, wls_all, _ = objective.machine_wls_full(runs, src.bits)
-    validate_fleet(src, runs, hosts, wls_all)
+    validate_fleet(src, runs, hosts, wls_all, sigs_path=sigs_path)
     wls = wls_all if mode == 'all' else wls_ours
     by_m = {r.machine: r for r in runs}
     paint = lambda isa, ch: ('%s%s%s' % (ANSI_COLORS[isa], ch, ANSI_RESET)) if color else ch
@@ -1697,9 +1765,9 @@ def raw_view(root=ROOT, fleet_dir=None, color=True, fleet_files=None, mode='all'
     return '\n'.join(lines) + '\n'
 
 
-def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
+def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours', sigs_path=None):
     """Per-host Tikhonov 3-regime dispatch summary for every family."""
-    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files, mode=mode)
+    src, hosts, wls, model, _, _ = decide(root, fleet_dir, fleet_files=fleet_files, mode=mode, sigs_path=sigs_path)
     lines = []
     for fam in FAMILIES:
         lines.append('=== %s (Tikhonov 3-regime predictions, mode=%s) ===' % (fam, mode))
@@ -1731,13 +1799,13 @@ def smooth_view(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
     return '\n'.join(lines)
 
 
-def evaluate_fleet_gap(root=ROOT, fleet_dir=None, fleet_files=None, z=2.0):
+def evaluate_fleet_gap(root=ROOT, fleet_dir=None, fleet_files=None, z=2.0, sigs_path=None):
     """Build BOTH solver modes (ours vs all=ours+glibc) and evaluate mode agreement + max lag vs glibc."""
     root = Path(root).resolve()
     src = Sources(root)
     runs = load_runs(root, fleet_dir=fleet_dir, fleet_files=fleet_files)
     hosts, wls_ours, wls_all, vs_glibc = objective.machine_wls_full(runs, src.bits, z=z)
-    validate_fleet(src, runs, hosts, wls_all)
+    validate_fleet(src, runs, hosts, wls_all, sigs_path=sigs_path)
     train_machines = sorted(hosts)
     model_ours = fit_model(src, hosts, wls_ours, train_machines, include_glibc=False)
     model_all = fit_model(src, hosts, wls_all, train_machines, include_glibc=True)
@@ -1850,9 +1918,9 @@ def evaluate_fleet_gap(root=ROOT, fleet_dir=None, fleet_files=None, z=2.0):
     }
 
 
-def audit_view(root=ROOT, fleet_dir=None, fleet_files=None):
+def audit_view(root=ROOT, fleet_dir=None, fleet_files=None, sigs_path=None):
     """Audit mode agreement (all vs ours), max lag vs glibc across all cells, and Tikhonov oracle regret."""
-    gap = evaluate_fleet_gap(root, fleet_dir, fleet_files=fleet_files)
+    gap = evaluate_fleet_gap(root, fleet_dir, fleet_files=fleet_files, sigs_path=sigs_path)
     src, hosts, wls = gap['src'], gap['hosts'], gap['wls_ours']
     model = gap['model_ours']
 
@@ -1970,8 +2038,8 @@ def audit_view(root=ROOT, fleet_dir=None, fleet_files=None):
     return '\n'.join(lines) + '\n'
 
 
-def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours'):
-    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir, fleet_files=fleet_files, mode=mode)
+def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours', sigs_path=None):
+    src, hosts, wls, model, bundles, picker = decide(root, fleet_dir, fleet_files=fleet_files, mode=mode, sigs_path=sigs_path)
     include_glibc = mode == 'all'
     lines = []
     say = lines.append
@@ -2057,26 +2125,28 @@ def main():
     ap.add_argument('--bootstrap', action='store_true', help='emit capability-prior configs.sk without reading fleet')
     ap.add_argument('--fleet', default='', help='fleet directory (default dev/lab/fleet.json)')
     ap.add_argument('--fleet-files', nargs='+', default=None, help='explicit list of fleet run files')
+    ap.add_argument('--sigs', default='', help='JSON kernel signature manifest from dev/lab/sigs.py')
     ap.add_argument('--exclude', default='', help='comma-separated machine slugs to hold out from training')
     args = ap.parse_args()
     fdir = args.fleet or None
     ffiles = args.fleet_files
+    sigs_p = args.sigs or None
     excl = tuple(x.strip() for x in args.exclude.split(',') if x.strip())
     if args.raw:
-        sys.stdout.write(raw_view(ROOT, fdir, color=not args.no_color, fleet_files=ffiles, mode=args.mode))
+        sys.stdout.write(raw_view(ROOT, fdir, color=not args.no_color, fleet_files=ffiles, mode=args.mode, sigs_path=sigs_p))
         return
     if args.smooth:
-        sys.stdout.write(smooth_view(ROOT, fdir, fleet_files=ffiles, mode=args.mode))
+        sys.stdout.write(smooth_view(ROOT, fdir, fleet_files=ffiles, mode=args.mode, sigs_path=sigs_p))
         return
     if args.audit:
-        sys.stdout.write(audit_view(ROOT, fdir, fleet_files=ffiles))
+        sys.stdout.write(audit_view(ROOT, fdir, fleet_files=ffiles, sigs_path=sigs_p))
         return
     if args.why:
-        sys.stdout.write(why(ROOT, fdir, fleet_files=ffiles, mode=args.mode))
+        sys.stdout.write(why(ROOT, fdir, fleet_files=ffiles, mode=args.mode, sigs_path=sigs_p))
         return
     if args.mode != 'ours':
         ap.error('configs.sk codegen only supports --mode ours (use --why, --smooth, --raw, or --audit with --mode all)')
-    text = make(ROOT, fdir, exclude=excl, bootstrap=args.bootstrap, fleet_files=ffiles)
+    text = make(ROOT, fdir, exclude=excl, bootstrap=args.bootstrap, fleet_files=ffiles, sigs_path=sigs_p)
     out_path = args.out_opt or args.out
     if out_path:
         Path(out_path).write_text(text)

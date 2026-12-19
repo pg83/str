@@ -64,14 +64,12 @@ def cstring(data, offset):
     return data[offset:end].decode()
 
 
-def read(path, executable=False):
-    with open(path, 'rb') as f:
-        data = f.read()
+def parse(data, name='<bytes>', executable=False):
     if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
-        raise ValueError('%s: not a little-endian ELF64 file' % path)
+        raise ValueError('%s: not a little-endian ELF64 file' % name)
     e_type, e_machine = struct.unpack_from('<HH', data, 16)
     if e_type not in ((1, 2) if executable else (1,)) or e_machine != 62:
-        raise ValueError('%s: not an x86-64 %s' % (path, 'ELF file' if executable else 'relocatable object'))
+        raise ValueError('%s: not an x86-64 %s' % (name, 'ELF file' if executable else 'relocatable object'))
     e_shoff = struct.unpack_from('<Q', data, 0x28)[0]
     e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 0x3a)
     raw = []
@@ -97,3 +95,8 @@ def read(path, executable=False):
                 r_offset, r_info, r_addend = struct.unpack_from('<QQq', s.data, k)
                 out.append(ElfReloc(r_offset, RELOC_TYPES.get(r_info & 0xffffffff, 'R_X86_64_%d' % (r_info & 0xffffffff)), r_info >> 32, r_addend))
     return elf
+
+
+def read(path, executable=False):
+    with open(path, 'rb') as f:
+        return parse(f.read(), name=str(path), executable=executable)

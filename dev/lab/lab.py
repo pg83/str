@@ -271,38 +271,51 @@ def build(args):
     BUILD.mkdir(parents=True, exist_ok=True)
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
-    import objective
+    import sigs as sigs_mod
     sysroot = resolve_sysroot(getattr(args, 'sysroot', ''))
-    archive = BUILD / 'libstr.a'
-    print('library: %s' % archive)
-    cmd_cc = [sys.executable, ROOT / 'dev/strcc.py', ROOT, '-D', 'STR_TEST', '-o', archive, '--out', BUILD / 'post']
-    includes = list(getattr(args, 'includes', ()))
-    if not includes and not (ROOT / 'configs.sk').exists():
-        cfg_sk = BUILD / 'configs.sk'
-        rcmd = [sys.executable, ROOT / 'dev/rules.py']
-        if getattr(args, 'bootstrap', False):
-            rcmd.append('--bootstrap')
-        rcmd.append(cfg_sk)
-        shell(rcmd)
-        includes.append(str(cfg_sk))
-    for inc in includes:
-        cmd_cc += ['-I', str(Path(inc).absolute())]
-    if args.profiles:
-        cmd_cc += ['--profiles', args.profiles]
-    if getattr(args, 'variants', ''):
-        cmd_cc += ['--variants', str(Path(args.variants).resolve())]
-    shell(cmd_cc, stdout=subprocess.DEVNULL)
-    workload = BUILD / 'workload.bin'
+    archive = Path(args.libstr).resolve() if getattr(args, 'libstr', '') else (BUILD / 'libstr.a')
+    if not getattr(args, 'libstr', ''):
+        print('library: %s' % archive)
+        cmd_cc = [sys.executable, ROOT / 'dev/strcc.py', ROOT, '-D', 'STR_TEST', '-o', archive, '--out', BUILD / 'post']
+        includes = list(getattr(args, 'includes', ()))
+        if not includes and not (ROOT / 'configs.sk').exists():
+            cfg_sk = BUILD / 'configs.sk'
+            rcmd = [sys.executable, ROOT / 'dev/rules.py']
+            if getattr(args, 'bootstrap', False):
+                rcmd.append('--bootstrap')
+            rcmd.append(cfg_sk)
+            shell(rcmd)
+            includes.append(str(cfg_sk))
+        for inc in includes:
+            cmd_cc += ['-I', str(Path(inc).absolute())]
+        if args.profiles:
+            cmd_cc += ['--profiles', args.profiles]
+        if getattr(args, 'variants', ''):
+            cmd_cc += ['--variants', str(Path(args.variants).resolve())]
+        shell(cmd_cc, stdout=subprocess.DEVNULL)
 
-    if args.workload or not workload.exists():
+    workload = BUILD / 'workload.bin'
+    workload_in = Path(args.workload_in).resolve() if getattr(args, 'workload_in', '') else None
+    if workload_in is not None:
+        if workload_in != workload.resolve():
+            shutil.copy2(workload_in, workload)
+    elif args.workload or not workload.exists():
         shell([sys.executable, HERE / 'workload.py', workload])
-    code_sig = objective.compute_code_sig(ROOT)
-    workload_sig = hashlib.sha256(workload.read_bytes()).hexdigest()
-    names_c = BUILD / 'names.c'
-    count = write_names(names_c, BUILD / 'post/libstr.o', code_sig=code_sig, workload_sig=workload_sig)
-    print('names: %d functions of the library (code_sig=%s)' % (count, code_sig[:12]))
+
+    if getattr(args, 'sigs_c', ''):
+        sigs_c = Path(args.sigs_c).resolve()
+    else:
+        sigs_c = BUILD / 'sigs.c'
+        manifest, our_info, gl_info = sigs_mod.build_manifest(archive, sysroot / 'usr/lib/libc.a')
+        workload_sig = hashlib.sha256(workload.read_bytes()).hexdigest()
+        sigs_mod.write_sigs_c(sigs_c, manifest, our_info, gl_info, workload_sig=workload_sig)
+        (BUILD / 'sigs.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        print('sigs: %d our + %d cpuid + %d glibc (code_sig=%s)' % (
+            len(manifest['ours']), len(manifest['cpuid']), len(manifest['glibc']), manifest['code_sig'][:12],
+        ))
+
     binary = BUILD / 'bench'
-    link_static(sysroot, binary, HERE / 'bench.c', archive, ['-I', ROOT, '-I', BUILD, '-D', 'STR_TEST'], extra_sources=(names_c,))
+    link_static(sysroot, binary, HERE / 'bench.c', archive, ['-I', ROOT, '-I', BUILD, '-D', 'STR_TEST'], extra_sources=(sigs_c,))
     verify_bench_binary(binary)
     print('bench: %s' % binary)
     return 0
@@ -769,6 +782,9 @@ def main():
     b.add_argument('--sysroot', default='', help='unpacked Arch glibc + linux-api-headers sysroot')
     b.add_argument('-I', dest='includes', action='append', default=[], help='extra module search directory or .sk file for strcc.py')
     b.add_argument('--bootstrap', action='store_true', help='generate capability-prior configs.sk without reading fleet')
+    b.add_argument('--libstr', default='', help='pre-built libstr.a archive (with -D STR_TEST) from build.py')
+    b.add_argument('--sigs-c', default='', help='pre-generated sigs.c from dev/lab/sigs.py')
+    b.add_argument('--workload-in', default='', help='pre-generated workload.bin from build.py')
     b.add_argument('--workload', action='store_true', help='generate the workload again')
     b.add_argument('--variants', default='', help='JSON file with extra compiler-profile variants for --tune')
     b.add_argument('--profiles', help='use a separate profiles.json for this build')

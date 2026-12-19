@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -190,6 +191,20 @@ def upload_to_view(src_path, name, upload_url=DEFAULT_UPLOAD_URL, verify_public=
     zdata = buf.getvalue()
 
     ctx = ssl._create_unverified_context() if upload_url.startswith('https://') and '.mesh' in upload_url else None
+
+    def _fetch(req, **kw):
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=60, **kw) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                    raise
+            except (urllib.error.URLError, TimeoutError):
+                if attempt == 3:
+                    raise
+            time.sleep(1.5 * (2 ** attempt))
+
     req = urllib.request.Request(
         upload_url,
         data=zdata,
@@ -200,13 +215,11 @@ def upload_to_view(src_path, name, upload_url=DEFAULT_UPLOAD_URL, verify_public=
         },
         method='POST',
     )
-    with urllib.request.urlopen(req, timeout=60, context=ctx) as resp:
-        info = json.loads(resp.read().decode())
+    info = json.loads(_fetch(req, context=ctx).decode())
     pub_url = info['url'].rstrip('/') + '/' + name
 
     if verify_public:
-        with urllib.request.urlopen(urllib.request.Request(pub_url, headers={'User-Agent': 'str-lab/1.0'}), timeout=60) as resp:
-            got = resp.read()
+        got = _fetch(urllib.request.Request(pub_url, headers={'User-Agent': 'str-lab/1.0'}))
         got_sha = hashlib.sha256(got).hexdigest()
         if got_sha != raw_sha:
             raise RuntimeError('public verify failed for %s: %s != %s' % (pub_url, got_sha, raw_sha))

@@ -769,8 +769,12 @@ def build_library(source, archive, out, defines, phases, abi, variants=None, inc
     functions = [f for f in functions if (f[0], f[2].name) in reached]
     for unit, _ in units:
         report.append('%s: %d functions' % (unit, sum(1 for f in functions if f[0] == unit)))
-    data_names = {x.name for m in modules.values() for x in m.data.symbols if x.type == 'STT_OBJECT'}
-    table_slots, slot_targets = collect_slot_targets(root_mod, configs, table_fields, data_names=data_names)
+    # STR_TEST lets the bench replace any entry with a C shim or glibc IFUNC.
+    # Only a closed table permits narrowing register clobbers and stack alignment.
+    table_slots, slot_targets = {}, {}
+    if devirt:
+        data_names = {x.name for m in modules.values() for x in m.data.symbols if x.type == 'STT_OBJECT'}
+        table_slots, slot_targets = collect_slot_targets(root_mod, configs, table_fields, data_names=data_names)
     data, exported, groups, lint, icf_report = build_object(
         modules, functions, api_names(modules), abi, variants=variants,
         table_slots=table_slots, slot_targets=slot_targets,
