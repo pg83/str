@@ -12,7 +12,7 @@ else:
 
 when W == 16:
     type H64 = pack4
-elif W == 32:
+else when W == 32:
     type H64 = pack2
     type H128 = pack4
     type H256 = pack<8, v32>
@@ -102,12 +102,11 @@ inline byte_diff(a: *u8, b: *u8, i: usize) -> i32:
     return i32(a[i]) - i32(b[i])
 
 
-inline copy_pair<T>(d: *mut u8[n], s: *u8[n], n: usize):
-    where n >= T.BYTES:
-        head = load<T>(s)
-        tail_v = load<T>(s + n - T.BYTES)
-        store(d, head)
-        store(d + n - T.BYTES, tail_v)
+inline copy_pair<T>(d: *mut u8[n], s: *u8[n], n: usize) where n >= T.BYTES:
+    head = load<T>(s)
+    tail_v = load<T>(s + n - T.BYTES)
+    store(d, head)
+    store(d + n - T.BYTES, tail_v)
 
 
 inline copy_small(d: *mut u8[n], s: *u8[n], n: usize):
@@ -116,14 +115,14 @@ inline copy_small(d: *mut u8[n], s: *u8[n], n: usize):
             copy_pair<v16>(d, s, n)
         else:
             copy_pair<u64>(d, s, n)
-    elif n >= 4:
+    else if n >= 4:
         copy_pair<u32>(d, s, n)
-    elif n >= 2:
+    else if n >= 2:
         x = load<u16>(s)
         y = s[n - 1]
         store(d, x)
         d[n - 1] = y
-    elif n:
+    else if n:
         d[0] = s[0]
 
 
@@ -133,26 +132,24 @@ inline copy_cstr_mask<const wide: bool>(d: *mut u8, s: *u8, v: v16, m: u32):
     when wide:
         likely if m & 0xffff:
             copy_cstr_mask<false>(d, s, v, m)
-        else:
-            where len >= 16, span(s, len + 1):
-                t = load<v16>(s + len - 15)
-                store(d, v)
-                store(d + len - 15, t)
-    else:
-        likely if m & 0xff:
-            if m & 7:
-                if len:
-                    store(d, u16(v.low32()))
+        else where len >= 16, span(s, len + 1):
+            t = load<v16>(s + len - 15)
+            store(d, v)
+            store(d + len - 15, t)
+    else likely if m & 0xff:
+        if m & 7:
+            if len:
+                store(d, u16(v.low32()))
 
-                d[len] = 0
-            else:
-                t = load<u32>(s + len - 3)
-                store<u32>(d, v)
-                store(d + len - 3, t)
+            d[len] = 0
         else:
-            t = load<u64>(s + len - 7)
-            store<u64>(d, v)
-            store(d + len - 7, t)
+            t = load<u32>(s + len - 3)
+            store<u32>(d, v)
+            store(d + len - 3, t)
+    else:
+        t = load<u64>(s + len - 7)
+        store<u64>(d, v)
+        store(d + len - 7, t)
 
 
 inline low_mask<T>(n: usize) -> mask<T.BYTES>:

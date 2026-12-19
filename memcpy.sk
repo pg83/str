@@ -54,101 +54,96 @@ fn copy_of_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return d
 
 
-inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
-    where n >= pack4.BYTES:
-        when nt:
-            skew = H.BYTES - (usize(d) & (H.BYTES - 1))
-            dp = d + skew
-            sp = s + skew
-            end = d + n - pack4.BYTES
-            store(d, load<H>(s))
+inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
+    when nt:
+        skew = H.BYTES - (usize(d) & (H.BYTES - 1))
+        dp = d + skew
+        sp = s + skew
+        end = d + n - pack4.BYTES
+        store(d, load<H>(s))
 
-            when nt2 and isa >= avx2:
-                page_step = 4096 / pack4.BYTES
+        when nt2 and isa >= avx2:
+            page_step = 4096 / pack4.BYTES
 
-                if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
-                    end2 = end - 8192
+            if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
+                end2 = end - 8192
+
+                @unroll(1)
+                while dp <= end2:
+                    j = page_step
 
                     @unroll(1)
-                    while dp <= end2:
-                        j = page_step
+                    do:
+                        prefetcht0(sp + 256)
+                        prefetcht0(sp + 320)
+                        prefetcht0(sp + 4352)
+                        prefetcht0(sp + 4416)
 
-                        @unroll(1)
-                        do:
-                            prefetcht0(sp + 256)
-                            prefetcht0(sp + 320)
-                            prefetcht0(sp + 4352)
-                            prefetcht0(sp + 4416)
+                        when W == 64:
+                            prefetcht0(sp + 384)
+                            prefetcht0(sp + 448)
+                            prefetcht0(sp + 4480)
+                            prefetcht0(sp + 4544)
 
-                            when W == 64:
-                                prefetcht0(sp + 384)
-                                prefetcht0(sp + 448)
-                                prefetcht0(sp + 4480)
-                                prefetcht0(sp + 4544)
+                        p0 = load<pack4>(sp)
+                        p1 = load<pack4>(sp + 4096)
+                        stream(dp, p0)
+                        stream(dp + 4096, p1)
+                        sp += pack4.BYTES
+                        dp += pack4.BYTES
+                        j -= 1
+                    while j
 
-                            p0 = load<pack4>(sp)
-                            p1 = load<pack4>(sp + 4096)
-                            stream(dp, p0)
-                            stream(dp + 4096, p1)
-                            sp += pack4.BYTES
-                            dp += pack4.BYTES
-                            j -= 1
-                        while j
-
-                        sp += 4096
-                        dp += 4096
-
-            @unroll(1)
-            while dp < end:
-                step dp += pack4.BYTES, sp += pack4.BYTES:
-                    stream(dp, load<pack4>(sp))
-
-            sfence()
-            store(end, load<pack4>(s + n - pack4.BYTES))
-            return d
-        else:
-            head = load<H>(s)
-            tail_v = load<pack4>(s + n - pack4.BYTES)
-            skew = H.BYTES - (usize(d) & (H.BYTES - 1))
-            dp = d + skew
-            sp = s + skew
-            end = d + n - pack4.BYTES
-
-            @unroll(1)
-            while dp < end:
-                step dp += pack4.BYTES, sp += pack4.BYTES:
-                    store_aligned(dp, load<pack4>(sp))
-
-            store(end, tail_v)
-            store(d, head)
-            return d
-
-
-inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
-    where n >= pack4.BYTES:
-        head = load<pack4>(s)
-        tail_v = load(s + n - W)
-        dp = align_down_mut(d + n - 1 - pack4.BYTES, W)
-        sp = s + (dp - d)
+                    sp += 4096
+                    dp += 4096
 
         @unroll(1)
-        while dp > d:
-            step dp -= pack4.BYTES, sp -= pack4.BYTES:
-                x3 = load(sp + 3 * W)
-                x2 = load(sp + 2 * W)
-                x1 = load(sp + W)
-                x0 = load(sp)
-                p = pack4(x0, x1, x2, x3)
+        while dp < end step dp += pack4.BYTES, sp += pack4.BYTES:
+            stream(dp, load<pack4>(sp))
 
-                unroll for j in (3, 2, 1, 0):
-                    store_aligned(dp + j * W, p[j])
+        sfence()
+        store(end, load<pack4>(s + n - pack4.BYTES))
+        return d
+    else:
+        head = load<H>(s)
+        tail_v = load<pack4>(s + n - pack4.BYTES)
+        skew = H.BYTES - (usize(d) & (H.BYTES - 1))
+        dp = d + skew
+        sp = s + skew
+        end = d + n - pack4.BYTES
 
-        store(d + n - W, tail_v)
+        @unroll(1)
+        while dp < end step dp += pack4.BYTES, sp += pack4.BYTES:
+            store_aligned(dp, load<pack4>(sp))
+
+        store(end, tail_v)
+        store(d, head)
+        return d
+
+
+inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
+    head = load<pack4>(s)
+    tail_v = load(s + n - W)
+    dp = align_down_mut(d + n - 1 - pack4.BYTES, W)
+    sp = s + (dp - d)
+
+    @unroll(1)
+    while dp > d step dp -= pack4.BYTES, sp -= pack4.BYTES:
+        x3 = load(sp + 3 * W)
+        x2 = load(sp + 2 * W)
+        x1 = load(sp + W)
+        x0 = load(sp)
+        p = pack4(x0, x1, x2, x3)
 
         unroll for j in (3, 2, 1, 0):
-            store(d + j * W, head[j])
+            store_aligned(dp + j * W, p[j])
 
-        return d
+    store(d + n - W, tail_v)
+
+    unroll for j in (3, 2, 1, 0):
+        store(d + j * W, head[j])
+
+    return d
 
 
 inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> *mut void:

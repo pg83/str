@@ -63,37 +63,32 @@ when isa <= avx2:
         return none
 
 
-when isa == avx2:
-    inline stop_v16(a: *u8, b: *u8) -> u32:
-        where both_in_page(a, b, 16):
-            x = load<v16>(a)
-            return x.eq(0).andnot(x.eq(load(b))).movemask() ^ 0xffff
+when isa == avx2 inline stop_v16(a: *u8, b: *u8) -> u32 where both_in_page(a, b, 16):
+    x = load<v16>(a)
+    return x.eq(0).andnot(x.eq(load(b))).movemask() ^ 0xffff
 
 
-when isa >= avx2:
-    inline stop_vec<V>(a: *u8, b: *u8) -> mask<V.BYTES>:
-        where both_in_page(a, b, V.BYTES):
-            x = load<V>(a)
+when isa >= avx2 inline stop_vec<V>(a: *u8, b: *u8) -> mask<V.BYTES> where both_in_page(a, b, V.BYTES):
+    x = load<V>(a)
 
-            when isa == avx2:
-                m: mask<V.BYTES> = x.eq(0).andnot(x.eq(load(b))).movemask()
-                return m.clear()
-            else:
-                m: mask<V.BYTES> = x.eq_mask(load(b), x.nonzero_mask())
-                return m.clear()
+    when isa == avx2:
+        m: mask<V.BYTES> = x.eq(0).andnot(x.eq(load(b))).movemask()
+        return m.clear()
+    else:
+        m: mask<V.BYTES> = x.eq_mask(load(b), x.nonzero_mask())
+        return m.clear()
 
 
-when isa.EVEX:
-    inline stop_masked<V>(a: *u8, b: *u8, n: usize) -> ?i32:
-        km = low_mask<V>(n)
-        x = mload(a, km)
-        m0: mask<V.BYTES> = x.eq_mask(mload(b, km), x.nonzero_mask())
+when isa.EVEX inline stop_masked<V>(a: *u8, b: *u8, n: usize) -> ?i32:
+    km = low_mask<V>(n)
+    x = mload(a, km)
+    m0: mask<V.BYTES> = x.eq_mask(mload(b, km), x.nonzero_mask())
 
-        if i = first(m0.clear()):
-            if i < n:
-                return some(byte_diff(a, b, i))
+    if i = first(m0.clear()):
+        if i < n:
+            return some(byte_diff(a, b, i))
 
-        return none
+    return none
 
 
 when isa < avx2:
@@ -122,9 +117,8 @@ else:
 
                     likely if m1:
                         return byte_diff(a, b, 16 + usize(ctz(m1)))
-                else:
-                    likely if i = first(stop_vec<v32>(a, b)):
-                        return byte_diff(a, b, i)
+                else likely if i = first(stop_vec<v32>(a, b)):
+                    return byte_diff(a, b, i)
 
                 if both_in_page(a, b, 32 + 3 * W):
                     unroll for k in 0..3:
@@ -171,9 +165,9 @@ when isa < avx2:
 
                 a += 16
                 b += 16
-            elif res = strcmp_to_page_end(&a, &b):
+            else if res = strcmp_to_page_end(&a, &b):
                 return res
-elif isa == avx2:
+else when isa == avx2:
     kernel strcmp_tail(pa: *u8, pb: *u8) -> i32:
         a = pa
         b = pb
@@ -203,13 +197,13 @@ elif isa == avx2:
                     b += 128
                     groups -= 1
                 while groups
-            elif page_left(a) >= 32 and page_left(b) >= 32:
+            else if page_left(a) >= 32 and page_left(b) >= 32:
                 if i = first(stop_vec<v32>(a, b)):
                     return byte_diff(a, b, i)
 
                 a += 32
                 b += 32
-            elif res = strcmp_to_page_end(&a, &b):
+            else if res = strcmp_to_page_end(&a, &b):
                 return res
 else:
     kernel strcmp_tail(a_in: *u8, b_in: *u8) -> i32:

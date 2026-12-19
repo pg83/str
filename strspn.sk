@@ -7,9 +7,9 @@ const CSPN_MODE: i32 = 0
 inline mask_small<const k: i32, const is_cspn: bool>(v: vec, n0: vec, n1: vec) -> mask:
     when k == 1 and is_cspn:
         return (v == n0) | (v == 0)
-    elif k == 1:
+    else when k == 1:
         return v != n0
-    elif is_cspn:
+    else when is_cspn:
         return (v == n0) | (v == n1) | (v == 0)
     else:
         return ~((v == n0) | (v == n1))
@@ -25,30 +25,25 @@ inline scan_small<const k: i32, const is_cspn: bool>(from: *u8, s: *u8, c0: u8, 
 
     a += W
 
-    loop:
-        step a += W:
-            if i = first(mask_small<k, is_cspn>(load_aligned(a), n0, n1)):
-                return (a - s) + i
+    loop step a += W:
+        if i = first(mask_small<k, is_cspn>(load_aligned(a), n0, n1)):
+            return (a - s) + i
 
 
-kernel strcspn_1(from: *u8, s: *u8, c: u8) -> usize:
-    where from >= s:
-        return scan_small<1, true>(from, s, c, 0)
+kernel strcspn_1(from: *u8, s: *u8, c: u8) -> usize where from >= s:
+    return scan_small<1, true>(from, s, c, 0)
 
 
-kernel strcspn_2(from: *u8, s: *u8, c0: u8, c1: u8) -> usize:
-    where from >= s:
-        return scan_small<2, true>(from, s, c0, c1)
+kernel strcspn_2(from: *u8, s: *u8, c0: u8, c1: u8) -> usize where from >= s:
+    return scan_small<2, true>(from, s, c0, c1)
 
 
-kernel strspn_1(from: *u8, s: *u8, c: u8) -> usize:
-    where from >= s:
-        return scan_small<1, false>(from, s, c, 0)
+kernel strspn_1(from: *u8, s: *u8, c: u8) -> usize where from >= s:
+    return scan_small<1, false>(from, s, c, 0)
 
 
-kernel strspn_2(from: *u8, s: *u8, c0: u8, c1: u8) -> usize:
-    where from >= s:
-        return scan_small<2, false>(from, s, c0, c1)
+kernel strspn_2(from: *u8, s: *u8, c0: u8, c1: u8) -> usize where from >= s:
+    return scan_small<2, false>(from, s, c0, c1)
 
 
 inline dispatch_1<const is_cspn: bool>(from: *u8, s: *u8, c: u8) -> usize:
@@ -77,9 +72,8 @@ when isa <= sse42:
 
         i = 0
 
-        while i < 256:
-            step i += 16:
-                store(table + i, init)
+        while i < 256 step i += 16:
+            store(table + i, init)
 
         set = set_in
 
@@ -278,12 +272,11 @@ when isa >= avx2:
 
         a += 32
 
-        loop:
-            step a += 32:
-                m = truffle_members(load_aligned(a), low, high, bits) ^ flip
+        loop step a += 32:
+            m = truffle_members(load_aligned(a), low, high, bits) ^ flip
 
-                if m:
-                    return (a - s) + usize(ctz(m))
+            if m:
+                return (a - s) + usize(ctz(m))
 
 
     @noinline
@@ -342,36 +335,34 @@ inline set_scan<const is_cspn: bool>(s: *u8, set: *u8) -> usize:
 
             where aligned(from, 16):
                 when isa == sse42:
-                    loop:
-                        step from += 16:
-                            x = load_aligned<v16>(from)
+                    loop step from += 16:
+                        x = load_aligned<v16>(from)
 
-                            idx = when is_cspn:
-                                cspn_index(set1, x)
-                            else:
-                                set1.cmpistri(x, SPN_MODE)
+                        idx = when is_cspn:
+                            cspn_index(set1, x)
+                        else:
+                            set1.cmpistri(x, SPN_MODE)
 
-                            if idx < 16:
-                                return (from - s) + usize(idx)
+                        if idx < 16:
+                            return (from - s) + usize(idx)
                 else:
                     blocks = str_table.scan_tables / 16
 
-                    while blocks:
-                        step from += 16, blocks -= 1:
-                            x = load_aligned<v16>(from)
+                    while blocks step from += 16, blocks -= 1:
+                        x = load_aligned<v16>(from)
 
-                            when is_cspn:
-                                if not set1.cmpistra(x, CSPN_MODE):
-                                    return (from - s) + usize(cspn_stop(set1, x))
-                            else:
-                                if set1.cmpistrc(x, SPN_MODE):
-                                    return (from - s) + usize(set1.cmpistri(x, SPN_MODE))
+                        when is_cspn:
+                            if not set1.cmpistra(x, CSPN_MODE):
+                                return (from - s) + usize(cspn_stop(set1, x))
+                        else if set1.cmpistrc(x, SPN_MODE):
+                            return (from - s) + usize(set1.cmpistri(x, SPN_MODE))
 
                     cnt = usize(ctz(z | (1 << 16)))
                     tail truffle_scan32(from, s, set1, zero(), cnt, is_cspn)
 
         if set2 = load_set16(set + 16):
-            set1 = where span(set, 16): load(set)
+            set1 = where span(set, 16):
+                load(set)
 
             x_head, valid = load_head16(s)
             idx = pair_index<is_cspn>(set1, set2, x_head)
@@ -383,26 +374,24 @@ inline set_scan<const is_cspn: bool>(s: *u8, set: *u8) -> usize:
 
             where aligned(from, 16):
                 when isa == sse42:
-                    loop:
-                        step from += 16:
-                            idx = pair_index<is_cspn>(set1, set2, load_aligned(from))
+                    loop step from += 16:
+                        idx = pair_index<is_cspn>(set1, set2, load_aligned(from))
 
-                            if idx < 16:
-                                return (from - s) + usize(idx)
+                        if idx < 16:
+                            return (from - s) + usize(idx)
                 else:
-                    unroll for _ in 0..PCMPISTRM_PAIR_BLOCKS:
-                        step from += 16:
-                            idx = pair_index<is_cspn>(set1, set2, load_aligned(from))
+                    unroll for _ in 0..PCMPISTRM_PAIR_BLOCKS step from += 16:
+                        idx = pair_index<is_cspn>(set1, set2, load_aligned(from))
 
-                            if idx < 16:
-                                return (from - s) + usize(idx)
+                        if idx < 16:
+                            return (from - s) + usize(idx)
 
                     cnt = usize(ctz(zero_mask16(set2) | (1 << 16)))
                     tail truffle_scan32(from, s, set1, set2, 16 + cnt, is_cspn)
 
     when isa <= sse42 and is_cspn:
         tail strcspn_table(s, set)
-    elif isa <= sse42:
+    else when isa <= sse42:
         tail strspn_table(s, set)
     else:
         tail truffle_scan_long(s, s, set, is_cspn)

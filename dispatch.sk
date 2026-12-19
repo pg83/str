@@ -120,12 +120,12 @@ fn read_caches(c: *mut str_cpuid, leaf: u32):
 
         if level == 1 and (ctype == 1 or ctype == 3):
             c.l1d_kb = kb
-        elif level == 2:
+        else if level == 2:
             c.l2_kb = kb
 
             if incl:
                 c.cache_flags |= 1
-        elif level == 3:
+        else if level == 3:
             c.l3_kb = kb
             c.l3_sharing = sharing
 
@@ -184,7 +184,7 @@ fn str_cpuid_read(c: *mut str_cpuid):
 
     if is_amd(c) and ext[0] >= 0x8000_001du32 and bit(c.ecx81, 22):
         read_caches(c, 0x8000_001du32)
-    elif c.max_leaf >= 4:
+    else if c.max_leaf >= 4:
         read_caches(c, 4)
 
     if not c.l1d_kb and ext[0] >= 0x8000_0005u32:
@@ -311,7 +311,7 @@ fn l3_share_kb_of(c: *str_cpuid) -> u32:
         if bit(c.ecx1, 31):
             if kb >= 8192:
                 kb = kb >> 3
-        elif c.l3_sharing:
+        else if c.l3_sharing:
             kb = kb / c.l3_sharing
 
     return max(kb, c.l2_kb)

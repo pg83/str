@@ -60,7 +60,7 @@ ISA_RANK = {name: idx for idx, name in enumerate(ISA_UNITS)}
 
 _KEYWORDS = {
     'fn', 'inline', 'kernel', 'spec', 'export', 'struct', 'enum', 'type', 'const', 'var', 'extern',
-    'if', 'elif', 'else', 'likely', 'unlikely', 'when', 'unroll', 'for', 'in', 'while', 'until',
+    'if', 'else', 'likely', 'unlikely', 'when', 'unroll', 'for', 'in', 'while', 'until',
     'loop', 'do', 'step', 'return', 'tail', 'break', 'continue', 'goto', 'label', 'where',
     'and', 'or', 'not', 'mut', 'noalias', 'cstr', 'some', 'none', 'true', 'false', 'null',
     'sizeof', 'comptime',
@@ -622,48 +622,95 @@ class SKParser:
         self._extern_kernel_sources = extern_kernel_sources
         return sources, owned, has_configs
 
-    def skip_indented_block(self):
-        self.expect(':')
-        if self.token.kind == 'newline':
-            self.i += 1
-            self.expect_kind('indent')
-            depth = 1
-            while self.token.kind != 'eof' and depth > 0:
-                if self.token.kind == 'indent':
-                    depth += 1
-                elif self.token.kind == 'dedent':
-                    depth -= 1
-                self.i += 1
-        else:
-            while self.token.kind not in ('newline', 'dedent', 'eof'):
-                self.i += 1
-            self.take_kind('newline')
+    def _is_chain_stmt(self):
+        t = self.token.text
+        if t in ('if', 'when', 'where', 'while', 'until', 'loop', 'do', 'for'):
+            return True
+        if t in ('likely', 'unlikely') and self.peek().text == 'if':
+            return True
+        if t == 'unroll' and self.peek().text == 'for':
+            return True
+        return False
 
-    def _scan_when(self, walk):
+    def _is_top_chain(self):
+        return self.token.text in ('when', 'fn', 'inline', 'kernel', 'spec', 'export', 'struct', 'enum')
+
+    def skip_indented_block(self):
+        has_else_owner = False
+        has_do_tail = False
+        if not self.take(':'):
+            if not (self._is_chain_stmt() or self._is_top_chain() or self.token.text == 'step'):
+                self.token.error("expected ':' or chained block header, got %r" % self.token.text)
+            depth_p = 0
+            while self.token.kind not in ('newline', 'dedent', 'eof'):
+                if self.token.text in '([{':
+                    depth_p += 1
+                elif self.token.text in ')]}':
+                    depth_p -= 1
+                elif depth_p == 0:
+                    if self.token.text in ('if', 'when'):
+                        has_else_owner = True
+                    elif self.token.text == 'do':
+                        has_do_tail = True
+                if self.token.text == ':' and depth_p == 0 and self.peek().kind == 'newline':
+                    self.i += 1
+                    break
+                self.i += 1
+            else:
+                self.token.error("expected ':' before end of chained block header")
+        self.expect_kind('newline')
+        self.expect_kind('indent')
+        depth = 1
+        while self.token.kind != 'eof' and depth > 0:
+            if self.token.kind == 'indent':
+                depth += 1
+            elif self.token.kind == 'dedent':
+                depth -= 1
+            self.i += 1
+        if has_do_tail:
+            self.skip_newlines()
+            if self.take('while'):
+                while self.token.kind not in ('newline', 'dedent', 'eof'):
+                    self.i += 1
+                self.take_kind('newline')
+        if has_else_owner:
+            while True:
+                self.skip_newlines()
+                if not self.take('else'):
+                    break
+                self.skip_indented_block()
+
+    def _scan_when(self, walk, walk_one):
         taken = False
         while True:
             cond = bool(self.eval_comptime())
             if not taken and cond:
                 taken = True
-                self.expect(':')
-                self.expect_kind('newline')
-                self.expect_kind('indent')
-                walk()
-                self.expect_kind('dedent')
-            else:
-                self.skip_indented_block()
-            self.skip_newlines()
-            if self.take('elif'):
-                continue
-            if self.take('else'):
-                if self.take('when'):
-                    continue
-                if not taken:
-                    self.expect(':')
+                if self.take(':'):
                     self.expect_kind('newline')
                     self.expect_kind('indent')
                     walk()
                     self.expect_kind('dedent')
+                elif self._is_top_chain():
+                    walk_one()
+                else:
+                    self.token.error("expected ':' or chained declaration after when condition, got %r" % self.token.text)
+            else:
+                self.skip_indented_block()
+            self.skip_newlines()
+            if self.take('else'):
+                if self.take('when'):
+                    continue
+                if not taken:
+                    if self.take(':'):
+                        self.expect_kind('newline')
+                        self.expect_kind('indent')
+                        walk()
+                        self.expect_kind('dedent')
+                    elif self._is_top_chain():
+                        walk_one()
+                    else:
+                        self.token.error("expected ':' or chained declaration after else, got %r" % self.token.text)
                 else:
                     self.skip_indented_block()
             break
@@ -672,36 +719,39 @@ class SKParser:
         self.current_file, self.tokens, self.i = fpath, toks, 0
         items = []
 
+        def walk_one():
+            if self.take('when'):
+                self._scan_when(walk, walk_one)
+                return
+            attrs = self.parse_attrs()
+            self.skip_newlines()
+            is_ext = bool(self.take('extern'))
+            kind = self.token.text
+            if kind in ('inline', 'kernel', 'spec', 'export'):
+                self.i += 1
+                if kind == 'inline':
+                    attrs['always_inline'] = True
+                elif kind == 'kernel':
+                    attrs.setdefault('kernel_root', True)
+                elif kind == 'spec':
+                    attrs['spec_kw'] = True
+                elif kind == 'export':
+                    attrs.setdefault('export_c', (True, None))
+                self.take('fn')
+                kind = 'fn'
+            elif kind in ('struct', 'enum', 'type', 'fn', 'const', 'var'):
+                self.i += 1
+            else:
+                self.token.error('unexpected token %r at top level' % self.token.text)
+            start = self.i
+            items.append((fpath, toks, attrs, is_ext, kind, start))
+            self.skip_item()
+
         def walk():
             while self.token.kind not in ('eof', 'dedent'):
                 if self.take_kind('newline'):
                     continue
-                if self.take('when'):
-                    self._scan_when(walk)
-                    continue
-                attrs = self.parse_attrs()
-                self.skip_newlines()
-                is_ext = bool(self.take('extern'))
-                kind = self.token.text
-                if kind in ('inline', 'kernel', 'spec', 'export'):
-                    self.i += 1
-                    if kind == 'inline':
-                        attrs['always_inline'] = True
-                    elif kind == 'kernel':
-                        attrs.setdefault('kernel_root', True)
-                    elif kind == 'spec':
-                        attrs['spec_kw'] = True
-                    elif kind == 'export':
-                        attrs.setdefault('export_c', (True, None))
-                    self.take('fn')
-                    kind = 'fn'
-                elif kind in ('struct', 'enum', 'type', 'fn', 'const', 'var'):
-                    self.i += 1
-                else:
-                    self.token.error('unexpected token %r at top level' % self.token.text)
-                start = self.i
-                items.append((fpath, toks, attrs, is_ext, kind, start))
-                self.skip_item()
+                walk_one()
 
         walk()
         return items
@@ -1347,7 +1397,7 @@ class SKParser:
                     attrs['returns_param'] = idx
                 else:
                     ret, ret_cap = self.parse_type_with_cap(auto_tparams=auto_tparams)
-            elif attrs.get('always_inline') and self.token.text == ':' and self._body_has_return_expr(self.i):
+            elif attrs.get('always_inline') and (self.token.text == ':' or self._is_chain_stmt()) and self._body_has_return_expr(self.i):
                 attrs['infer_ret'] = True
             if ret_cap is not None:
                 attrs['ret_cap'] = ret_cap
@@ -1365,7 +1415,7 @@ class SKParser:
                     if not any(n == tp for _, n, _ in ct_params):
                         ct_params.append(('auto_type', tp, None))
             fn_ty = T.function(ret, [p.type for p in params])
-            has_body = (self.token.text == ':')
+            has_body = (self.token.text == ':' or self._is_chain_stmt())
             if not has_body:
                 self.expect_eol()
             return fn_name, fn_ty, name, params, attrs, has_body, ct_params
@@ -1385,35 +1435,37 @@ class SKParser:
         finally:
             self.tokens, self.i = saved
 
-    def _body_has_return_expr(self, colon_idx):
-        """Return True if the indented or single-line suite at colon_idx contains `return <expr>` or `tail`."""
-        k = colon_idx + 1
+    def _body_has_return_expr(self, start_idx):
+        """Return True if the indented suite starting at start_idx (':' or chained header) contains `return <expr>` or `tail`."""
+        k = start_idx
         n = len(self.tokens)
-        if k >= n:
-            return False
-        if self.tokens[k].kind == 'newline':
-            k += 1
-            if k >= n or self.tokens[k].kind != 'indent':
-                return False
-            depth = 1
-            k += 1
-            while k < n and depth > 0:
-                tk = self.tokens[k]
-                if tk.kind == 'indent':
-                    depth += 1
-                elif tk.kind == 'dedent':
-                    depth -= 1
-                elif tk.text == 'return' and k + 1 < n and self.tokens[k + 1].kind not in ('newline', 'dedent', 'eof'):
-                    return True
-                elif tk.text == 'tail':
-                    return True
-                k += 1
-            return False
+        depth_p = 0
         while k < n and self.tokens[k].kind not in ('newline', 'dedent', 'eof'):
+            txt = self.tokens[k].text
+            if txt in '([{':
+                depth_p += 1
+            elif txt in ')]}':
+                depth_p -= 1
+            elif txt == ':' and depth_p == 0 and k + 1 < n and self.tokens[k + 1].kind == 'newline':
+                k += 1
+                break
+            k += 1
+        if k >= n or self.tokens[k].kind != 'newline':
+            return False
+        k += 1
+        if k >= n or self.tokens[k].kind != 'indent':
+            return False
+        depth = 1
+        k += 1
+        while k < n and depth > 0:
             tk = self.tokens[k]
-            if tk.text == 'return' and k + 1 < n and self.tokens[k + 1].kind not in ('newline', 'dedent', 'eof'):
+            if tk.kind == 'indent':
+                depth += 1
+            elif tk.kind == 'dedent':
+                depth -= 1
+            elif tk.text == 'return' and k + 1 < n and self.tokens[k + 1].kind not in ('newline', 'dedent', 'eof'):
                 return True
-            if tk.text == 'tail':
+            elif tk.text == 'tail':
                 return True
             k += 1
         return False
@@ -1503,8 +1555,8 @@ class SKParser:
         self._hm_iter_stack = []
         self._hm_saw_ret_val = False
         try:
-            self.expect(':')
-            if self.take_kind('newline'):
+            if self.take(':'):
+                self.expect_kind('newline')
                 self.expect_kind('indent')
                 while not self.take_kind('dedent'):
                     if self.token.kind == 'eof':
@@ -1512,8 +1564,10 @@ class SKParser:
                     if self.take_kind('newline'):
                         continue
                     self.stmt()
-            else:
+            elif self._is_chain_stmt():
                 self.stmt()
+            else:
+                self.token.error("expected ':' or chained block header, got %r" % self.token.text)
             if infer_ret and not self._hm_saw_ret_val:
                 hm.unify(hm_ret, T.VOID, d.token)
             solved = hm.solve()
@@ -1537,9 +1591,10 @@ class SKParser:
             self.bind(p)
         self.hm_solved = solved
         try:
-            tok = self.expect(':')
             body = []
-            if self.take_kind('newline'):
+            if self.take(':'):
+                tok = self.prev()
+                self.expect_kind('newline')
                 self.expect_kind('indent')
                 while not self.take_kind('dedent'):
                     if self.token.kind == 'eof':
@@ -1551,12 +1606,15 @@ class SKParser:
                         body.extend(s)
                     else:
                         body.append(s)
-            else:
+            elif self._is_chain_stmt():
+                tok = self.token
                 s = self.stmt()
                 if isinstance(s, list):
                     body.extend(s)
                 else:
                     body.append(s)
+            else:
+                self.token.error("expected ':' or chained block header, got %r" % self.token.text)
         finally:
             self.hm_solved = {}
             self._hm_iter_stack = []
@@ -1757,31 +1815,36 @@ class SKParser:
         return type_
 
     def block(self, new_scope=True):
-        tok = self.expect(':')
         if new_scope:
             self.scopes.append({})
         body = []
-        if self.take_kind('newline'):
-            self.expect_kind('indent')
-            while not self.take_kind('dedent'):
-                if self.token.kind == 'eof':
-                    self.token.error('unfinished block')
-                if self.take_kind('newline'):
-                    continue
+        try:
+            if self.take(':'):
+                tok = self.prev()
+                self.expect_kind('newline')
+                self.expect_kind('indent')
+                while not self.take_kind('dedent'):
+                    if self.token.kind == 'eof':
+                        self.token.error('unfinished block')
+                    if self.take_kind('newline'):
+                        continue
+                    s = self.stmt()
+                    if isinstance(s, list):
+                        body.extend(s)
+                    else:
+                        body.append(s)
+            elif self._is_chain_stmt():
+                tok = self.token
                 s = self.stmt()
                 if isinstance(s, list):
                     body.extend(s)
                 else:
                     body.append(s)
-        else:
-            # Single-line suite: `if cond: return x`
-            s = self.stmt()
-            if isinstance(s, list):
-                body.extend(s)
             else:
-                body.append(s)
-        if new_scope:
-            self.scopes.pop()
+                self.token.error("expected ':' or chained block header, got %r" % self.token.text)
+        finally:
+            if new_scope:
+                self.scopes.pop()
         return Stmt('block', tok, tuple(body))
 
     def parse_cond(self):
@@ -1884,23 +1947,7 @@ class SKParser:
 
     def _parse_else_chain(self):
         self.skip_newlines()
-        hint = None
-        if self.token.text in ('likely', 'unlikely') and self.peek().text == 'elif':
-            hint = self.token.text
-            self.i += 1
-        if self.take('elif'):
-            t = self.prev()
-            if self._is_pattern_if():
-                res = self._parse_pattern_if(t, hint)
-                return Stmt('block', t, tuple(res)) if isinstance(res, list) else res
-            cond = self.parse_cond()
-            yes = self.block()
-            no = self._parse_else_chain()
-            return Stmt('if', t, (cond, yes, no), value=hint)
         if self.take('else'):
-            if self.token.text in ('if', 'likely', 'unlikely'):
-                res = self.stmt()
-                return Stmt('block', self.prev(), tuple(res)) if isinstance(res, list) else res
             return self.block()
         return None
 
@@ -1938,65 +1985,72 @@ class SKParser:
             comb = Expr('binary', se.type, tok, (comb, se), ',')
         return comb
 
+    def _parse_step_block(self, in_loop):
+        steps, step_exprs = self._parse_step_clause()
+        step_names = {d.name for d, _, _, _ in steps}
+        saved_frozen = set(self.frozen_step_vars)
+        self.frozen_step_vars |= step_names
+        if in_loop:
+            self.loops += 1
+        try:
+            body = self.block(new_scope=True)
+        finally:
+            if in_loop:
+                self.loops -= 1
+            self.frozen_step_vars = saved_frozen
+        step_meta = [(d, op_tok.text, delta) for d, _, op_tok, delta in steps]
+        return body, step_meta, step_exprs
+
     def _parse_loop_body(self, in_loop=True):
-        """Parse a loop body, optionally containing a sole `step ...:` block.
+        """Parse a loop body, optionally containing or chained with a sole `step ...:` block.
 
         Returns (body_stmt, step_meta_or_None, step_exprs_or_None).
         """
-        tok = self.expect(':')
-        if self.take_kind('newline'):
-            self.expect_kind('indent')
-            self.skip_newlines()
-            if self.take('step'):
-                steps, step_exprs = self._parse_step_clause()
-                step_names = {d.name for d, _, _, _ in steps}
-                saved_frozen = set(self.frozen_step_vars)
-                self.frozen_step_vars |= step_names
-                if in_loop:
-                    self.loops += 1
-                try:
-                    body = self.block(new_scope=True)
-                finally:
-                    if in_loop:
-                        self.loops -= 1
-                    self.frozen_step_vars = saved_frozen
-                self.skip_newlines()
-                if not self.take_kind('dedent'):
-                    self.token.error('step must be the sole block of a loop (no sibling statements allowed)')
-                step_meta = [(d, op_tok.text, delta) for d, _, op_tok, delta in steps]
-                return body, step_meta, step_exprs
+        if self.take('step'):
+            return self._parse_step_block(in_loop)
+        if self._is_chain_stmt():
+            tok = self.token
             self.scopes.append({})
             if in_loop:
                 self.loops += 1
-            body = []
             try:
-                while not self.take_kind('dedent'):
-                    if self.token.kind == 'eof':
-                        self.token.error('unfinished block')
-                    if self.take_kind('newline'):
-                        continue
-                    s = self.stmt()
-                    if isinstance(s, list):
-                        body.extend(s)
-                    else:
-                        body.append(s)
+                s = self.stmt()
             finally:
                 if in_loop:
                     self.loops -= 1
                 self.scopes.pop()
-            return Stmt('block', tok, tuple(body)), None, None
-        # Single-line suite: `while cond: body`
+            stmts = tuple(s) if isinstance(s, list) else (s,)
+            return Stmt('block', tok, stmts), None, None
+        tok = self.expect(':')
+        self.expect_kind('newline')
+        self.expect_kind('indent')
+        self.skip_newlines()
+        if self.take('step'):
+            body, step_meta, step_exprs = self._parse_step_block(in_loop)
+            self.skip_newlines()
+            if not self.take_kind('dedent'):
+                self.token.error('step must be the sole block of a loop (no sibling statements allowed)')
+            return body, step_meta, step_exprs
         self.scopes.append({})
         if in_loop:
             self.loops += 1
+        body = []
         try:
-            s = self.stmt()
+            while not self.take_kind('dedent'):
+                if self.token.kind == 'eof':
+                    self.token.error('unfinished block')
+                if self.take_kind('newline'):
+                    continue
+                s = self.stmt()
+                if isinstance(s, list):
+                    body.extend(s)
+                else:
+                    body.append(s)
         finally:
             if in_loop:
                 self.loops -= 1
             self.scopes.pop()
-        stmts = tuple(s) if isinstance(s, list) else (s,)
-        return Stmt('block', tok, stmts), None, None
+        return Stmt('block', tok, tuple(body)), None, None
 
     def _is_block_expr_at(self, offset=0):
         t = self.peek(offset)
@@ -2007,7 +2061,7 @@ class SKParser:
 
     def _parse_where_stmt(self, t):
         preds = []
-        while self.token.kind not in ('eof', 'newline', 'dedent') and self.token.text != ':':
+        while self.token.kind not in ('eof', 'newline', 'dedent') and self.token.text != ':' and not self._is_chain_stmt():
             preds.append(self._parse_where_pred())
             if not self.take(','):
                 break
@@ -2634,8 +2688,6 @@ class SKParser:
             else:
                 self.skip_indented_block()
             self.skip_newlines()
-            if self.take('elif'):
-                continue
             if self.take('else'):
                 if self.take('when'):
                     continue

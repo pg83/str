@@ -18,7 +18,7 @@ STARTS_CONTROL_SK = re.compile(
     r'|for|while|until|loop|do|step|unroll\s+for)\b'
 )
 ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+|label\s+\w+:)')
-CONT_CHAIN_SK = re.compile(r'^\s*(?:(?:likely|unlikely)\s+)?(?:elif|else)\b')
+CONT_CHAIN_SK = re.compile(r'^\s*else\b')
 
 
 def tracked_sources(arguments):
@@ -237,7 +237,7 @@ def format_sk(text):
     raw_lines = [line.expandtabs(4).rstrip() for line in text.split('\n')]
 
     # Pass 1: collapse blank runs to 1, strip leading/trailing blanks,
-    # strip blanks right after `:` (block opener) or right before `elif`/`else`/do-`while`.
+    # strip blanks right after `:` (block opener) or right before `else`/do-`while`.
     out = []
     for i, line in enumerate(raw_lines):
         if line == '':

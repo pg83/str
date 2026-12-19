@@ -17,7 +17,7 @@ fn maximal_suffix(n: *u8, l: usize, rev: bool) -> (usize, usize):
                 k = 1
             else:
                 k += 1
-        elif (rev and x < y) or (not rev and x > y):
+        else if (rev and x < y) or (not rev and x > y):
             b += k
             k = 1
             p = b - a
@@ -107,16 +107,15 @@ const BUDGET: usize = 256
 inline memmem_scalar_scan(h_in: *u8, last: *u8, n: *u8, off: usize, n0: u8, nlast: u8) -> ?*u8:
     h = h_in
 
-    while h <= last:
-        step h += 1:
-            if h[0] == n0 and h[off] == nlast:
-                j = 1
+    while h <= last step h += 1:
+        if h[0] == n0 and h[off] == nlast:
+            j = 1
 
-                while j < off and h[j] == n[j]:
-                    j += 1
+            while j < off and h[j] == n[j]:
+                j += 1
 
-                if j == off:
-                    return h
+            if j == off:
+                return h
 
     return null
 
@@ -146,27 +145,26 @@ fn str_memmem(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut void:
     last_v = splat<v16>(i8(n[off]))
     work = 0
 
-    while last - h >= 15:
-        step h += 16:
-            m = where in_page(h, 16), in_page(h + off, 16):
-                (load(h).eq(first_v) & load(h + off).eq(last_v)).movemask()
+    while last - h >= 15 step h += 16:
+        m = where in_page(h, 16), in_page(h + off, 16):
+            (load(h).eq(first_v) & load(h + off).eq(last_v)).movemask()
 
-            if m:
-                while m:
-                    p = h + usize(ctz(m))
-                    j = 1
+        if m:
+            while m:
+                p = h + usize(ctz(m))
+                j = 1
 
-                    while j < off and p[j] == n[j]:
-                        j += 1
+                while j < off and p[j] == n[j]:
+                    j += 1
 
-                    if j == off:
-                        return (*mut void)(p)
+                if j == off:
+                    return (*mut void)(p)
 
-                    work += CANDIDATE + j
-                    m &= m - 1
+                work += CANDIDATE + j
+                m &= m - 1
 
-                if work > ((h + 16) - start) + BUDGET:
-                    tail (*mut void)(two_way(h + 16, last + off + 1, n, off + 1, false))
+            if work > ((h + 16) - start) + BUDGET:
+                tail (*mut void)(two_way(h + 16, last + off + 1, n, off + 1, false))
 
     return (*mut void)(memmem_scalar_scan(h, last, n, off, n[0], n[off]))
 
@@ -225,10 +223,9 @@ inline strstr_drain_mask(h: *u8, n: *u8, m_in: u32, work: *mut usize) -> (bool, 
     return (false, null)
 
 
-inline strstr_mask16(p: *u8, first_v: v16, second_v: v16, zero_v: v16) -> u32:
-    where in_page(p, 17):
-        hv = load(p)
-        return ((hv.eq(first_v) & load(p + 1).eq(second_v)) | hv.eq(zero_v)).movemask()
+inline strstr_mask16(p: *u8, first_v: v16, second_v: v16, zero_v: v16) -> u32 where in_page(p, 17):
+    hv = load(p)
+    return ((hv.eq(first_v) & load(p + 1).eq(second_v)) | hv.eq(zero_v)).movemask()
 
 
 @export_c(str_strstr)

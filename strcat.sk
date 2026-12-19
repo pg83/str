@@ -6,7 +6,7 @@ when isa < avx2:
     kernel strcat(dst: *mut u8, src: cstr) -> *mut u8:
         str_strcpy(dst + str_strlen(dst), src)
         return dst
-elif isa == avx2:
+else when isa == avx2:
     @noinline
     @returns(dst)
     fn strcat_copy_long(dst: *mut u8, e: *mut u8, s: cstr, a: *u8) -> *mut u8:
@@ -35,13 +35,12 @@ elif isa == avx2:
         else:
             a += 32
 
-            unroll for _ in 0..4:
-                step a += 32:
-                    m = load_aligned<v32>(a).eq(0).movemask()
+            unroll for _ in 0..4 step a += 32:
+                m = load_aligned<v32>(a).eq(0).movemask()
 
-                    if m:
-                        e = (*mut u8)(a) + ctz(m)
-                        goto copy
+                if m:
+                    e = (*mut u8)(a) + ctz(m)
+                    goto copy
 
             tail strcat_long(dst, a, src)
 
@@ -67,13 +66,12 @@ elif isa == avx2:
             else:
                 a = align_down(d, 32) + 32
 
-                unroll for _ in 0..4:
-                    step a += 32:
-                        m = load_aligned(a).eq(z).movemask()
+                unroll for _ in 0..4 step a += 32:
+                    m = load_aligned(a).eq(z).movemask()
 
-                        if m:
-                            e = (*mut u8)(a) + ctz(m)
-                            goto copy
+                    if m:
+                        e = (*mut u8)(a) + ctz(m)
+                        goto copy
 
                 tail strcat_long(dst, a, s)
 
@@ -85,20 +83,19 @@ elif isa == avx2:
             store(e, x0)
             sa = align_down(s, 32) + 32
 
-            unroll for _ in 0..3:
-                step sa += 32:
-                    y = load_aligned<v32>(sa)
-                    m2 = y.eq(z).movemask()
+            unroll for _ in 0..3 step sa += 32:
+                y = load_aligned<v32>(sa)
+                m2 = y.eq(z).movemask()
 
-                    if m2:
-                        n = (sa - s) + usize(ctz(m2)) + 1
+                if m2:
+                    n = (sa - s) + usize(ctz(m2)) + 1
 
-                        where span(s, n), n >= 32:
-                            store(e + n - 32, load<v32>(s + n - 32))
+                    where span(s, n), n >= 32:
+                        store(e + n - 32, load<v32>(s + n - 32))
 
-                        return dst
+                    return dst
 
-                    store(e + (sa - s), y)
+                store(e + (sa - s), y)
 
             tail strcat_copy_long(dst, e, s, sa)
 

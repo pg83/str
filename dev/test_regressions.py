@@ -1284,13 +1284,13 @@ fn bad_nonvoid(x: i32) -> i32:
     def test_comptime(self):
         from opt import codegen, lang as opt_lang, mangle, module as opt_module, pipeline, source as opt_source
 
-        # 1. when / elif / else (top-level + stmt), unroll for, const generic params, isa.*, defined(), pack4().
+        # 1. when / else when / else (top-level + stmt), unroll for, const generic params, isa.*, defined(), pack4().
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             (tdir / 'common.sk').write_text('')
             (tdir / 'demo.sk').write_text("""when W == 16:
     type Wide = pack4
-elif W == 32:
+else when W == 32:
     type Wide = pack2
 else:
     type Wide = vec
@@ -1308,7 +1308,7 @@ kernel compute(x: usize) -> usize:
     when isa < avx2:
         # Untaken branch under evex can hold arbitrary invalid identifiers without failing.
         acc += 1
-    elif isa == evex:
+    else when isa == evex:
         acc += 10
     else:
         acc += nonexistent_on_evex
@@ -1513,7 +1513,7 @@ inline low_m<T>(n: usize) -> mask<T.BYTES>:
 inline type_tag<T>() -> usize:
     when T == v32:
         return 32
-    elif T == v64:
+    else when T == v64:
         return 64
     else:
         return T.BYTES
@@ -1742,7 +1742,6 @@ fn ptr_diff_signed(a: *u8, b: *u8) -> bool:
             ('where_aligned_no_leak', 'fn f(p: *u8) -> usize:\n    r: usize = 0\n    where aligned(p, 32):\n        r = (load_aligned<v32>(p) == 0).first()\n    return r + (load_aligned<v32>(p) == 0).first()\n', 'load_aligned requires'),
             ('where_outer_mut_invalidates', 'inline in_page(p: *void, n: usize) -> bool:\n    return (u32(usize(p)) & 4095) <= u32(4096 - n)\nfn f(p: *u8, q: *u8) -> usize:\n    r = p\n    if in_page(r, 32):\n        where in_page(q, 32):\n            r += 16\n        return (load<v32>(r) == 0).first()\n    return 0\n', 'unaligned load of'),
             ('assume_removed', 'fn f(p: *u8) -> usize:\n    assume(in_page(p, 32))\n    return (load<v32>(p) == 0).first()\n', 'undeclared identifier assume'),
-            ('sig_where_removed', 'fn f(p: *u8) -> usize where in_page(p, 32):\n    return (load<v32>(p) == 0).first()\n', "got 'where'"),
             ('cstr_skip_nul', 'inline in_page(p: *void, n: usize) -> bool:\n    return (u32(usize(p)) & 4095) <= u32(4096 - n)\nfn f(s: cstr) -> usize:\n    if in_page(s, 64):\n        return (load(s + 16) == 0).first()\n    return 0\n', 'proven live position'),
             ('tabs_rejected', 'fn f() -> i32:\n\treturn 0\n', 'tabs are not allowed'),
         ]
@@ -1870,7 +1869,7 @@ fn blk_hm_if(p: *u8, flag: bool) -> u32:
 fn blk_pat_diverge(src: ?*mut u8, last: *mut ?*mut u8) -> u8:
     s = if p = src:
         p
-    elif p = *last:
+    else if p = *last:
         p
     else:
         return 0
@@ -1908,7 +1907,8 @@ fn blk_when_and_tuple(a: *u8, b: *u8, flag: bool) -> usize:
 
 @export_c(blk_where_expr)
 fn blk_where_expr(p: *u8, q: *u8) -> u32:
-    v = where span(p, 16): load<v16>(p)
+    v = where span(p, 16):
+        load<v16>(p)
     m = where in_page(p, 16), in_page(q, 16):
         (load<v16>(p).eq(load<v16>(q))).movemask()
     return v.movemask() ^ m
@@ -1960,8 +1960,11 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
             ('decl_tail', 'fn f(c: bool) -> i32:\n    x = if c:\n        y = 1\n    else:\n        2\n    return x\n', 'yield a value or diverge'),
             ('assign_tail', 'fn f(c: bool) -> i32:\n    y = 0\n    x = if c:\n        y = 1\n    else:\n        2\n    return x\n', 'cannot end with an assignment'),
             ('branch_type_mismatch', 'fn f(p: *u8, c: bool) -> u32:\n    where in_page(p, 32):\n        x = if c:\n            load<v16>(p)\n        else:\n            load<v32>(p)\n        return x.movemask()\n', 'cannot unify v128 with v256'),
-            ('where_no_leak', 'fn f(q: *u8) -> u32:\n    p = where in_page(q, 32): q\n    return load<v32>(p).movemask()\n', 'page|span|aligned|unaligned|bounds'),
-            ('step_frozen_reassign', 'fn f(n: usize) -> usize:\n    i = 0\n    while i < n:\n        step i += 1:\n            i = if n > 1:\n                2\n            else:\n                3\n    return i\n', 'step variable.*cannot be modified'),
+            ('where_no_leak', 'fn f(q: *u8) -> u32:\n    p = where in_page(q, 32):\n        q\n    return load<v32>(p).movemask()\n', 'page|span|aligned|unaligned|bounds'),
+            ('step_frozen_reassign', 'fn f(n: usize) -> usize:\n    i = 0\n    while i < n step i += 1:\n        i = if n > 1:\n            2\n        else:\n            3\n    return i\n', 'step variable.*cannot be modified'),
+            ('elif_removed', 'fn f(x: i32) -> i32:\n    if x == 1:\n        return 1\n    elif x == 2:\n        return 2\n    return 0\n', 'undeclared identifier elif'),
+            ('no_single_line_colon', 'fn f(x: i32) -> i32:\n    if x == 1: return 1\n    return 0\n', 'expected newline'),
+            ('no_single_line_return', 'fn f(x: i32) -> i32:\n    if x == 1 return 1\n    return 0\n', "expected ':' or chained block"),
         ]
         for case, bad_src, pat in neg_blk:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
@@ -1969,6 +1972,30 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
                 p.write_text(bad_src)
                 with self.assertRaisesRegex(opt_source.Error, pat):
                     opt_lang.parse_file(p, isa='avx2')
+
+        # Positive chained-header cases: fn..where, while..step..where, when..fn, when false if..else, else if/when.
+        chain_src = """when isa == avx2 fn chain_top(p: *u8[n], n: usize) -> usize where n >= 32:
+    a = p
+    end = p + n
+    while a + 32 <= end step a += 32 where in_page(a, 32):
+        v = load<v32>(a)
+        if v.movemask():
+            return a - p
+    when false if n > 0:
+        return nonexistent_sym
+    else:
+        return nonexistent_sym2
+    when false where in_page(p, 16):
+        return nonexistent_sym3
+    else:
+        return n
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'chain.sk'
+            p.write_text(chain_src)
+            m_chain = opt_module.Module(p, 'avx2', {})
+            pipeline.optimize(m_chain)
+            self.assertTrue(any('chain_top' in fn.name for fn in m_chain.functions.values()))
 
 
 class BenchBinaryTest(unittest.TestCase):

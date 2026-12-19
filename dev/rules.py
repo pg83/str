@@ -367,6 +367,13 @@ class Node:
                         '%sreturn %s' % (indent, val),
                     ])
             return '%sreturn %s' % (indent, val)
+        if self.no.choice is None:
+            no_text = self.no.emit_sk(indent, jcc_mode=jcc_mode, fmt_val=fmt_val)
+            return '\n'.join([
+                '%sif %s:' % (indent, fmt_pred_sk(self.pred)),
+                self.yes.emit_sk(indent + '    ', jcc_mode=jcc_mode, fmt_val=fmt_val),
+                '%selse %s' % (indent, no_text[len(indent):]),
+            ])
         return '\n'.join([
             '%sif %s:' % (indent, fmt_pred_sk(self.pred)),
             self.yes.emit_sk(indent + '    ', jcc_mode=jcc_mode, fmt_val=fmt_val),
