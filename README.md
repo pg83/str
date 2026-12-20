@@ -8,7 +8,7 @@ A standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`
 - **Single self-contained ELF object (`libstr.a`)**, zero external dependencies, zero `vzeroupper` in EVEX/AVX-512.
 - **Custom SIMD DSL (`.sk`) compiled directly to x86-64 ELF in pure Python** — no `cc`, `as`, `ld`, or LLVM needed to build the static library.
 - **Formally verified at two layers:** Bitwuzla proves SSA IR safety and `@spec` equivalence; Z3 symbolically executes the linked machine code with loop induction.
-- **Data-driven runtime dispatch:** a compact fixed-point Tikhonov model in `.rodata` selects per-CPU kernels at startup from CPUID and cache geometry, with lock-free `rdpid` P/E-core switching on hybrid Intel chips.
+- **ML-driven runtime dispatch:** a compact fixed-point Tikhonov model in `.rodata` — trained on 43 CPUs — selects per-CPU kernels at startup from CPUID and cache geometry, with lock-free `rdpid` P/E-core switching on hybrid Intel chips.
 - **Drop-in `LD_PRELOAD` shared library (`libstr.so`)** covering all 26 routines plus `_FORTIFY_SOURCE` wrappers (unimplemented routines fall through to glibc).
 
 ## Performance vs. glibc 2.43
