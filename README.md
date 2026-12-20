@@ -3,13 +3,13 @@
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, plus 14 derived routines) that is **consistently faster than glibc 2.43 across all 43 tested x86-64 CPUs** — from a 2010 pure-SSE2 Phenom II to 2025 AMD Zen 5, Intel Arrow Lake, and Granite Rapids.
+A standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, and 14 derived routines) that is **consistently faster than glibc 2.43 across all 43 tested x86-64 CPUs** — from a 2010 pure-SSE2 Phenom II to AMD Zen 5, Intel Arrow Lake, and Granite Rapids.
 
-- **Single 125 KiB ELF object (`libstr.a`), zero external dependencies, zero `vzeroupper` in EVEX/AVX-512.**
-- **3,686 lines of a custom SIMD DSL (`.sk`)**, compiled directly to x86-64 ELF by a pure-Python compiler — **no `cc`, `as`, `ld`, or LLVM** in the static library build path.
-- **Formally verified at two layers:** `Bitwuzla` proves 141 SSA IR obligations (page safety, optimization validation, `@spec` equivalence), and `Z3` symbolically executes the linked x86-64 machine code with Houdini loop induction.
-- **3.4 KiB `i16` Tikhonov dispatch model in `.rodata`:** solves exact `<= 3`-regime size-class tables at startup from CPUID and cache geometry (`1.78%` mean leave-one-architecture-out regret across 27 microarchitectures), plus **lock-free `rdpid` P/E-core switching** on hybrid Intel chips.
-- **Drop-in `LD_PRELOAD` shared library (`libstr.so`, 157 KiB):** zero-`TEXTREL` override for 26 libc routines + 4 `_FORTIFY_SOURCE` wrappers.
+- **Single self-contained ELF object (`libstr.a`)**, zero external dependencies, zero `vzeroupper` in EVEX/AVX-512 code.
+- **Custom SIMD DSL (`.sk`) compiled directly to x86-64 ELF in pure Python** — no `cc`, `as`, `ld`, or LLVM in the static build path.
+- **Formally verified at two layers:** Bitwuzla proves SSA IR safety and `@spec` equivalence; Z3 symbolically executes the linked x86-64 machine code with loop induction.
+- **Data-driven runtime dispatch:** a compact fixed-point Tikhonov model in `.rodata` chooses per-CPU kernels at startup from CPUID and cache geometry, with lock-free `rdpid` P/E-core switching on hybrid Intel chips.
+- **Drop-in `LD_PRELOAD` shared library (`libstr.so`)** covering all 26 routines plus `_FORTIFY_SOURCE` wrappers.
 
 ## Performance vs. glibc 2.43
 
