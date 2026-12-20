@@ -490,15 +490,26 @@ class ISel:
             if not self.vex and load.attrs.get('align', 1) < ty.size:
                 return False
             if user.kind in ('and', 'or', 'xor'):
-                if user.args[0] is v and user.args[1] is not v:
+                other = user.args[1] if user.args[0] is v else user.args[0]
+                if other is v:
+                    return False
+                if not self.vex and not self.dies_at(other, user):
+                    return False
+                if user.args[0] is v:
                     user.args.reverse()
                 return user.args[1] is v
             if user.kind != 'vop':
                 return False
             name, args = user.attrs['name'], user.args
             if name in VOP2:
-                if name in ('cmpeq_epi8', 'min_epu8', 'add_epi8', 'and', 'or', 'xor') and args[0] is v and args[1] is not v:
-                    args.reverse()
+                if name in ('cmpeq_epi8', 'min_epu8', 'add_epi8', 'and', 'or', 'xor'):
+                    other = args[1] if args[0] is v else args[0]
+                    if other is v:
+                        return False
+                    if not self.vex and not self.dies_at(other, user):
+                        return False
+                    if args[0] is v:
+                        args.reverse()
                 return args[1] is v and args[0] is not v
             if name in MASK_CMP:
                 if args[0] is v and args[1] is not v:

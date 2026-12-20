@@ -9,7 +9,7 @@ Architecture:
   decomposed along the orthogonal Mode x ISA axes:
     - Mode cost model (per family & algorithm mode: loop / rep / nt / nt2):
       Predicts expected regret over physical hardware bits (ERMS, FSRM, FSRS,
-      FZRM, L3_INCL, AMD, JCC, ZEN5) and cache-relative size features (L1, L2,
+      FZRM, L3_INCL, AMD, JCC, ZEN5, HV) and cache-relative size features (L1, L2,
       L3/thread, L3 total) with bit x regime interactions. Quantized to i16
       fixed-point weights in .rodata and evaluated directly at startup by
       tikhonov_solve_regimes() in dispatch.sk (exact globally optimal <=3-regime
@@ -95,7 +95,7 @@ ISA_FORBIDS = {
 ZMM_STORE_PREFIXES = ('memcpy_', 'memmove_', 'memset_', 'strcpy_', 'strcat_', 'copy_', 'fill_loop_')
 
 # Physical non-ISA bits used by Tikhonov models (order MUST match tikhonov_hw_bits in dispatch.sk).
-TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5')
+TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5', 'HV')
 TIKHONOV_SCALAR_HW_BITS = ('ZMM',) + TIKHONOV_HW_BITS  # build-time scalar Tikhonov features (cross-tier)
 MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 
@@ -103,8 +103,8 @@ MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 TIKHONOV_SCALE = 4096          # i16 weight scale (1.0 == 4096, step == 0.024%)
 TIKHONOV_FEAT_SCALE = 4        # integer feature scale (1.0 == 4, hinges in 0.25 units)
 TIKHONOV_K_HI = 24             # exclusive upper measured size-class k (k >= 24 inherits last regime)
-TIKHONOV_MODE_F = 85           # 1 + 8 bits + 12 size/cache + 8*8 interactions
-TIKHONOV_HW_F = 9              # 1 + 8 physical HW bits
+TIKHONOV_MODE_F = 94           # 1 + 9 bits + 12 size/cache + 9*8 interactions
+TIKHONOV_HW_F = 10             # 1 + 9 physical HW bits
 TIKHONOV_EVEX_BAR = 82         # 0.005 * SCALE * FEAT_SCALE (RES_BAND tie-break on same EVEX domain)
 TIKHONOV_SCALAR_BAR = 246      # 0.015 * SCALE * FEAT_SCALE (canonical ISA prior margin for scalar)
 TIKHONOV_PARAM_BAR = 82        # 0.005 * SCALE * FEAT_SCALE (default setting margin for scan_tables)
@@ -116,6 +116,8 @@ TIKHONOV_SEG_PEN_TIE_EPS = 1e-5  # 0.001% tie-break preferring larger seg_pen (f
 TIKHONOV_ALPHA_MODE = 10.0
 TIKHONOV_ALPHA_MODE_VENDOR = 0.5         # lighter penalty on AMD bit so AMD/Intel ERMS differences do not bleed into intercept
 TIKHONOV_ALPHA_MODE_VENDOR_INTER = 2.0   # lighter penalty on AMD x size-regime interactions
+TIKHONOV_ALPHA_MODE_HV = 1.0             # lighter penalty on HV (hypervisor) bit separating VM vs bare-metal NT behavior
+TIKHONOV_ALPHA_MODE_HV_INTER = 2.0       # lighter penalty on HV x size-regime interactions
 TIKHONOV_REGRET_CAP = 0.20     # Winsorize mode regret so +150% small-k nt / AMD rep outliers do not distort decision boundaries
 TIKHONOV_ALPHA_EVEX = 0.5
 TIKHONOV_ALPHA_SCALAR_INT = 2.0
@@ -126,7 +128,7 @@ MODE_NEEDS = {
     'loop': frozenset(),
     'rep': frozenset({'ERMS'}),
     'nt': frozenset(),
-    'nt2': frozenset({'AVX2'}),
+    'nt2': frozenset(),
     'w256': frozenset(),
     'w512': frozenset({'AVX512'}),
     'glibc': frozenset(),
@@ -449,14 +451,18 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
 
 
 def _mode_alpha_diag():
-    """Diagonal Tikhonov penalties for the 85-feature mode model."""
+    """Diagonal Tikhonov penalties for the 94-feature mode model."""
     diag = [TIKHONOV_ALPHA_MODE] * TIKHONOV_MODE_F
     diag[0] = 1e-9
-    amd_idx = TIKHONOV_HW_BITS.index('AMD')
-    diag[1 + amd_idx] = TIKHONOV_ALPHA_MODE_VENDOR
-    base = 1 + len(TIKHONOV_HW_BITS) + 12 + amd_idx * 8
-    for j in range(base, base + 8):
-        diag[j] = TIKHONOV_ALPHA_MODE_VENDOR_INTER
+    for bit_name, a_bit, a_inter in (
+        ('AMD', TIKHONOV_ALPHA_MODE_VENDOR, TIKHONOV_ALPHA_MODE_VENDOR_INTER),
+        ('HV', TIKHONOV_ALPHA_MODE_HV, TIKHONOV_ALPHA_MODE_HV_INTER),
+    ):
+        idx = TIKHONOV_HW_BITS.index(bit_name)
+        diag[1 + idx] = a_bit
+        base = 1 + len(TIKHONOV_HW_BITS) + 12 + idx * 8
+        for j in range(base, base + 8):
+            diag[j] = a_inter
     return diag
 
 
@@ -941,24 +947,27 @@ def valid_cpu_bitsets():
                                 fzrm_opts = (False, True) if fsrm else (False,)
                                 for fzrm in fzrm_opts:
                                     for l3_incl in (False, True):
-                                        b = set(tier)
-                                        if amd:
-                                            b.add('AMD')
-                                        if zen5:
-                                            b.add('ZEN5')
-                                        if jcc:
-                                            b.add('JCC')
-                                        if erms:
-                                            b.add('ERMS')
-                                        if fsrm:
-                                            b.add('FSRM')
-                                        if fsrs:
-                                            b.add('FSRS')
-                                        if fzrm:
-                                            b.add('FZRM')
-                                        if l3_incl:
-                                            b.add('L3_INCL')
-                                        out.append(frozenset(b))
+                                        for hv in (False, True):
+                                            b = set(tier)
+                                            if amd:
+                                                b.add('AMD')
+                                            if zen5:
+                                                b.add('ZEN5')
+                                            if jcc:
+                                                b.add('JCC')
+                                            if erms:
+                                                b.add('ERMS')
+                                            if fsrm:
+                                                b.add('FSRM')
+                                            if fsrs:
+                                                b.add('FSRS')
+                                            if fzrm:
+                                                b.add('FZRM')
+                                            if l3_incl:
+                                                b.add('L3_INCL')
+                                            if hv:
+                                                b.add('HV')
+                                            out.append(frozenset(b))
     return out
 
 
@@ -992,7 +1001,7 @@ def extract_bundles(src, model):
         valid_cpu_bitsets(),
         key=lambda b: (
             'AVX512' in b, 'ZMM' in b, 'AVX2' in b, 'SSE42' in b,
-            'JCC' in b, 'AMD' in b, 'ZEN5' in b, 'ERMS' in b, 'FSRM' in b, 'FSRS' in b, 'FZRM' in b, 'L3_INCL' in b,
+            'JCC' in b, 'AMD' in b, 'ZEN5' in b, 'HV' in b, 'ERMS' in b, 'FSRM' in b, 'FSRS' in b, 'FZRM' in b, 'L3_INCL' in b,
         ),
     )
     for bits in all_bitsets:
@@ -1007,7 +1016,7 @@ def extract_bundles(src, model):
         if key not in by_key:
             bname = bundle_name_of(bits)
             if any(b['name'] == bname for b in bundles):
-                suffix = [x.lower() for x in ('AMD', 'ZEN5', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL') if x in bits]
+                suffix = [x.lower() for x in ('AMD', 'ZEN5', 'HV', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL') if x in bits]
                 bname += '_' + ('_'.join(suffix) or str(len(bundles)))
             needs = set()
             for fn in fns:
@@ -1024,7 +1033,7 @@ def extract_bundles(src, model):
             })
         bit_to_bundle[bits] = by_key[key]
 
-    split_order = ('AVX512', 'ZMM', 'AVX2', 'SSE42', 'AMD', 'ZEN5', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
+    split_order = ('AVX512', 'ZMM', 'AVX2', 'SSE42', 'AMD', 'ZEN5', 'HV', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
 
     def build_picker(bsets, used=frozenset()):
         targets = {bit_to_bundle[b] for b in bsets}

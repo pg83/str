@@ -62,7 +62,7 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
         end = d + n - pack4.BYTES
         store(d, load<H>(s))
 
-        when nt2 and isa >= avx2:
+        when nt2:
             page_step = 4096 / pack4.BYTES
 
             if ((usize(d) - usize(s)) & 0xe00) != 0 and n >= 16384:
@@ -75,9 +75,11 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
                     @unroll(1)
                     do:
                         prefetcht0(sp + 256)
-                        prefetcht0(sp + 320)
                         prefetcht0(sp + 4352)
-                        prefetcht0(sp + 4416)
+
+                        when W >= 32:
+                            prefetcht0(sp + 320)
+                            prefetcht0(sp + 4416)
 
                         when W == 64:
                             prefetcht0(sp + 384)
@@ -139,6 +141,35 @@ inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >=
             store_aligned(dp + j * W, p[j])
 
     store(d + n - W, tail_v)
+
+    unroll for j in (3, 2, 1, 0):
+        store(d + j * W, head[j])
+
+    return d
+
+
+inline copy_backward_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
+    unlikely if usize(d - s) < 256:
+        return copy_backward(d, s, n)
+
+    head = load<pack4>(s)
+    tail_v = load<H64>(s + n - 64)
+    dp = align_down_mut(d + n - 1 - pack4.BYTES, 64)
+    sp = s + (dp - d)
+
+    @unroll(1)
+    while dp > d step dp -= pack4.BYTES, sp -= pack4.BYTES:
+        x3 = load(sp + 3 * W)
+        x2 = load(sp + 2 * W)
+        x1 = load(sp + W)
+        x0 = load(sp)
+        p = pack4(x0, x1, x2, x3)
+
+        unroll for j in (3, 2, 1, 0):
+            stream(dp + j * W, p[j])
+
+    sfence()
+    store(d + n - 64, tail_v)
 
     unroll for j in (3, 2, 1, 0):
         store(d + j * W, head[j])
@@ -226,11 +257,25 @@ fn copy_no_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_fwd<H64, true, false>(d, s, n)
 
 
-when isa >= avx2:
-    @kernel(copy_no, 9..63)
-    @returns(d)
-    fn copy_no_nt2(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
-        return copy_fwd<H64, true, true>(d, s, n)
+@kernel(copy_no, 9..63)
+@returns(d)
+fn copy_no_nt2(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_fwd<H64, true, true>(d, s, n)
+
+
+@kernel(copy_of, 9..63)
+@returns(d)
+fn copy_of_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    unlikely if usize(s - d) < 256:
+        return copy_fwd<vec, false, false>(d, s, n)
+
+    return copy_fwd<H64, true, false>(d, s, n)
+
+
+@kernel(copy_ob, 9..63)
+@returns(d)
+fn copy_ob_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_backward_nt(d, s, n)
 
 
 @export_c(str_memcpy)

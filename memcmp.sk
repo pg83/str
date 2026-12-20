@@ -118,16 +118,36 @@ when isa >= avx2 inline cmp_pack4<const aligned: bool>(a: *u8, b: *u8, off: usiz
     return none
 
 
+when isa < avx2 inline cmp_pack4_sse2<const aligned: bool>(a: *u8, b: *u8, pa: *u8, pb: *u8) -> ?i32 where both_in_page(pa, pb, 64):
+    e = load<pack4>(pb).eq(load_pack4<aligned>(pa))
+    m = e.and_reduce().movemask() ^ 0xffff
+
+    if m:
+        base = pa - a
+
+        unroll for j in 0..3:
+            if diff = cmp_vec(a, b, base + j * 16):
+                return some(diff)
+
+        return some(byte_diff(a, b, base + 48 + usize(ctz(ne_mask16(load(pa + 48), load(pb + 48))))))
+
+    return none
+
+
 @kernel(cmp, 7..63)
 fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
     when isa < avx2:
-        i = 0
+        start = 64 - (usize(a) & 15)
+        pa = a + start
+        pb = b + start
+        end = a + n - 64
 
-        while i + 16 < n step i += 16:
-            if diff = cmp_vec(a, b, i):
+        @iv(separate)
+        while pa < end step pa += 64, pb += 64:
+            if diff = cmp_pack4_sse2<true>(a, b, pa, pb):
                 return diff
 
-        if diff = cmp_vec(a, b, n - 16):
+        if diff = cmp_pack4_sse2<false>(a, b, a + n - 64, b + n - 64):
             return diff
 
         return 0

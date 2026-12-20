@@ -186,7 +186,7 @@ def submit(args, path):
 
             if cpu not in hosts:
                 raise SystemExit(f'No eligible clients for {cpu}. Run platforms for the available tags.')
-    tasks = [{'cpu': cpu} for cpu in cpus for _ in range(args.runs)]
+    tasks = [{'cpu': cpu, 'wave': w} for w in range(args.runs) for cpu in cpus]
 
     if args.dry_run:
 
@@ -207,32 +207,68 @@ def submit(args, path):
     fleet.save_manifest(state, path)
     print(f"Input resource {state['resource']}", flush=True)
 
-    for slot, task in enumerate(tasks, 1):
-        cpu = task['cpu']
-        spec = task_spec(state['resource'], args.tag, slot, cpu, owner, hosts.get(cpu))
-        draft = api('task', 'POST', spec)
-        task['id'] = draft['id']
-        fleet.save_manifest(state, path)
-        print(f"{task['cpu'] or 'any'}  {SANDBOX}/task/{task['id']}", flush=True)
-    ids = [t['id'] for t in tasks]
-    failed = set(ids)
+    def start_batch(batch_items):
+        ids = []
 
-    for i in range(0, len(ids), 100):
-        started = api('batch/tasks/start', 'PUT', {'id': ids[i:i + 100]})
+        for slot, task in batch_items:
+            cpu = task['cpu']
+            spec = task_spec(state['resource'], args.tag, slot, cpu, owner, hosts.get(cpu))
+            draft = api('task', 'POST', spec)
+            task['id'] = draft['id']
+            ids.append(task['id'])
+            fleet.save_manifest(state, path)
+            print(f"{task['cpu'] or 'any'}  {SANDBOX}/task/{task['id']}", flush=True)
+        failed = set(ids)
 
-        for result in started:
+        for i in range(0, len(ids), 100):
+            started = api('batch/tasks/start', 'PUT', {'id': ids[i:i + 100]})
 
-            if result['status'] == 'SUCCESS':
-                failed.discard(result['id'])
-            else:
-                print(result, file=sys.stderr)
+            for result in started:
 
-    if failed:
-        print(f'Could not confirm start for {sorted(failed)}', file=sys.stderr)
+                if result['status'] == 'SUCCESS':
+                    failed.discard(result['id'])
+                else:
+                    print(result, file=sys.stderr)
+
+        if failed:
+            print(f'Could not confirm start for {sorted(failed)}', file=sys.stderr)
+        return failed
 
     if args.detach:
+        failed = start_batch(list(enumerate(tasks, 1)))
         return int(bool(failed))
-    return collect(path, wait=True)
+
+    # Run one wave at a time (<=1 task per CPU tag per wave) to avoid self-collision on the same Sandbox host.
+    rc = 0
+
+    for w in range(args.runs):
+        wave_items = [(slot, task) for slot, task in enumerate(tasks, 1) if task.get('wave', 0) == w]
+
+        if args.runs > 1:
+            print(f'=== Wave {w + 1}/{args.runs} ({len(wave_items)} task(s)) ===', flush=True)
+        failed = start_batch(wave_items)
+        wave_rc = collect(path, wait=True)
+        rc = rc or int(bool(failed)) or wave_rc
+    return rc
+
+MAX_STOLEN = 0.30
+
+
+def mean_stolen_of(data):
+    vals = []
+
+    for raw in data.splitlines():
+
+        if not raw.startswith(b'PB ') or b'phase=all' in raw:
+            continue
+
+        for tok in raw.split()[1:]:
+
+            if tok.startswith(b'stolen_ppm='):
+                vals.append(int(tok.split(b'=', 1)[1]))
+                break
+    return (sum(vals) / len(vals) / 1e6) if vals else None
+
 
 def download(task, state, out, sources):
     import rules
@@ -252,6 +288,10 @@ def download(task, state, out, sources):
 
     if not slug or b'V done bad=0' not in data.splitlines():
         raise ValueError('missing model name or validation failed')
+    stolen = mean_stolen_of(data)
+
+    if stolen is not None and stolen > MAX_STOLEN:
+        raise ValueError(f'CPU contention too high (mean_stolen={stolen:.3f} > {MAX_STOLEN:.2f})')
     out.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         path = Path(tmp) / f"{slug}-sb.{task['id']}.txt.xz"
@@ -271,6 +311,9 @@ def download(task, state, out, sources):
     task.update(output=path.name, result_resource=resource, model=model, config=run.config,
                 sha256=fleet.sha256_file(out / path.name))
 
+    if stolen is not None:
+        task['mean_stolen'] = round(stolen, 4)
+
 def collected(task, out):
 
     if not task.get('output'):
@@ -281,15 +324,16 @@ def collected(task, out):
 def write_summary(out, tasks):
     with (out.parent / 'summary.tsv').open('w', newline='') as f:
         rows = csv.writer(f, delimiter='\t', lineterminator='\n')
-        rows.writerow(('Task', 'Host', 'Model', 'Config', 'Facts', 'Physical', 'SMT', 'Bad', 'Slots', 'glibc best'))
+        rows.writerow(('Task', 'Host', 'Model', 'Config', 'Facts', 'Physical', 'SMT', 'Stolen', 'Bad', 'Slots', 'glibc best'))
 
         for task in tasks:
             lines = lab.parse(out / task['output'])
             host = next(x for x in lines if x['kind'] == 'H')
             bad = next(x['bad'] for x in lines if x['kind'] == 'V' and 'bad' in x)
             slots = [x for x in lines if x['kind'] == 'W']
+            stolen = task.get('mean_stolen', '')
             rows.writerow((f"{SANDBOX}/task/{task['id']}", task['host'], task['model'], task['config'],
-                           host['facts'], host.get('phys'), host.get('smt'), bad, len(slots),
+                           host['facts'], host.get('phys'), host.get('smt'), stolen, bad, len(slots),
                            sum(x.get('best', '').endswith('_glibc') for x in slots)))
 
 def collect(path, wait):
@@ -340,10 +384,11 @@ def collect(path, wait):
         if not wait or not running:
             break
         time.sleep(30)
-    ready = [t for t in tasks if collected(t, out)]
+    submitted = [t for t in tasks if 'id' in t]
+    ready = [t for t in submitted if collected(t, out)]
     write_summary(out, ready)
-    print(f'{len(ready)}/{len(tasks)} validated probes in {out}')
-    return int(len(ready) != len(tasks))
+    print(f'{len(ready)}/{len(submitted)} validated probes in {out}')
+    return int(len(ready) != len(submitted))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

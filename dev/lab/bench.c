@@ -5008,6 +5008,7 @@ static void report_host(void) {
     out("F key=fzrm value=%u", (hfacts & STR_FZRM) ? 1u : 0u);
     out("F key=l3_incl value=%u", (hfacts & STR_L3_INCL) ? 1u : 0u);
     out("F key=zen5 value=%u", (hfacts & STR_ZEN5) ? 1u : 0u);
+    out("F key=hv value=%u", (hfacts & STR_HV) ? 1u : 0u);
     char path[128];
     snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", measured_cpu);
 

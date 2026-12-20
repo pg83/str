@@ -152,28 +152,26 @@ when isa < avx2:
         n = min(n_in, PTRDIFF_MAX)
         v = splat(i8(c))
         end = s + n
-        a = align_down(s + 32, 16)
+        a0 = align_down(s + 32, 16)
 
-        while (usize(a) & 63) != 0 and end - a >= 16 step a += 16:
-            if i = first(load_aligned(a) == v):
-                return (*mut void)(a + i)
+        unroll for j in 0..4:
+            p = a0 + j * 16
 
-        last = a + ((end - a) & ~63)
+            if p >= end:
+                return null
 
-        while a != last step a += 64:
-            e = load_aligned<pack4>(a).eq(v)
+            if i = first(load_aligned(p) == v):
+                return simd_found_before(p + i, end)
 
-            if e.or_reduce().movemask():
-                m = u64(e[0].movemask()) | (u64(e[1].movemask()) << 16) | (u64(e[2].movemask()) << 32) | (u64(e[3].movemask()) << 48)
-                return (*mut void)(a + ctz(m))
+        a = align_down(a0 + 64, 64)
 
-        while end - a >= 16 step a += 16:
-            if i = first(load_aligned(a) == v):
-                return (*mut void)(a + i)
+        while a < end step a += 64:
+            if load_aligned<pack4>(a).eq(v).or_reduce().movemask():
+                unroll for j in 0..3:
+                    if i = first(load_aligned(a + j * 16) == v):
+                        return simd_found_before(a + j * 16 + i, end)
 
-        if a < end where in_page(end - 16, 16):
-            if i = first((load(end - 16) == v).after(16 - (end - a))):
-                return (*mut void)(a + i)
+                return simd_found_before(a + 48 + usize(ctz((load_aligned(a + 48) == v).bits())), end)
 
         return null
 else:

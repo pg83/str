@@ -1069,14 +1069,15 @@ class LabTest(unittest.TestCase):
         w_loop = [0] * rules.TIKHONOV_MODE_F
         w_rep = [0] * rules.TIKHONOV_MODE_F
         w_nt = [0] * rules.TIKHONOV_MODE_F
-        # Indices in 85-feature vector: 0=const, 1..8=HW bits, 9=s_small, 12=s_l2, 14=s_l3.
+        # Indices in feature vector: 0=const, 1..H=HW bits, sb+0=s_small, sb+3=s_l2, sb+5=s_l3, sb+8=s_l3t.
+        sb = 1 + len(rules.TIKHONOV_HW_BITS)
         w_loop[0] = 1500
-        w_loop[9] = -1500
+        w_loop[sb + 0] = -1500
         w_rep[0] = 2000
-        w_rep[12] = -1500
-        w_rep[14] = 2000
+        w_rep[sb + 3] = -1500
+        w_rep[sb + 5] = 2000
         w_nt[0] = 4000
-        w_nt[14] = -4000
+        w_nt[sb + 5] = -4000
         fm = rules.TikhonovFamilyModel(
             'fill', 9,
             ['fill_loop_sse2', 'fill_loop_avx2', 'fill_rep', 'fill_nt_sse2', 'fill_nt_avx2'],
@@ -1101,22 +1102,24 @@ class LabTest(unittest.TestCase):
         self.assertEqual(cuts_no[0], 1 << 20)
         self.assertEqual(cuts_no[1], (1 << 64) - 1)
 
-        # 3. Microarch features (ZEN5, JCC, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
+        # 3. Microarch features (ZEN5, HV, JCC, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
         bsets = rules.valid_cpu_bitsets()
         self.assertTrue(any('ZEN5' in b for b in bsets))
+        self.assertTrue(any('HV' in b for b in bsets))
         for b in bsets:
             if 'FSRS' in b or 'FZRM' in b:
                 self.assertIn('FSRM', b)
             if 'ZEN5' in b:
                 self.assertIn('AMD', b)
-        h_z5 = {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRM', 'AMD', 'ZEN5'}),
+        h_z5 = {'bits': frozenset({'SSE42', 'AVX2', 'AVX512', 'ZMM', 'ERMS', 'FSRM', 'AMD', 'ZEN5', 'HV'}),
                 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21}
         f_lo = rules.tikhonov_mode_feat(h_z5, 23)
         f_hi = rules.tikhonov_mode_feat(h_z5, 24)
         self.assertEqual(len(f_lo), rules.TIKHONOV_MODE_F)
         self.assertEqual(f_lo[1 + rules.TIKHONOV_HW_BITS.index('ZEN5')], rules.TIKHONOV_FEAT_SCALE)
-        self.assertEqual(f_lo[17], 0)  # s_l3t: k=23 < l3-1=24
-        self.assertEqual(f_hi[17], rules.TIKHONOV_FEAT_SCALE)  # s_l3t: k=24 >= l3-1=24
+        self.assertEqual(f_lo[1 + rules.TIKHONOV_HW_BITS.index('HV')], rules.TIKHONOV_FEAT_SCALE)
+        self.assertEqual(f_lo[sb + 8], 0)  # s_l3t: k=23 < l3-1=24
+        self.assertEqual(f_hi[sb + 8], rules.TIKHONOV_FEAT_SCALE)  # s_l3t: k=24 >= l3-1=24
 
     def test_dual_mode_solver_and_max_lag_metrics(self):
         import objective
@@ -2137,6 +2140,71 @@ class SandboxProbeTest(unittest.TestCase):
             output.write_bytes(b'truncated')
             self.assertEqual(sandbox_probe.collect(path, wait=False), 0)
             self.assertEqual(sandbox_probe.fleet.read_raw_bytes(output), data.split(b'\n', 1)[1])
+
+    def test_waves_and_contention_guard(self):
+        # 1. --runs 2 without --detach submits wave 1, waits for collect, then submits wave 2.
+        events = []
+
+        def fake_api(endpoint, method='GET', body=None, **params):
+            if endpoint == 'user/current':
+                return {'login': 'owner'}
+            if endpoint == 'task' and method == 'POST':
+                tid = 100 + len([e for e in events if e[0] == 'post'])
+                events.append(('post', tid))
+                return {'id': tid}
+            if endpoint == 'batch/tasks/start':
+                events.append(('start', list(body['id'])))
+                return [{'id': i, 'status': 'SUCCESS'} for i in body['id']]
+            raise AssertionError(f'unexpected api call {endpoint}')
+
+        def fake_collect(path, wait):
+            st = json.loads(path.read_text())
+            events.append(('collect', [t['id'] for t in st['tasks'] if 'id' in t]))
+            return 0
+
+        args = ['probe', 'run', '--tag', 'waves', '--runs', '2']
+        fake_sigs = {'code_sig': 'c' * 64, 'ours_sig': 'o' * 64, 'glibc_sig': 'g' * 64}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lab, 'RUNS', Path(tmp)), \
+                patch.object(sandbox_probe, 'api', side_effect=fake_api), \
+                patch.object(sandbox_probe, 'upload', return_value=7), \
+                patch.object(sandbox_probe, 'collect', side_effect=fake_collect), \
+                patch.object(sandbox_probe.objective, 'load_kernel_sigs', return_value=fake_sigs), \
+                patch.object(sandbox_probe.fleet, 'sha256_file', return_value='a' * 64), \
+                patch.object(sys, 'argv', args), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sandbox_probe.main(), 0)
+        self.assertEqual(events, [
+            ('post', 100), ('start', [100]), ('collect', [100]),
+            ('post', 101), ('start', [101]), ('collect', [100, 101]),
+        ])
+
+        # 2. Contended probes (mean_stolen > MAX_STOLEN) are rejected before install.
+        noisy = (b'PB phase=mix cpu=1 stolen_ppm=650000\n'
+                 b'PB phase=copy_no.16 cpu=2 stolen_ppm=600000\n'
+                 b'PB phase=all cpu=1 stolen_ppm=999000\n')
+        clean = (b'PB phase=mix cpu=1 stolen_ppm=40000\n'
+                 b'PB phase=copy_no.16 cpu=2 stolen_ppm=60000\n'
+                 b'PB phase=all cpu=1 stolen_ppm=999000\n')
+        self.assertAlmostEqual(sandbox_probe.mean_stolen_of(noisy), 0.625)
+        self.assertAlmostEqual(sandbox_probe.mean_stolen_of(clean), 0.050)
+        state = dict(code_sig='a' * 64, ours_sig='d' * 64, glibc_sig='e' * 64,
+                     workload_sig='b' * 64, tasks=[dict(cpu='AMD_7702', id=12)])
+        task = {'id': 12, 'status': 'SUCCESS', 'execution.client': {'id': 'worker'}}
+        resource = dict(type='OTHER_RESOURCE', file_name='script/str-probe.txt', state='READY', id=301)
+        base_data = ('model name : AMD EPYC 7702 64-Core Processor\nH facts=0x23 config=avx2\n'
+                     'F key=code_sig value=%s\nF key=ours_sig value=%s\nF key=glibc_sig value=%s\n'
+                     'F key=workload_sig value=%s\nV done bad=0\n' %
+                     (state['code_sig'], state['ours_sig'], state['glibc_sig'], state['workload_sig'])).encode()
+        replies = [dict(items=[task]), dict(items=[resource])] * 2
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sandbox_probe, 'api', side_effect=replies), \
+                patch.object(sandbox_probe, 'request', side_effect=[base_data + noisy, base_data + clean]), \
+                patch.object(rules, 'Sources'), patch.object(rules, 'validate_run', return_value=[]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            path = Path(tmp) / 'sandbox.json'
+            path.write_text(json.dumps(state))
+            self.assertEqual(sandbox_probe.collect(path, wait=False), 1)
+            self.assertEqual(sandbox_probe.collect(path, wait=False), 0)
+            res = json.loads(path.read_text())['tasks'][0]
+            self.assertAlmostEqual(res['mean_stolen'], 0.05)
 
 
 class BenchBinaryTest(unittest.TestCase):

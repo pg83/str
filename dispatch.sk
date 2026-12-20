@@ -11,11 +11,12 @@ enum:
     STR_FZRM = 512
     STR_L3_INCL = 1024
     STR_ZEN5 = 2048
+    STR_HV = 4096
 
 
 enum:
-    TIKHONOV_MODE_F = 85
-    TIKHONOV_HW_F = 9
+    TIKHONOV_MODE_F = 94
+    TIKHONOV_HW_F = 10
     TIKHONOV_K_HI = 24
     TIKHONOV_EVEX_BAR = 82
     TIKHONOV_STRIDE = 24
@@ -228,6 +229,9 @@ const jcc_erratum: []u32 = [
 fn str_host_of(c: *str_cpuid) -> u32:
     have = select(is_amd(c), u32(STR_AMD), 0)
 
+    if bit(c.ecx1, 31):
+        have |= u32(STR_HV)
+
     if c.max_leaf < 7:
         return have
 
@@ -245,10 +249,10 @@ fn str_host_of(c: *str_cpuid) -> u32:
         have |= u32(STR_FSRM)
 
     if bit(c.eax7_1, 10):
-        have |= u32(STR_FSRS)
-
-    if bit(c.eax7_1, 12):
         have |= u32(STR_FZRM)
+
+    if bit(c.eax7_1, 11):
+        have |= u32(STR_FSRS)
 
     if (have & u32(STR_FSRS | STR_FZRM)) != 0:
         have |= u32(STR_FSRM)
@@ -357,11 +361,12 @@ fn tikhonov_hw_bits(bits: u32, b: *mut i32):
     b[5] = tikhonov_flag(bits, u32(STR_AMD))
     b[6] = tikhonov_flag(bits, u32(STR_JCC))
     b[7] = tikhonov_flag(bits, u32(STR_ZEN5))
+    b[8] = tikhonov_flag(bits, u32(STR_HV))
 
 
 @noinline
 fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
-    b: [8]i32
+    b: [9]i32
     tikhonov_hw_bits(f.bits, &b[0])
     ki = i32(k)
     l1 = i32(f.l1_log2)
@@ -371,39 +376,39 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
 
     x[0] = 4
 
-    for j in 0..8:
+    for j in 0..9:
         x[1 + j] = b[j] * 4
 
-    x[9] = select(ki <= 11, 4, 0)
-    x[10] = select(ki >= l1 - 1, 4, 0)
-    x[11] = select(ki >= l2 - 4, 4, 0)
-    x[12] = select(ki >= l2, 4, 0)
-    x[13] = select(ki >= l3s - 1, 4, 0)
-    x[14] = select(ki >= l3s, 4, 0)
-    x[15] = select(ki >= l3s + 1, 4, 0)
-    x[16] = select(ki >= l3s + 2, 4, 0)
-    x[17] = select(ki >= l3 - 1, 4, 0)
-    x[18] = tikhonov_clamp(ki - l1, 0, 8)
-    x[19] = tikhonov_clamp(ki - l2, 0, 6)
-    x[20] = tikhonov_clamp(ki - l3s, 0, 4)
+    x[10] = select(ki <= 11, 4, 0)
+    x[11] = select(ki >= l1 - 1, 4, 0)
+    x[12] = select(ki >= l2 - 4, 4, 0)
+    x[13] = select(ki >= l2, 4, 0)
+    x[14] = select(ki >= l3s - 1, 4, 0)
+    x[15] = select(ki >= l3s, 4, 0)
+    x[16] = select(ki >= l3s + 1, 4, 0)
+    x[17] = select(ki >= l3s + 2, 4, 0)
+    x[18] = select(ki >= l3 - 1, 4, 0)
+    x[19] = tikhonov_clamp(ki - l1, 0, 8)
+    x[20] = tikhonov_clamp(ki - l2, 0, 6)
+    x[21] = tikhonov_clamp(ki - l3s, 0, 4)
 
     r: [8]i32
-    r[0] = x[9]
-    r[1] = x[10]
+    r[0] = x[10]
+    r[1] = x[11]
     r[2] = 0
 
     if ki >= 12 and ki < l3s:
         r[2] = 4
 
-    r[3] = x[12]
-    r[4] = x[14]
-    r[5] = x[15]
-    r[6] = x[16]
-    r[7] = x[17]
+    r[3] = x[13]
+    r[4] = x[15]
+    r[5] = x[16]
+    r[6] = x[17]
+    r[7] = x[18]
 
-    for j in 0..8:
+    for j in 0..9:
         bj = b[j]
-        base = 21 + j * 8
+        base = 22 + j * 8
 
         for t in 0..8:
             x[base + t] = select(bj != 0, r[t], 0)
@@ -424,12 +429,12 @@ fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
     if not (f.bits & STR_AVX512):
         return false
 
-    b: [8]i32
+    b: [9]i32
     tikhonov_hw_bits(f.bits, &b[0])
-    x: [9]i32
+    x: [10]i32
     x[0] = 4
 
-    for j in 0..8:
+    for j in 0..9:
         x[1 + j] = b[j] * 4
 
     return tikhonov_dot(w, &x[0], TIKHONOV_HW_F) > TIKHONOV_EVEX_BAR
@@ -472,7 +477,7 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     seg_pen = spec.seg_pen
     n = u32(TIKHONOV_K_HI) - gen_lo
     pref: [120]i64
-    feat: [85]i32
+    feat: [94]i32
     p = &pref[0]
 
     where n_modes <= 5, n <= 23:
