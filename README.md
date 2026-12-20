@@ -42,14 +42,18 @@ LD_PRELOAD="$PWD/.build/libstr.so" sqlite3 ...  # run any dynamic binary on libs
 One kernel in [`strlen.sk`](strlen.sk) compiles to SSE2, AVX2, EVEX-256, EVEX-512, and JCC-padded twins, proves page safety in SMT, and is verified against its co-located `spec`:
 
 ```python
+# EVEX allocates only ymm16..31 / zmm16..31, so vzeroupper is never emitted.
 inline page_zero(s: cstr) -> mask:
+    # Static + SMT page-safety guard before an unaligned W-byte load.
     likely if in_page(s, W):
+        # Vector width is inferred from W and the mask return type.
         return load(s) == 0
 
     return (load_aligned(align_down(s, W)) == 0).after(usize(s) & (W - 1))
 
 
 kernel strlen(s: cstr) -> usize:
+    # Lowers to pmovmskb + tzcnt (SSE2/AVX2) or k-masks (EVEX/EVEX512).
     if i = first(page_zero(s)):
         return i
 
@@ -59,10 +63,9 @@ kernel strlen(s: cstr) -> usize:
         if i = first(load_aligned(a) == 0):
             return (a - s) + i
 
+    # Hard zero-frame tail-call contract (compile error if not lowered to jmp).
     tail str_table.strlen_tail(a, s)
 ```
-
-`load(s) == 0` infers its vector width from `W` and `mask`, `first(...)` lowers to `pmovmskb` or EVEX `k`-masks, `in_page` gates unaligned loads, `tail` enforces zero-frame jumps, and EVEX allocates only from `ymm16..31` / `zmm16..31` so `vzeroupper` is never emitted.
 
 ## Deep Dives
 
