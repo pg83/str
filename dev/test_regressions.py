@@ -1065,15 +1065,17 @@ class LabTest(unittest.TestCase):
         self.assertEqual(mod['scalar']['memcpy'].predict(hosts['skx']), 'memcpy_evex')
         self.assertEqual(mod['scalar']['memcpy'].predict(hosts['zen4']), 'memcpy_evex512')
 
-        # 2. Exact 3-regime solver finds clean 3-segment partition and respects ERMS legal mask.
+        # 2. Exact 3-regime solver finds clean 3-segment partition and respects ERMS Tikhonov weights + ISA legal masks.
         w_loop = [0] * rules.TIKHONOV_MODE_F
         w_rep = [0] * rules.TIKHONOV_MODE_F
         w_nt = [0] * rules.TIKHONOV_MODE_F
         # Indices in feature vector: 0=const, 1..H=HW bits, sb+0=s_small, sb+3=s_l2, sb+5=s_l3, sb+8=s_l3t.
         sb = 1 + len(rules.TIKHONOV_HW_BITS)
+        erms_idx = 1 + rules.TIKHONOV_HW_BITS.index('ERMS')
         w_loop[0] = 1500
         w_loop[sb + 0] = -1500
-        w_rep[0] = 2000
+        w_rep[0] = 6000
+        w_rep[erms_idx] = -4000
         w_rep[sb + 3] = -1500
         w_rep[sb + 5] = 2000
         w_nt[0] = 4000
@@ -1088,7 +1090,7 @@ class LabTest(unittest.TestCase):
             {
                 'fill_loop_sse2': frozenset(),
                 'fill_loop_avx2': frozenset({'SSE42', 'AVX2'}),
-                'fill_rep': frozenset({'ERMS'}),
+                'fill_rep': frozenset(),
                 'fill_nt_sse2': frozenset(),
                 'fill_nt_avx2': frozenset({'SSE42', 'AVX2'}),
             },
@@ -1101,6 +1103,15 @@ class LabTest(unittest.TestCase):
         self.assertEqual(fns_no, ['fill_loop_avx2', 'fill_nt_avx2', 'fill_nt_avx2'])
         self.assertEqual(cuts_no[0], 1 << 20)
         self.assertEqual(cuts_no[1], (1 << 64) - 1)
+        # AVX512 hard legal_mask gate on w512 mode.
+        cmp_fm = rules.TikhonovFamilyModel(
+            'cmp', 7, ['cmp_loop_avx2', 'cmp_loop_evex512'], ['w256', 'w512'],
+            [[1000] + [0] * (rules.TIKHONOV_MODE_F - 1), [0] * rules.TIKHONOV_MODE_F],
+            {}, rules.TIKHONOV_SEG_PEN,
+            {'cmp_loop_avx2': frozenset({'SSE42', 'AVX2'}), 'cmp_loop_evex512': frozenset({'SSE42', 'AVX2', 'AVX512'})},
+        )
+        self.assertEqual(cmp_fm.legal_mask(frozenset({'SSE42', 'AVX2'})), 1)
+        self.assertEqual(cmp_fm.legal_mask(frozenset({'SSE42', 'AVX2', 'AVX512'})), 3)
 
         # 3. Microarch features (ZEN5, HV, JCC, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
         bsets = rules.valid_cpu_bitsets()

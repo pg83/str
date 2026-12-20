@@ -126,7 +126,7 @@ TIKHONOV_ALPHA_PARAM = 25.0
 
 MODE_NEEDS = {
     'loop': frozenset(),
-    'rep': frozenset({'ERMS'}),
+    'rep': frozenset(),
     'nt': frozenset(),
     'nt2': frozenset(),
     'w256': frozenset(),
@@ -258,8 +258,6 @@ class Sources:
             needs = set(UNITS[unit])
             if unit == 'evex512' and name.startswith(ZMM_STORE_PREFIXES) and '_nt_' not in name and '_nt2_' not in name:
                 needs.add('ZMM')
-            if '_rep' in name:
-                needs.add('ERMS')
             self.base_needs[name] = frozenset(needs)
 
         # Every candidate & kernel also has a _jcc twin (synthesized by compiler & library.py)
@@ -1624,7 +1622,9 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         else:
             text.append('    legal_mask = 0')
             for idx, md in enumerate(fmodel.modes):
-                mneeds = sorted(MODE_NEEDS[md], key=src.bits.get)
+                # Keep bootstrap stub layout fixed so libstr_probe's str_build_table does not shift read_caches.
+                mn = MODE_NEEDS[md] | ({'ERMS'} if bootstrap and md == 'rep' else frozenset())
+                mneeds = sorted(mn, key=src.bits.get)
                 if not mneeds:
                     text.append('    legal_mask |= %d' % (1 << idx))
                 else:
