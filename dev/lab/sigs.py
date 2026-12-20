@@ -24,6 +24,7 @@ if str(HERE) not in sys.path:
 
 import elf  # noqa: E402
 import objective  # noqa: E402
+import x86  # noqa: E402
 from opt import mangle  # noqa: E402
 
 GLIBC_SLOTS = (
@@ -193,8 +194,10 @@ def _hash_func(obj, sym, obj_key, ar=None, cache=None, visiting=None, obj_indice
 
     lo = sym.value
     hi = lo + sym.size
-    buf = bytearray(sec.data[lo:hi])
+    raw_code = sec.data[lo:hi]
+    buf = bytearray(raw_code)
     rel_descs = []
+    rel_covered = set()
 
     for r in sorted(obj.relocs.get(sec.index, ()), key=lambda x: x.offset):
 
@@ -205,6 +208,7 @@ def _hash_func(obj, sym, obj_key, ar=None, cache=None, visiting=None, obj_indice
 
         for k in range(rel_off, min(len(buf), rel_off + width)):
             buf[k] = 0
+            rel_covered.add(k)
 
         tsym = obj.symbols[r.symbol]
 
@@ -247,6 +251,33 @@ def _hash_func(obj, sym, obj_key, ar=None, cache=None, visiting=None, obj_indice
                     rel_descs.append(('call_ar', rel_off, r.type, sub))
                     continue
             rel_descs.append(('ext', rel_off, r.type, mangle.logical_name(tname) if tname else '', r.addend))
+
+    # Normalize intra-section direct rel32 calls/branches to other functions in the same .text section
+    # (no ELF relocation is emitted for resolved intra-section calls in libstr.o, so layout shifts would
+    # otherwise change the caller's hash even when its instructions are identical).
+    pos = 0
+    while pos < len(raw_code):
+        try:
+            ins = x86.decode_one(raw_code, lo, pos)
+        except x86.DecodeError:
+            break
+        end = pos + ins['len']
+        ops = ins['ops']
+        if len(ops) == 1 and ops[0]['kind'] == 'NearBranch' and ops[0]['size'] == 32:
+            target = ops[0]['branch']
+            disp_off = pos + ops[0]['field_pos']
+            if not (lo <= target < hi) and disp_off + 4 <= end and not any(k in rel_covered for k in range(disp_off, disp_off + 4)):
+                for k in range(disp_off, disp_off + 4):
+                    buf[k] = 0
+                callee = by_sec_off.get((sec.index, target))
+                if callee is not None and callee.size > 0:
+                    sub = _hash_func(obj, callee, obj_key, ar=ar, cache=cache, visiting=visiting, obj_indices=obj_indices)
+                    rel_descs.append(('call_intra', disp_off, ins['mnemonic'], sub))
+                else:
+                    rel_descs.append(('code_intra', disp_off, ins['mnemonic'], target - lo))
+        pos = end
+
+    rel_descs.sort(key=lambda d: (d[1], d[0]))
 
     h = hashlib.sha256()
     h.update(b'fn\0')

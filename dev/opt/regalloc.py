@@ -80,7 +80,7 @@ class Allocator:
                 if i.is_copy and isinstance(i.ops[0], Reg) and isinstance(i.ops[1], Reg):
                     d, s = node_of(i.ops[0].r), node_of(i.ops[1].r)
                     if d is not None and s is not None and d is not s:
-                        moves.append((i, d, s))
+                        moves.append((b.loop_depth, i, d, s))
                         copy_src = s
                 for r in defs + uses:
                     if is_vreg(r):
@@ -112,6 +112,7 @@ class Allocator:
         for r in self.nodes:
             if r in remat:
                 self.cost[r] = max(1, self.cost.get(r, 1) // 4)
+        moves.sort(key=lambda m: -m[0])
         self.adj, self.moves = adj, moves
 
     def coalesce_and_color(self):
@@ -133,7 +134,7 @@ class Allocator:
         progress = True
         while progress:
             progress = False
-            for i, d0, s0 in self.moves:
+            for _, i, d0, s0 in self.moves:
                 d, s = find(d0), find(s0)
                 if d is s or (d in precolored and s in precolored) or s in adj[d]:
                     continue
@@ -176,7 +177,7 @@ class Allocator:
                 if t in deg and t in work:
                     deg[t] -= 1
         partners = {}
-        for i, d0, s0 in self.moves:
+        for _, i, d0, s0 in self.moves:
             d, s = find(d0), find(s0)
             if d is not s:
                 partners.setdefault(d, []).append(s)

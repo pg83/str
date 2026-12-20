@@ -77,6 +77,7 @@ def build_index():
         if m:
             add(Candidate(m, 1, 0xba, '', '*', ['Ev', 'Ib'], '', group=reg))
     add(Candidate('xgetbv', 1, 0x01d0, '', '*', [], 'nosuffix'))
+    add(Candidate('rdpid', 1, 0xc7, 'f3', '*', ['Rq'], 'acc=W nosuffix', group=7))
     add(Candidate('sfence', 1, 0xaef8, '', '*', [], 'nosuffix'))
     add(Candidate('prefetcht0', 1, 0x18, '', '*', ['M'], 'acc=A nosuffix', group=1))
     add(Candidate('mfence', 1, 0xaef0, '', '*', [], 'nosuffix'))

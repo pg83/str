@@ -10,7 +10,7 @@ ARG_GPR = ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9']
 FLAGS = 'flags'
 FLAG_WRITERS = {'add', 'sub', 'and', 'or', 'xor', 'neg', 'inc', 'dec', 'cmp', 'test', 'shl', 'shr', 'sar', 'bsf', 'bsr', 'tzcnt',
                 'popcnt', 'imul', 'bt', 'bts', 'btr', 'btc', 'ptest', 'vptest', 'kortestb', 'kortestw', 'kortestd', 'kortestq',
-                'pcmpistri', 'vpcmpistri', 'pcmpistrm', 'vpcmpistrm', 'bzhi', 'cpuid', 'xgetbv'}
+                'pcmpistri', 'vpcmpistri', 'pcmpistrm', 'vpcmpistrm', 'bzhi', 'cpuid', 'xgetbv', 'rdpid'}
 ZERO_FLAG = {'add', 'sub', 'and', 'or', 'xor', 'neg', 'inc', 'dec', 'bzhi'}
 CLOBBERED_BY_CALL = frozenset(CALLER_SAVED + VEC + MASK + [FLAGS])
 

@@ -717,6 +717,12 @@ def lookup(c):
                 c.opcode = 0x01d0
                 return 'xgetbv', [], 'nosuffix regs=rcx:R,rax:W,rdx:W'
             raise DecodeError('unknown 0F 01 %02x' % b)
+        if op == 0xc7 and pfx == 'f3':
+            mod, reg, rm = modrm_fields(c)
+            if mod == 3 and reg == 7:
+                c.rep = None
+                c.pfx = 'f3'
+                return 'rdpid', ['Rq'], 'acc=W nosuffix'
         if op == 0xae and c.pos < len(c.code) and c.code[c.pos] in FENCES:
             c.opcode = 0xae00 | c.byte()
             return FENCES[c.opcode & 0xff], [], 'nosuffix'
@@ -921,7 +927,7 @@ def finish(c, mnemonic, specs, attrs, ops):
     return j
 
 
-NOSUFFIX = {'cbtw', 'cwtl', 'cltq', 'cwtd', 'cltd', 'cqto', 'cpuid', 'xgetbv', 'rdtsc', 'sfence', 'mfence', 'lfence', 'ret', 'leave', 'int3', 'ud2', 'hlt', 'syscall',
+NOSUFFIX = {'cbtw', 'cwtl', 'cltq', 'cwtd', 'cltd', 'cqto', 'cpuid', 'xgetbv', 'rdtsc', 'rdpid', 'sfence', 'mfence', 'lfence', 'ret', 'leave', 'int3', 'ud2', 'hlt', 'syscall',
             'endbr64', 'endbr32', 'movslq', 'prefetch', 'prefetcht0', 'nop', 'pause', 'vzeroupper',
             'movsb', 'movsw', 'movsl', 'movsq', 'stosb', 'stosw', 'stosl', 'stosq'}
 

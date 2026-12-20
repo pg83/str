@@ -345,8 +345,8 @@ class CapabilityChecker:
             if ty.kind != 'ptr':
                 continue
             writable = 'const' not in ty.base.qualifiers
-            elem_sz = ty.base.size if ty.base.kind != 'void' else 1
-            base_align = max(p.attrs.get('aligned', 1), ty.base.alignment if ty.base.kind not in ('void', 'int') or ty.base.bits > 8 else 1)
+            elem_sz = ty.base.size if ty.base.kind not in ('void', 'function') else 1
+            base_align = max(p.attrs.get('aligned', 1), ty.base.alignment if ty.base.kind not in ('void', 'function', 'int') or (ty.base.kind == 'int' and ty.base.bits > 8) else 1)
             cap = p.cap or {}
             ckind = cap.get('kind', 'ptr')
             nullable = bool(cap.get('nullable', False))
@@ -490,7 +490,7 @@ class CapabilityChecker:
             a, b = e.args
             if a.type.decay().kind == 'ptr' and b.type.decay().kind == 'int':
                 pf = self._ptr_fact(a, env)
-                esz = a.type.decay().base.size if a.type.decay().base.kind != 'void' else 1
+                esz = a.type.decay().base.size if a.type.decay().base.kind not in ('void', 'function') else 1
                 dl = self._lin_expr(b, env)
                 delta = (dl * esz) if dl is not None else None
                 res = self._shift_ptr(pf, delta, e.value, env)
@@ -516,7 +516,7 @@ class CapabilityChecker:
                 return res
             if e.value == '+' and b.type.decay().kind == 'ptr' and a.type.decay().kind == 'int':
                 pf = self._ptr_fact(b, env)
-                esz = b.type.decay().base.size if b.type.decay().base.kind != 'void' else 1
+                esz = b.type.decay().base.size if b.type.decay().base.kind not in ('void', 'function') else 1
                 dl = self._lin_expr(a, env)
                 delta = (dl * esz) if dl is not None else None
                 return self._shift_ptr(pf, delta, '+', env)
@@ -1571,7 +1571,7 @@ class CapabilityChecker:
                             ra = ra.args[0]
                         dc = const(rb)
                         if ra is not None and ra.kind == 'var' and ra.value == lhs.value and dc is not None:
-                            esz = lhs.type.base.size if lhs.type.plain.kind == 'ptr' else 1
+                            esz = lhs.type.base.size if (lhs.type.plain.kind == 'ptr' and lhs.type.base.kind not in ('void', 'function')) else 1
                             step = abs(dc) * esz
                             st = 4096 if step == 0 else (step & -step)
                     record(lhs.value.name, st)
@@ -1582,7 +1582,7 @@ class CapabilityChecker:
             elif e.kind == 'incdec':
                 arg = e.args[0]
                 if arg.kind == 'var' and arg.value not in local_decls:
-                    esz = arg.type.base.size if arg.type.plain.kind == 'ptr' else 1
+                    esz = arg.type.base.size if (arg.type.plain.kind == 'ptr' and arg.type.base.kind not in ('void', 'function')) else 1
                     record(arg.value.name, esz & -esz)
             elif e.kind == 'address':
                 arg = e.args[0]

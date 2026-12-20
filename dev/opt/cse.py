@@ -27,8 +27,20 @@ def cse(fn):
                 del table[k]
             continue
         added = []
+        phis = {}
         loads = {}
         for op in list(b.ops):
+            if op.kind == 'phi':
+                pk = (op.result.ty, tuple(sorted((id(p), a.id) for p, a in zip(op.preds, op.args))))
+                prior = phis.get(pk)
+                if prior is not None:
+                    fn.replace_all_uses(op.result, prior.result)
+                    op.detach()
+                    b.remove(op)
+                    changed = True
+                else:
+                    phis[pk] = op
+                continue
             if op.kind == 'load' and not op.attrs.get('volatile'):
                 lk = (op.args[0].id, op.result.ty, op.attrs.get('align'))
                 prior = loads.get(lk)

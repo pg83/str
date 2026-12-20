@@ -693,6 +693,7 @@ class LabTest(unittest.TestCase):
                 'ecx7': '0x00000000',
                 'edx7': '0x9c000400',
                 'eax7_1': '0x00000000',
+                'eax1a': '0x00000000',
                 'ecx81': '0x00000121',
                 'eax821': '0x00000000',
                 'l1d_kb': '32',
@@ -888,6 +889,7 @@ class LabTest(unittest.TestCase):
             'F key=ecx7 value=0x00000000',
             'F key=edx7 value=0x9c000400',
             'F key=eax7_1 value=0x00000000',
+            'F key=eax1a value=0x00000000',
             'F key=ecx81 value=0x00000121',
             'F key=eax821 value=0x00000000',
             'F key=l1d_kb value=32',
@@ -1161,6 +1163,7 @@ class LabTest(unittest.TestCase):
                 'ecx7': '0x00000000',
                 'edx7': '0x9c000400',
                 'eax7_1': '0x00000000',
+                'eax1a': '0x00000000',
                 'ecx81': '0x00000121',
                 'eax821': '0x00000000',
                 'l1d_kb': '32',
@@ -2183,6 +2186,85 @@ fn blk_tup(x: u32, y: u32) -> u32:
             p.write_text(blk_ok_src)
             tu = opt_lang.parse_file(p, isa='sse2')
             self.assertEqual(len([d for d in tu.functions if 'blk_val' in d.name or 'blk_tup' in d.name]), 2)
+
+    def test_rdpid_and_ecore_encoding(self):
+        import encode
+        import x86
+        from opt import asm as opt_asm, codegen, module as opt_module, pipeline
+
+        for reg, exp in (('rax', 'f30fc7f8'), ('rcx', 'f30fc7f9'), ('r8', 'f3410fc7f8'), ('r15', 'f3410fc7ff')):
+            raw = encode.encode({'mnemonic': 'rdpid', 'ops': [{'kind': 'Register', 'reg': reg}]})[0]
+            self.assertEqual(raw.hex(), exp)
+            dec = x86.decode_one(raw, 0, 0)
+            self.assertEqual(dec['mnemonic'], 'rdpid')
+            self.assertEqual(dec['gas'], 'rdpid %%%s' % reg)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'rdp.sk'
+            p.write_text('export fn cpu_id() -> u64:\n    return rdpid() & 0xfff\n')
+            m = opt_module.Module(p, 'sse2', {})
+            pipeline.optimize(m)
+            fn = next(f for f in m.functions.values() if 'cpu_id' in f.name)
+            mf = codegen.compile_function(fn, 'sse2')[0]
+            code = opt_asm.assemble(mf)[0]
+            insns = x86.decode(code, 0)
+            self.assertTrue(any(i['mnemonic'] == 'rdpid' for i in insns))
+
+        # STR_ECORE is wired in both rules.py and dispatch.sk.
+        src = rules.Sources(lab.ROOT)
+        self.assertIn('ECORE', src.bits)
+        self.assertIn('ECORE', rules.TIKHONOV_HW_BITS)
+        h_e = {'bits': frozenset({'SSE42', 'AVX2', 'ERMS', 'FSRM', 'ECORE'}), 'l1_log2': 15, 'l2_log2': 22, 'l3_log2': 25, 'l3_share_log2': 22}
+        h_p = {'bits': frozenset({'SSE42', 'AVX2', 'ERMS', 'FSRM'}), 'l1_log2': 16, 'l2_log2': 21, 'l3_log2': 25, 'l3_share_log2': 21}
+        fe = rules.tikhonov_mode_feat(h_e, 14)
+        fp = rules.tikhonov_mode_feat(h_p, 14)
+        self.assertEqual(len(fe), rules.TIKHONOV_MODE_F)
+        ec_idx = 1 + rules.TIKHONOV_HW_BITS.index('ECORE')
+        self.assertEqual(fe[ec_idx], rules.TIKHONOV_FEAT_SCALE)
+        self.assertEqual(fp[ec_idx], 0)
+
+        # sigs.py normalizes intra-section call rel32 targets (layout shifts do not alter caller hash).
+        import sigs
+        m_probe = sigs.build_manifest(lab.ROOT / '.build/lab_probe/libstr.a')[0]
+        self.assertIn('str_cpuid_read', m_probe['cpuid'])
+        o, ar = sigs._load_libstr_obj(lab.ROOT / '.build/lab_probe/libstr.a')
+        sym = next(s for s in o.symbols if s.name == 'str_cpuid_read' and s.size > 0)
+        sec = o.sections[sym.shndx]
+        # Shift a copy of the object's call rel32 displacement target: verify call_intra is used on read_caches.
+        rel_offs = {r.offset - sym.value for r in o.relocs.get(sec.index, ()) if sym.value <= r.offset < sym.value + sym.size}
+        insns = x86.decode(sec.data[sym.value:sym.value + sym.size], sym.value)
+        intra_calls = [
+            i for i in insns
+            if len(i['ops']) == 1 and i['ops'][0]['kind'] == 'NearBranch' and i['ops'][0]['size'] == 32
+            and not (sym.value <= i['ops'][0]['branch'] < sym.value + sym.size)
+            and (i['offset'] - sym.value + i['ops'][0]['field_pos']) not in rel_offs
+        ]
+        self.assertTrue(intra_calls, 'expected intra-section call rel32 in str_cpuid_read')
+
+        # phi CSE + loop-depth coalescing keep hot loops free of redundant scalar mov copies.
+        for unit, fn_pat, isa in (
+            ('memchr.sk', 'chr_loop', 'avx2'),
+            ('memchr.sk', 'chr_loop', 'sse2'),
+            ('memcmp.sk', 'cmp_loop', 'avx2'),
+            ('memcmp.sk', 'cmp_loop', 'evex'),
+        ):
+            m = opt_module.Module(lab.ROOT / unit, isa, {}, includes=[lab.ROOT], unit=Path(unit).stem)
+            pipeline.optimize(m)
+            fn = next(f for f in m.functions.values() if fn_pat in f.name)
+            mf = codegen.compile_function(fn, isa)[0]
+            code = opt_asm.assemble(mf)[0]
+            insns = x86.decode(code, 0)
+            hot = None
+            for ins in insns:
+                if ins['flow'] == 'ConditionalBranch' and ins.get('branch_target', 1 << 60) < ins['offset']:
+                    tgt = ins['branch_target']
+                    body = [x for x in insns if tgt <= x['offset'] <= ins['offset']]
+                    if len(body) >= 6 and all(x['mnemonic'] != 'ret' for x in body):
+                        hot = body
+                        break
+            self.assertIsNotNone(hot, (unit, fn_pat, isa))
+            scalar_movs = [x['gas'] for x in hot if x['mnemonic'] == 'mov']
+            self.assertEqual(scalar_movs, [], f'{unit}[{isa}] {fn_pat} has scalar mov in hot loop: {scalar_movs}')
 
 
 class SandboxProbeTest(unittest.TestCase):

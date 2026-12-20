@@ -21,7 +21,7 @@ HYSTERESIS = 0.25
 NEVER = (1 << 64) - 1
 REQUIRED_META = (
     'format_ver', 'code_sig', 'ours_sig', 'glibc_sig', 'workload_sig',
-    'started', 'vendor', 'eax1', 'ecx1', 'ebx7', 'ecx7', 'edx7', 'eax7_1',
+    'started', 'vendor', 'eax1', 'ecx1', 'ebx7', 'ecx7', 'edx7', 'eax7_1', 'eax1a',
     'ecx81', 'eax821', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'cache_flags',
     'fsrm', 'fsrs', 'fzrm', 'l3_incl',
 )
@@ -495,7 +495,7 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
         meta = {}
         raw_bits = 0
         hw_sig = None
-        hw_keys = ('vendor', 'eax1', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'fsrm', 'fsrs', 'fzrm', 'l3_incl')
+        hw_keys = ('vendor', 'eax1', 'eax1a', 'l1d_kb', 'l2_kb', 'l3_kb', 'l3_sharing', 'fsrm', 'fsrs', 'fzrm', 'l3_incl')
         for r in mruns:
             if raw_bits and r.facts != raw_bits:
                 raise ValueError('%s: conflicting facts across pooled runs (%#x vs %#x in %s)' % (

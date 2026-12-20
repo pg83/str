@@ -22,6 +22,7 @@ enum {
     STR_L3_INCL = 1024,
     STR_ZEN5 = 2048,
     STR_HV = 4096,
+    STR_ECORE = 8192,
 };
 
 struct str_table {
@@ -64,7 +65,7 @@ struct str_cpuid {
     unsigned max_leaf;
     unsigned vendor_ebx, vendor_edx, vendor_ecx;
     unsigned eax1, ecx1;
-    unsigned ebx7, ecx7, edx7, eax7_1;
+    unsigned ebx7, ecx7, edx7, eax7_1, eax1a;
     unsigned ecx81, eax821;
     unsigned xcr0;
     unsigned translated;

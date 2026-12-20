@@ -95,7 +95,7 @@ ISA_FORBIDS = {
 ZMM_STORE_PREFIXES = ('memcpy_', 'memmove_', 'memset_', 'strcpy_', 'strcat_', 'copy_', 'fill_loop_')
 
 # Physical non-ISA bits used by Tikhonov models (order MUST match tikhonov_hw_bits in dispatch.sk).
-TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5', 'HV')
+TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5', 'HV', 'ECORE')
 TIKHONOV_SCALAR_HW_BITS = ('ZMM',) + TIKHONOV_HW_BITS  # build-time scalar Tikhonov features (cross-tier)
 MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 
@@ -103,8 +103,8 @@ MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 TIKHONOV_SCALE = 4096          # i16 weight scale (1.0 == 4096, step == 0.024%)
 TIKHONOV_FEAT_SCALE = 4        # integer feature scale (1.0 == 4, hinges in 0.25 units)
 TIKHONOV_K_HI = 24             # exclusive upper measured size-class k (k >= 24 inherits last regime)
-TIKHONOV_MODE_F = 94           # 1 + 9 bits + 12 size/cache + 9*8 interactions
-TIKHONOV_HW_F = 10             # 1 + 9 physical HW bits
+TIKHONOV_MODE_F = 103          # 1 + 10 bits + 12 size/cache + 10*8 interactions
+TIKHONOV_HW_F = 11             # 1 + 10 physical HW bits
 TIKHONOV_EVEX_BAR = 82         # 0.005 * SCALE * FEAT_SCALE (RES_BAND tie-break on same EVEX domain)
 TIKHONOV_SCALAR_BAR = 246      # 0.015 * SCALE * FEAT_SCALE (canonical ISA prior margin for scalar)
 TIKHONOV_PARAM_BAR = 82        # 0.005 * SCALE * FEAT_SCALE (default setting margin for scan_tables)
@@ -946,26 +946,30 @@ def valid_cpu_bitsets():
                                 for fzrm in fzrm_opts:
                                     for l3_incl in (False, True):
                                         for hv in (False, True):
-                                            b = set(tier)
-                                            if amd:
-                                                b.add('AMD')
-                                            if zen5:
-                                                b.add('ZEN5')
-                                            if jcc:
-                                                b.add('JCC')
-                                            if erms:
-                                                b.add('ERMS')
-                                            if fsrm:
-                                                b.add('FSRM')
-                                            if fsrs:
-                                                b.add('FSRS')
-                                            if fzrm:
-                                                b.add('FZRM')
-                                            if l3_incl:
-                                                b.add('L3_INCL')
-                                            if hv:
-                                                b.add('HV')
-                                            out.append(frozenset(b))
+                                            ecore_opts = (False, True) if (not amd and not jcc and 'AVX2' in tier and erms) else (False,)
+                                            for ecore in ecore_opts:
+                                                b = set(tier)
+                                                if amd:
+                                                    b.add('AMD')
+                                                if zen5:
+                                                    b.add('ZEN5')
+                                                if jcc:
+                                                    b.add('JCC')
+                                                if erms:
+                                                    b.add('ERMS')
+                                                if fsrm:
+                                                    b.add('FSRM')
+                                                if fsrs:
+                                                    b.add('FSRS')
+                                                if fzrm:
+                                                    b.add('FZRM')
+                                                if l3_incl:
+                                                    b.add('L3_INCL')
+                                                if hv:
+                                                    b.add('HV')
+                                                if ecore:
+                                                    b.add('ECORE')
+                                                out.append(frozenset(b))
     return out
 
 
@@ -999,7 +1003,7 @@ def extract_bundles(src, model):
         valid_cpu_bitsets(),
         key=lambda b: (
             'AVX512' in b, 'ZMM' in b, 'AVX2' in b, 'SSE42' in b,
-            'JCC' in b, 'AMD' in b, 'ZEN5' in b, 'HV' in b, 'ERMS' in b, 'FSRM' in b, 'FSRS' in b, 'FZRM' in b, 'L3_INCL' in b,
+            'JCC' in b, 'AMD' in b, 'ZEN5' in b, 'HV' in b, 'ECORE' in b, 'ERMS' in b, 'FSRM' in b, 'FSRS' in b, 'FZRM' in b, 'L3_INCL' in b,
         ),
     )
     for bits in all_bitsets:
@@ -1014,7 +1018,7 @@ def extract_bundles(src, model):
         if key not in by_key:
             bname = bundle_name_of(bits)
             if any(b['name'] == bname for b in bundles):
-                suffix = [x.lower() for x in ('AMD', 'ZEN5', 'HV', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL') if x in bits]
+                suffix = [x.lower() for x in ('AMD', 'ZEN5', 'HV', 'ECORE', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL') if x in bits]
                 bname += '_' + ('_'.join(suffix) or str(len(bundles)))
             needs = set()
             for fn in fns:
@@ -1031,7 +1035,7 @@ def extract_bundles(src, model):
             })
         bit_to_bundle[bits] = by_key[key]
 
-    split_order = ('AVX512', 'ZMM', 'AVX2', 'SSE42', 'AMD', 'ZEN5', 'HV', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
+    split_order = ('AVX512', 'ZMM', 'AVX2', 'SSE42', 'AMD', 'ZEN5', 'HV', 'ECORE', 'JCC', 'ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL')
 
     def build_picker(bsets, used=frozenset()):
         targets = {bit_to_bundle[b] for b in bsets}
@@ -1128,7 +1132,7 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
             l3_sh = int(run.meta['l3_sharing'])
             fsrm, fsrs = int(run.meta['fsrm']), int(run.meta['fsrs'])
             fzrm, l3_incl = int(run.meta['fzrm']), int(run.meta['l3_incl'])
-            for hkey in ('eax1', 'ecx1', 'ebx7', 'ecx7', 'edx7', 'eax7_1', 'ecx81', 'eax821', 'cache_flags'):
+            for hkey in ('eax1', 'ecx1', 'ebx7', 'ecx7', 'edx7', 'eax7_1', 'eax1a', 'ecx81', 'eax821', 'cache_flags'):
                 int(run.meta[hkey], 0)
             if (l1d <= 0 or l2 <= 0 or l3 <= 0 or l3_sh < 0
                     or fsrm not in (0, 1) or fsrs not in (0, 1) or fzrm not in (0, 1) or l3_incl not in (0, 1)):
@@ -1622,9 +1626,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         else:
             text.append('    legal_mask = 0')
             for idx, md in enumerate(fmodel.modes):
-                # Keep bootstrap stub layout fixed so libstr_probe's str_build_table does not shift read_caches.
-                mn = MODE_NEEDS[md] | ({'ERMS'} if bootstrap and md == 'rep' else frozenset())
-                mneeds = sorted(mn, key=src.bits.get)
+                mneeds = sorted(MODE_NEEDS[md], key=src.bits.get)
                 if not mneeds:
                     text.append('    legal_mask |= %d' % (1 << idx))
                 else:

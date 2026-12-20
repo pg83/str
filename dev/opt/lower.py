@@ -387,6 +387,11 @@ class Lower:
             lo = self.emit('zext', [op.results[0]], I64)
             hi = self.emit('zext', [op.results[1]], I64)
             return self.emit('or', [self.emit('shl', [hi, self.const(I64, 32)], I64), lo], I64)
+        if code == 'rdpid':
+            op = self.fn.new('asm', [], tys=[I64], attrs={
+                'code': 'rdpid', 'volatile': True, 'outputs': ['=r'], 'inputs': [], 'clobbers': [], 'memory': False})
+            self.block.append(op)
+            return op.results[0]
         if code == 'xgetbv':
             c = self.expr(e.args[0])
             op = self.fn.new('asm', [c], tys=[I32, I32], attrs={

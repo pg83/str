@@ -898,7 +898,7 @@ def verify_codegen(compiled_placed, table_slots=None, slot_targets=None, icf_ali
             written = {r['full'] for r in ins['regs'] if r['access'] in ('Write', 'ReadWrite', 'CondWrite')}
             writes.update(written & caller_saved)
             ins_relocs = [r for r in reloc_list if lo <= r[0] < end]
-            if mn == 'lea' and ins_relocs and ins_relocs[0][2] == 'str_table' and len(written) == 1:
+            if mn == 'lea' and ins_relocs and mangle.logical_name(ins_relocs[0][2]) in ('str_table', 'str_table_p', 'str_table_e') and len(written) == 1:
                 roff, _, _, addend = ins_relocs[0]
                 lea_table[next(iter(written))] = addend + (end - roff)
             else:
@@ -913,7 +913,7 @@ def verify_codegen(compiled_placed, table_slots=None, slot_targets=None, icf_ali
                 resolved = None
                 if ins_relocs:
                     roff, _, sym, addend = ins_relocs[0]
-                    if sym == 'str_table':
+                    if mangle.logical_name(sym) in ('str_table', 'str_table_p', 'str_table_e'):
                         disp = addend + (end - roff)
                         field = table_slots.get(disp)
                         resolved = ('table', field) if field in slot_targets else None

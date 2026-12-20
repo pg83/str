@@ -1703,6 +1703,10 @@ class ISel:
         if code == 'prefetcht0':
             self.emit('prefetcht0', self.mem_operand(op.args[0], 1), acc='r')
             return
+        if code == 'rdpid':
+            dst = Reg(self.define(op.results[0]).r, 64)
+            self.emit('rdpid', dst, acc='w')
+            return
         fixed = {'a': 'rax', 'b': 'rbx', 'c': 'rcx', 'd': 'rdx', 'D': 'rdi', 'S': 'rsi'}
         inout = [c for c in outputs if '+' in c]
         values = list(op.args)

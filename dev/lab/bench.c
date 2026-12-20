@@ -4996,6 +4996,7 @@ static void report_host(void) {
     out("F key=ecx7 value=0x%08x", cp.ecx7);
     out("F key=edx7 value=0x%08x", cp.edx7);
     out("F key=eax7_1 value=0x%08x", cp.eax7_1);
+    out("F key=eax1a value=0x%08x", cp.eax1a);
     out("F key=ecx81 value=0x%08x", cp.ecx81);
     out("F key=eax821 value=0x%08x", cp.eax821);
     out("F key=l1d_kb value=%u", cp.l1d_kb);
@@ -5009,6 +5010,7 @@ static void report_host(void) {
     out("F key=l3_incl value=%u", (hfacts & STR_L3_INCL) ? 1u : 0u);
     out("F key=zen5 value=%u", (hfacts & STR_ZEN5) ? 1u : 0u);
     out("F key=hv value=%u", (hfacts & STR_HV) ? 1u : 0u);
+    out("F key=ecore value=%u", (hfacts & STR_ECORE) ? 1u : 0u);
     char path[128];
     snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", measured_cpu);
 

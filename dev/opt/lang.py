@@ -3473,7 +3473,7 @@ class SKParser:
             if name == 'len':
                 cnt = args[0].type.count if args[0].type.kind == 'array' else 0
                 return Expr('int', T.ULONG, tok, value=cnt or 0)
-            if name == 'rdtsc':
+            if name in ('rdtsc', 'rdpid'):
                 return Expr('hm_op', T.ULLONG, tok)
             if name == 'xgetbv':
                 return Expr('hm_op', T.UINT, tok)
@@ -3648,8 +3648,8 @@ class SKParser:
             if len(args) != 1:
                 tok.error('prefetcht0 expects (ptr)')
             return Expr('mach', T.VOID, tok, (cast(args[0], T.pointer(T.VOID)),), 'prefetcht0')
-        if name == 'rdtsc':
-            return Expr('mach', T.ULLONG, tok, (), 'rdtsc')
+        if name in ('rdtsc', 'rdpid'):
+            return Expr('mach', T.ULLONG, tok, (), name)
         if name == 'xgetbv':
             return Expr('mach', T.UINT, tok, (cast(args[0], T.UINT),), 'xgetbv')
         if name == 'cpuid':
@@ -3857,7 +3857,7 @@ class SKParser:
         elif t.text in ('first', 'some', 'stream', 'mstore', 'storea',
                         'select', 'min', 'max', 'pin', 'ctz', 'tzcnt', 'clz', 'bzhi', 'blsmsk', 'blsr', 'blsi',
                         'aligned', 'disjoint', 'len',
-                        'rep_movsb', 'rep_stosb', 'sfence', 'mfence', 'lfence', 'prefetcht0', 'rdtsc', 'xgetbv', 'cpuid') and self.token.text == '(':
+                        'rep_movsb', 'rep_stosb', 'sfence', 'mfence', 'lfence', 'prefetcht0', 'rdtsc', 'rdpid', 'xgetbv', 'cpuid') and self.token.text == '(':
             lhs = self.parse_special_call(t)
         elif t.text in CONSTANTS:
             ty, val = CONSTANTS[t.text]

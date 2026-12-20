@@ -12,11 +12,12 @@ enum:
     STR_L3_INCL = 1024
     STR_ZEN5 = 2048
     STR_HV = 4096
+    STR_ECORE = 8192
 
 
 enum:
-    TIKHONOV_MODE_F = 94
-    TIKHONOV_HW_F = 10
+    TIKHONOV_MODE_F = 103
+    TIKHONOV_HW_F = 11
     TIKHONOV_K_HI = 24
     TIKHONOV_EVEX_BAR = 82
     TIKHONOV_STRIDE = 24
@@ -33,6 +34,7 @@ struct str_cpuid:
     ecx7: u32
     edx7: u32
     eax7_1: u32
+    eax1a: u32
     ecx81: u32
     eax821: u32
     xcr0: u32
@@ -149,6 +151,7 @@ fn str_cpuid_read(c: *mut str_cpuid):
     c.ecx7 = 0
     c.edx7 = 0
     c.eax7_1 = 0
+    c.eax1a = 0
 
     if c.max_leaf >= 7:
         cpuid(7, 0, r)
@@ -159,6 +162,10 @@ fn str_cpuid_read(c: *mut str_cpuid):
         if r[0] >= 1:
             cpuid(7, 1, r)
             c.eax7_1 = r[0]
+
+    if c.max_leaf >= 0x1a and bit(c.edx7, 15):
+        cpuid(0x1a, 0, r)
+        c.eax1a = r[0]
 
     cpuid(0x8000_0001, 0, r)
     c.ecx81 = r[2]
@@ -263,6 +270,9 @@ fn str_host_of(c: *str_cpuid) -> u32:
     if (have & u32(STR_AMD)) != 0 and family >= 0x1a:
         have |= u32(STR_ZEN5)
 
+    if intel and bit(c.edx7, 15) and ((c.eax1a >> 24) & 0xff) == 0x20:
+        have |= u32(STR_ECORE)
+
     if intel:
         for i in 0..len(jcc_erratum):
             if (c.eax1 & 0xfff0fff) == jcc_erratum[i]:
@@ -362,11 +372,12 @@ fn tikhonov_hw_bits(bits: u32, b: *mut i32):
     b[6] = tikhonov_flag(bits, u32(STR_JCC))
     b[7] = tikhonov_flag(bits, u32(STR_ZEN5))
     b[8] = tikhonov_flag(bits, u32(STR_HV))
+    b[9] = tikhonov_flag(bits, u32(STR_ECORE))
 
 
 @noinline
 fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
-    b: [9]i32
+    b: [10]i32
     tikhonov_hw_bits(f.bits, &b[0])
     ki = i32(k)
     l1 = i32(f.l1_log2)
@@ -376,39 +387,39 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
 
     x[0] = 4
 
-    for j in 0..9:
+    for j in 0..10:
         x[1 + j] = b[j] * 4
 
-    x[10] = select(ki <= 11, 4, 0)
-    x[11] = select(ki >= l1 - 1, 4, 0)
-    x[12] = select(ki >= l2 - 4, 4, 0)
-    x[13] = select(ki >= l2, 4, 0)
-    x[14] = select(ki >= l3s - 1, 4, 0)
-    x[15] = select(ki >= l3s, 4, 0)
-    x[16] = select(ki >= l3s + 1, 4, 0)
-    x[17] = select(ki >= l3s + 2, 4, 0)
-    x[18] = select(ki >= l3 - 1, 4, 0)
-    x[19] = tikhonov_clamp(ki - l1, 0, 8)
-    x[20] = tikhonov_clamp(ki - l2, 0, 6)
-    x[21] = tikhonov_clamp(ki - l3s, 0, 4)
+    x[11] = select(ki <= 11, 4, 0)
+    x[12] = select(ki >= l1 - 1, 4, 0)
+    x[13] = select(ki >= l2 - 4, 4, 0)
+    x[14] = select(ki >= l2, 4, 0)
+    x[15] = select(ki >= l3s - 1, 4, 0)
+    x[16] = select(ki >= l3s, 4, 0)
+    x[17] = select(ki >= l3s + 1, 4, 0)
+    x[18] = select(ki >= l3s + 2, 4, 0)
+    x[19] = select(ki >= l3 - 1, 4, 0)
+    x[20] = tikhonov_clamp(ki - l1, 0, 8)
+    x[21] = tikhonov_clamp(ki - l2, 0, 6)
+    x[22] = tikhonov_clamp(ki - l3s, 0, 4)
 
     r: [8]i32
-    r[0] = x[10]
-    r[1] = x[11]
+    r[0] = x[11]
+    r[1] = x[12]
     r[2] = 0
 
     if ki >= 12 and ki < l3s:
         r[2] = 4
 
-    r[3] = x[13]
-    r[4] = x[15]
-    r[5] = x[16]
-    r[6] = x[17]
-    r[7] = x[18]
+    r[3] = x[14]
+    r[4] = x[16]
+    r[5] = x[17]
+    r[6] = x[18]
+    r[7] = x[19]
 
-    for j in 0..9:
+    for j in 0..10:
         bj = b[j]
-        base = 22 + j * 8
+        base = 23 + j * 8
 
         for t in 0..8:
             x[base + t] = select(bj != 0, r[t], 0)
@@ -429,12 +440,12 @@ fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
     if not (f.bits & STR_AVX512):
         return false
 
-    b: [9]i32
+    b: [10]i32
     tikhonov_hw_bits(f.bits, &b[0])
-    x: [10]i32
+    x: [11]i32
     x[0] = 4
 
-    for j in 0..9:
+    for j in 0..10:
         x[1 + j] = b[j] * 4
 
     return tikhonov_dot(w, &x[0], TIKHONOV_HW_F) > TIKHONOV_EVEX_BAR
@@ -477,7 +488,7 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     seg_pen = spec.seg_pen
     n = u32(TIKHONOV_K_HI) - gen_lo
     pref: [120]i64
-    feat: [94]i32
+    feat: [103]i32
     p = &pref[0]
 
     where n_modes <= 5, n <= 23:
@@ -559,6 +570,99 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
 
 var chosen_cfg: str_config
 var chosen_ready: u32
+var str_table_p: str_table
+var str_table_e: str_table
+var str_core_kind: [256]u8
+
+
+@noinline
+@cold
+fn core_kind_slow() -> u8:
+    id = rdpid() & 0xfff
+    r: [4]u32
+    cpuid(0x1a, 0, r)
+    t = u8(select(((r[0] >> 24) & 0xff) == 0x20, u32(2), u32(1)))
+
+    if id < 256 and (rdpid() & 0xfff) == id:
+        str_core_kind[id] = t
+
+    return t
+
+
+inline is_ecore_now() -> bool:
+    id = rdpid() & 0xfff
+    k = u8(0)
+
+    likely if id < 256:
+        k = str_core_kind[id]
+
+    unlikely if k == 0:
+        k = core_kind_slow()
+
+    return k == 2
+
+
+fn copy_no_hybrid(d: *mut u8, s: *u8, n: usize) -> *mut void:
+    if is_ecore_now():
+        return call_regime(&str_table_e.copy_no[0], &str_table_e.copy_no_cut[0], d, s, n)
+
+    return call_regime(&str_table_p.copy_no[0], &str_table_p.copy_no_cut[0], d, s, n)
+
+
+fn copy_of_hybrid(d: *mut u8, s: *u8, n: usize) -> *mut void:
+    if is_ecore_now():
+        return call_regime(&str_table_e.copy_of[0], &str_table_e.copy_of_cut[0], d, s, n)
+
+    return call_regime(&str_table_p.copy_of[0], &str_table_p.copy_of_cut[0], d, s, n)
+
+
+fn copy_ob_hybrid(d: *mut u8, s: *u8, n: usize) -> *mut void:
+    if is_ecore_now():
+        return call_regime(&str_table_e.copy_ob[0], &str_table_e.copy_ob_cut[0], d, s, n)
+
+    return call_regime(&str_table_p.copy_ob[0], &str_table_p.copy_ob_cut[0], d, s, n)
+
+
+fn fill_hybrid(d: *mut u8, c: i32, n: usize) -> *mut void:
+    if is_ecore_now():
+        return call_regime(&str_table_e.fill[0], &str_table_e.fill_cut[0], d, c, n)
+
+    return call_regime(&str_table_p.fill[0], &str_table_p.fill_cut[0], d, c, n)
+
+
+fn cmp_hybrid(a: *u8, b: *u8, n: usize) -> i32:
+    if is_ecore_now():
+        return call_regime(&str_table_e.cmp[0], &str_table_e.cmp_cut[0], a, b, n)
+
+    return call_regime(&str_table_p.cmp[0], &str_table_p.cmp_cut[0], a, b, n)
+
+
+fn chr_hybrid(s: *u8, c: u8, n: usize) -> *mut void:
+    if is_ecore_now():
+        return call_regime(&str_table_e.chr[0], &str_table_e.chr_cut[0], s, c, n)
+
+    return call_regime(&str_table_p.chr[0], &str_table_p.chr_cut[0], s, c, n)
+
+
+inline install_hybrid_regimes(out_fns: *mut fn(A, B, usize) -> R, out_cuts: *mut usize, p_fns: *fn(A, B, usize) -> R, p_cuts: *usize, e_fns: *fn(A, B, usize) -> R, e_cuts: *usize, gw: fn(A, B, usize) -> R):
+    same = p_fns[0] == e_fns[0] and p_fns[1] == e_fns[1] and p_fns[2] == e_fns[2]
+    same = same and p_cuts[0] == e_cuts[0] and p_cuts[1] == e_cuts[1]
+
+    if same:
+        return
+
+    if p_fns[0] == e_fns[0]:
+        out_fns[0] = p_fns[0]
+        out_fns[1] = gw
+        out_fns[2] = gw
+        out_cuts[0] = min(p_cuts[0], e_cuts[0])
+        out_cuts[1] = SIZE_MAX
+    else:
+        out_fns[0] = gw
+        out_fns[1] = gw
+        out_fns[2] = gw
+        out_cuts[0] = SIZE_MAX
+        out_cuts[1] = SIZE_MAX
 
 
 @export_c(str_dispatch)
@@ -570,7 +674,24 @@ fn str_dispatch():
     b = &str_bundles[str_pick_bundle(&f)]
     chosen_cfg.name = b.name
     chosen_cfg.needs = b.needs
-    str_build_table(&chosen_cfg.table, &f, b)
+
+    if is_intel(&c) and c.max_leaf >= 0x1a and bit(c.edx7, 15) and bit(c.ecx7, 22):
+        fp = f
+        fp.bits &= ~u32(STR_ECORE)
+        fe = f
+        fe.bits |= u32(STR_ECORE)
+        str_build_table(&str_table_p, &fp, b)
+        str_build_table(&str_table_e, &fe, b)
+        chosen_cfg.table = str_table_p
+        install_hybrid_regimes(&chosen_cfg.table.copy_no[0], &chosen_cfg.table.copy_no_cut[0], &str_table_p.copy_no[0], &str_table_p.copy_no_cut[0], &str_table_e.copy_no[0], &str_table_e.copy_no_cut[0], copy_no_hybrid)
+        install_hybrid_regimes(&chosen_cfg.table.copy_of[0], &chosen_cfg.table.copy_of_cut[0], &str_table_p.copy_of[0], &str_table_p.copy_of_cut[0], &str_table_e.copy_of[0], &str_table_e.copy_of_cut[0], copy_of_hybrid)
+        install_hybrid_regimes(&chosen_cfg.table.copy_ob[0], &chosen_cfg.table.copy_ob_cut[0], &str_table_p.copy_ob[0], &str_table_p.copy_ob_cut[0], &str_table_e.copy_ob[0], &str_table_e.copy_ob_cut[0], copy_ob_hybrid)
+        install_hybrid_regimes(&chosen_cfg.table.fill[0], &chosen_cfg.table.fill_cut[0], &str_table_p.fill[0], &str_table_p.fill_cut[0], &str_table_e.fill[0], &str_table_e.fill_cut[0], fill_hybrid)
+        install_hybrid_regimes(&chosen_cfg.table.cmp[0], &chosen_cfg.table.cmp_cut[0], &str_table_p.cmp[0], &str_table_p.cmp_cut[0], &str_table_e.cmp[0], &str_table_e.cmp_cut[0], cmp_hybrid)
+        install_hybrid_regimes(&chosen_cfg.table.chr[0], &chosen_cfg.table.chr_cut[0], &str_table_p.chr[0], &str_table_p.chr_cut[0], &str_table_e.chr[0], &str_table_e.chr_cut[0], chr_hybrid)
+    else:
+        str_build_table(&chosen_cfg.table, &f, b)
+
     str_table = chosen_cfg.table
     chosen_ready = 1
 

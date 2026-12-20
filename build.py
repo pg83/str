@@ -71,7 +71,7 @@ libstr_probe = command(
 our_sigs = command(
     name="our_sigs",
     deps=[libstr_probe],
-    inputs=["$(B)/lab_probe/libstr.a", "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py"],
+    inputs=["$(B)/lab_probe/libstr.a", "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py"],
     outputs=["$(B)/our_sigs.json"],
     cmd=["python3", "$(S)/dev/lab/sigs.py", "--libstr", "$(B)/lab_probe/libstr.a", "--json", "$(B)/our_sigs.json"],
     descr="SG",
@@ -175,7 +175,7 @@ lab_sigs = command(
     deps=[libstr_lab, lab_sysroot, lab_workload],
     inputs=[
         "$(B)/lab/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
-        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
+        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
     ],
     outputs=["$(B)/lab/sigs.c", "$(B)/lab/sigs.json"],
     cmd=[
@@ -216,7 +216,7 @@ lab_probe_sigs = command(
     deps=[libstr_probe, lab_sysroot, lab_workload],
     inputs=[
         "$(B)/lab_probe/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
-        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
+        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
     ],
     outputs=["$(B)/lab_probe/sigs.c", "$(B)/lab_probe/sigs.json"],
     cmd=[
