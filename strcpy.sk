@@ -112,74 +112,74 @@ else when W == 32:
 
             off = a - s
 
-            loop:
-                store(d + off, x)
-                a += 32
-                off += 32
-
-                if (usize(a) & 127) == 0:
-                    break
-
-                x = load_aligned<v32>(a)
-                m = zmask32(x)
-
-                if m:
-                    goto last
-
-            when isa == avx2:
-                px = load_aligned<pack4>(a)
-                m = px.min_reduce().eq(0).movemask()
-
-                while not m:
-                    py = load_aligned<pack4>(a + 128)
-                    m = py.min_reduce().eq(0).movemask()
-                    store(d + off, px)
-                    a += 128
-                    off += 128
-
-                    if m:
-                        px = py
-                        break
-
-                    px = load_aligned<pack4>(a + 128)
-                    m = px.min_reduce().eq(0).movemask()
-                    store(d + off, py)
-                    a += 128
-                    off += 128
-
-                unroll for j in 0..3:
-                    mj = px[j].eq(0).movemask()
-
-                    if mj:
-                        m = mj
-                        goto last
-
-                    store(d + off, px[j])
+            block last:
+                loop:
+                    store(d + off, x)
                     a += 32
                     off += 32
-            else:
-                loop:
-                    p4 = load_aligned<pack4>(a)
 
-                    if p4.any_zero():
-                        unroll for j in 0..3:
-                            m = p4[j].zero_mask()
+                    if (usize(a) & 127) == 0:
+                        break
 
-                            if m:
-                                goto last
+                    x = load_aligned<v32>(a)
+                    m = zmask32(x)
 
-                            store(d + off, p4[j])
-                            a += 32
-                            off += 32
+                    if m:
+                        break last
 
-                        m = p4[3].zero_mask()
-                        goto last
+                when isa == avx2:
+                    px = load_aligned<pack4>(a)
+                    m = px.min_reduce().eq(0).movemask()
 
-                    store(d + off, p4)
-                    a += 128
-                    off += 128
+                    while not m:
+                        py = load_aligned<pack4>(a + 128)
+                        m = py.min_reduce().eq(0).movemask()
+                        store(d + off, px)
+                        a += 128
+                        off += 128
 
-            label last:
+                        if m:
+                            px = py
+                            break
+
+                        px = load_aligned<pack4>(a + 128)
+                        m = px.min_reduce().eq(0).movemask()
+                        store(d + off, py)
+                        a += 128
+                        off += 128
+
+                    unroll for j in 0..3:
+                        mj = px[j].eq(0).movemask()
+
+                        if mj:
+                            m = mj
+                            break last
+
+                        store(d + off, px[j])
+                        a += 32
+                        off += 32
+                else:
+                    loop:
+                        p4 = load_aligned<pack4>(a)
+
+                        if p4.any_zero():
+                            unroll for j in 0..3:
+                                m = p4[j].zero_mask()
+
+                                if m:
+                                    break last
+
+                                store(d + off, p4[j])
+                                a += 32
+                                off += 32
+
+                            m = p4[3].zero_mask()
+                            break last
+
+                        store(d + off, p4)
+                        a += 128
+                        off += 128
+
             nul = a + ctz(m)
 
             where in_page(nul - 31, 32):
@@ -232,37 +232,37 @@ else:
         store(d + (a - s), x)
         a += 64
 
-        until aligned(a, 256) step a += 64:
-            x = load_aligned<v64>(a)
-            m = x.zero_mask()
+        block last:
+            until aligned(a, 256) step a += 64:
+                x = load_aligned<v64>(a)
+                m = x.zero_mask()
 
-            if m:
-                goto last
+                if m:
+                    break last
 
-            store(d + (a - s), x)
+                store(d + (a - s), x)
 
-        loop:
-            p4 = load_aligned<pack4>(a)
+            loop:
+                p4 = load_aligned<pack4>(a)
 
-            if p4.any_zero():
-                o = d + (a - s)
+                if p4.any_zero():
+                    o = d + (a - s)
 
-                unroll for j in 0..3:
-                    m = p4[j].zero_mask()
+                    unroll for j in 0..3:
+                        m = p4[j].zero_mask()
 
-                    if m:
-                        goto last
+                        if m:
+                            break last
 
-                    store(o + j * 64, p4[j])
-                    a += 64
+                        store(o + j * 64, p4[j])
+                        a += 64
 
-                m = p4[3].zero_mask()
-                goto last
+                    m = p4[3].zero_mask()
+                    break last
 
-            store(d + (a - s), p4)
-            a += 256
+                store(d + (a - s), p4)
+                a += 256
 
-        label last:
         nul = a + ctz(m)
 
         where in_page(nul - 63, 64):

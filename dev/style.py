@@ -14,10 +14,10 @@ ONE_LINE_FUNCTION = re.compile(r'^(?P<sig>[A-Za-z_][^;{}=]*\))\s*\{(?P<body>[^{}
 TOP_BLOCK_SK = re.compile(r'^(?:fn|inline|kernel|spec|export|struct|enum|when)\b')
 FN_DEF_SK = re.compile(r'^\s*(?:fn|inline|kernel|spec|export)\b')
 STARTS_CONTROL_SK = re.compile(
-    r'^\s*(?:(?:[^#\s=][^=#]*=\s+|return\s+)?(?:(?:likely|unlikely)\s+)?(?:if|when|where)'
+    r'^\s*(?:(?:[^#\s=][^=#]*=\s+|return\s+)?(?:(?:likely|unlikely)\s+)?(?:if|when|where|block)'
     r'|for|while|until|loop|do|step|unroll\s+for)\b'
 )
-ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+|label\s+\w+:)')
+ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+)')
 CONT_CHAIN_SK = re.compile(r'^\s*else\b')
 
 
@@ -281,7 +281,7 @@ def format_sk(text):
 
             if n_blanks:
                 k = len(out)
-                # Keep attached decorators, comments, and `label foo:` glued to the block they introduce.
+                # Keep attached decorators and comments glued to the block they introduce.
                 while k > 0 and out[k - 1] != '' and _sk_indent(out[k - 1]) == cur_ind and ATTACHED_SK.match(out[k - 1]):
                     k -= 1
                 # Count existing blank lines immediately before k.

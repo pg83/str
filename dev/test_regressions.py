@@ -2134,6 +2134,27 @@ export fn my_fn(x: u32) -> u32:
             ('narrow_oob_const',
              'fn f() -> u8:\n    x: u8 = 300\n    return x\n',
              'does not fit in u8'),
+            ('goto_removed',
+             'fn f() -> u32:\n    goto end\n    return 1\n',
+             'undeclared identifier|expected'),
+            ('label_removed',
+             'fn f() -> u32:\n    label end:\n    return 1\n',
+             'undeclared identifier|expected'),
+            ('break_unknown_label',
+             'fn f() -> u32:\n    block a:\n        break b\n    return 0\n',
+             "unknown block label 'b'"),
+            ('break_stmt_with_value',
+             'fn f() -> u32:\n    block a:\n        break a 1\n    return 0\n',
+             'cannot carry a value'),
+            ('break_expr_without_value',
+             'fn f() -> u32:\n    x = block a:\n        break a\n    return x\n',
+             'requires a value'),
+            ('break_duplicate_label',
+             'fn f() -> u32:\n    block a:\n        block a:\n            break a\n    return 0\n',
+             "duplicate active block label 'a'"),
+            ('block_caps_join_rejects_unaligned',
+             align_helper + 'fn f(s: *u8, c: bool) -> u32:\n    p = block pick:\n        if c:\n            break pick align_down(s, 16)\n        break pick s\n    return load_aligned<v16>(p).movemask()\n',
+             'load_aligned requires 16-byte alignment'),
         ]
         for case, bad_src, pat in neg_cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
@@ -2141,6 +2162,27 @@ export fn my_fn(x: u32) -> u32:
                 p.write_text(bad_src)
                 with self.assertRaisesRegex(opt_source.Error, pat):
                     opt_lang.parse_file(p, isa='sse2')
+
+        # 4. Positive named block tests (statement, value-yielding, tuple-yielding, caps join preserving alignment).
+        blk_ok_src = align_helper + """fn blk_val(s: *u8, c: bool) -> u32:
+    p = block pick:
+        if c:
+            break pick align_down(s, 16)
+        break pick align_down(s, 16) + 16
+    return load_aligned<v16>(p).movemask()
+
+fn blk_tup(x: u32, y: u32) -> u32:
+    a, b = block pair:
+        if x > y:
+            break pair (x, y)
+        (y, x)
+    return a - b
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'blk_ok.sk'
+            p.write_text(blk_ok_src)
+            tu = opt_lang.parse_file(p, isa='sse2')
+            self.assertEqual(len([d for d in tu.functions if 'blk_val' in d.name or 'blk_tup' in d.name]), 2)
 
 
 class SandboxProbeTest(unittest.TestCase):

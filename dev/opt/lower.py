@@ -51,7 +51,7 @@ class Lower:
         self.fn = Function(decl.name, param_ir_tys, fn_ret_ty, attrs)
         self.tuple_outs = self.fn.params[len(decl.params):] if self.tuple_ret else []
         self.block = self.fn.entry
-        self.locals, self.multi_locals, self.labels, self.loops, self.saved = {}, {}, {}, [], {}
+        self.locals, self.multi_locals, self.named_blocks, self.loops, self.saved = {}, {}, {}, [], {}
         self.no_unroll = False
         self.separate_ivs = False
         for idx, (p, v) in enumerate(zip(decl.params, self.fn.params)):
@@ -755,7 +755,7 @@ class Lower:
     def stmt(self, s):
         if s is None:
             return
-        if self.block.term is not None and s.kind != 'label':
+        if self.block.term is not None:
             self.block = self.new_block('dead')
         k = s.kind
         if k == 'block':
@@ -826,15 +826,21 @@ class Lower:
             self.block = done
         elif k in ('while', 'do', 'for'):
             self.loop(s)
-        elif k in ('break', 'continue'):
-            self.jump(self.loops[-1][k == 'continue'])
-        elif k == 'goto':
-            self.jump(self.label(s.value))
-        elif k == 'label':
-            target = self.label(s.value)
+        elif k == 'named_block':
+            name = s.value[0]
+            done = self.new_block('block.' + name)
+            self.named_blocks[name] = done
+            try:
+                self.stmt(s.args[0])
+                self.jump(done)
+            finally:
+                self.named_blocks.pop(name, None)
+            self.block = done
+        elif k == 'break':
+            target = self.named_blocks[s.value] if s.value is not None else self.loops[-1][0]
             self.jump(target)
-            self.block = target
-            self.stmt(s.args[0])
+        elif k == 'continue':
+            self.jump(self.loops[-1][1])
         elif k == 'asm':
             self.asm(s)
         elif k == 'pragma':
@@ -844,11 +850,6 @@ class Lower:
                 self.separate_ivs = True
         elif k != 'empty':
             s.token.error('unsupported statement ' + k)
-
-    def label(self, name):
-        if name not in self.labels:
-            self.labels[name] = self.new_block('label.' + name)
-        return self.labels[name]
 
     def loop(self, s):
         k = s.kind

@@ -288,6 +288,8 @@ class FactEnv:
               for k in set(self.expr_pages) & set(other.expr_pages)}
         ea = {k: min(self.expr_aligns[k], other.expr_aligns[k])
               for k in set(self.expr_aligns) & set(other.expr_aligns)}
+        mc = {k: self.mask_covers[k] for k in set(self.mask_covers) & set(other.mask_covers)
+              if self.mask_covers[k] == other.mask_covers[k]}
         return FactEnv(
             ptrs=ptrs,
             scalars=scalars,
@@ -295,7 +297,7 @@ class FactEnv:
             cstr_past=cstr_past,
             cstr_aligned_next=self.cstr_aligned_next & other.cstr_aligned_next,
             cstr_min_len=cstr_min,
-            mask_covers={},
+            mask_covers=mc,
             page_left_vars=plv,
             align_skews=ask,
             page_limits=plim,
@@ -313,6 +315,7 @@ class CapabilityChecker:
         self.fn = fn_decl
         self.w = active_w
         self.strict = strict
+        self._block_exits = {}
 
     def check(self):
         if self.fn.body is None or self.fn.attrs.get('spec'):
@@ -543,7 +546,10 @@ class CapabilityChecker:
                     if len(e.args) >= 3:
                         al = const(e.args[2])
                         if al is not None and al > 0 and (al & (al - 1)) == 0:
-                            pf = self._ptr_fact(e.args[1], env)
+                            arg_p = e.args[1]
+                            if arg_p.kind == 'cast' and arg_p.args[0].type.decay().kind == 'ptr':
+                                arg_p = arg_p.args[0]
+                            pf = self._ptr_fact(arg_p, env)
                             al_name = 'align:%s:%d' % (pf.base, al) if pf.base is not None else None
                             al_off = LinExpr.var(al_name) if al_name is not None else None
                             if al_off is not None and pf.off is not None:
@@ -1248,7 +1254,10 @@ class CapabilityChecker:
                 if d.init is not None and d.init.expr is not None:
                     self._check_expr(d.init.expr, env)
                     if d.type.plain.kind == 'ptr':
-                        env.ptrs[d.name] = self._ptr_fact(d.init.expr, env)
+                        pf = self._ptr_fact(d.init.expr, env)
+                        if pf.base is None:
+                            pf = replace(pf, base=d.name, off=LinExpr.const(0))
+                        env.ptrs[d.name] = pf
                         plim = self._page_limit_of(d.init.expr, env)
                         if plim is not None:
                             env.page_limits[d.name] = plim
@@ -1422,11 +1431,41 @@ class CapabilityChecker:
                 self._enter_step_vars(env, step_vars)
                 env.frozen = env.frozen - step_names
             self._apply_cond(env, cond, False)
-        elif k in ('break', 'continue', 'goto'):
+        elif k == 'named_block':
+            name = s.value[0]
+            exits = []
+            self._block_exits[name] = exits
+            try:
+                self._check_stmt(s.args[0], env)
+            finally:
+                self._block_exits.pop(name, None)
+            if env.reachable:
+                exits.append(env.copy())
+            if not exits:
+                env.reachable = False
+            else:
+                merged = exits[0]
+                for ex in exits[1:]:
+                    merged = merged.join(ex)
+                env.ptrs = merged.ptrs
+                env.scalars = merged.scalars
+                env.diffs = merged.diffs
+                env.cstr_past = merged.cstr_past
+                env.cstr_aligned_next = merged.cstr_aligned_next
+                env.cstr_min_len = merged.cstr_min_len
+                env.mask_covers = merged.mask_covers
+                env.page_left_vars = merged.page_left_vars
+                env.align_skews = merged.align_skews
+                env.page_limits = merged.page_limits
+                env.expr_pages = merged.expr_pages
+                env.expr_aligns = merged.expr_aligns
+                env.reachable = merged.reachable
+        elif k == 'break':
+            if s.value is not None and s.value in self._block_exits:
+                self._block_exits[s.value].append(env.copy())
             env.reachable = False
-        elif k == 'label':
-            env.reachable = True
-            self._check_stmt(s.args[0], env)
+        elif k == 'continue':
+            env.reachable = False
 
     @staticmethod
     def _merge_strides(dst, src):

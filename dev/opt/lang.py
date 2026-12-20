@@ -61,7 +61,7 @@ ISA_RANK = {name: idx for idx, name in enumerate(ISA_UNITS)}
 _KEYWORDS = {
     'fn', 'inline', 'kernel', 'spec', 'export', 'struct', 'enum', 'type', 'const', 'var', 'extern',
     'if', 'else', 'likely', 'unlikely', 'when', 'unroll', 'for', 'in', 'while', 'until',
-    'loop', 'do', 'step', 'return', 'tail', 'break', 'continue', 'goto', 'label', 'where',
+    'loop', 'do', 'step', 'return', 'tail', 'break', 'continue', 'block', 'where',
     'and', 'or', 'not', 'mut', 'noalias', 'cstr', 'some', 'none', 'true', 'false', 'null',
     'sizeof', 'comptime',
 }
@@ -255,8 +255,7 @@ class SKParser:
         self.work_bodies = []
         self.func = None
         self.loops = 0
-        self.labels = set()
-        self.gotos = []
+        self.named_blocks = {}
         self.frozen_step_vars = set()
         self.hm = None
         self.hm_ret = None
@@ -627,7 +626,7 @@ class SKParser:
 
     def _is_chain_stmt(self):
         t = self.token.text
-        if t in ('if', 'when', 'where', 'while', 'until', 'loop', 'do', 'for'):
+        if t in ('if', 'when', 'where', 'while', 'until', 'loop', 'do', 'for', 'block'):
             return True
         if t in ('likely', 'unlikely') and self.peek().text == 'if':
             return True
@@ -1481,7 +1480,7 @@ class SKParser:
             decl.token.error('recursive inline function %s requires explicit -> return type' % decl.name)
         self._eager_stack.add(decl)
         saved = (
-            self.current_file, self.tokens, self.i, self.func, self.labels, self.gotos,
+            self.current_file, self.tokens, self.i, self.func, self.named_blocks,
             self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
             self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
         )
@@ -1513,7 +1512,7 @@ class SKParser:
                 else:
                     self.types[k] = old
             (
-                self.current_file, self.tokens, self.i, self.func, self.labels, self.gotos,
+                self.current_file, self.tokens, self.i, self.func, self.named_blocks,
                 self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
                 self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
             ) = saved
@@ -1521,7 +1520,7 @@ class SKParser:
 
     def _parse_fn_body(self, d):
         params = d.params
-        self.func, self.labels, self.gotos = d, set(), []
+        self.func, self.named_blocks = d, {}
         self.frozen_step_vars = set()
         self.scopes.append({})
         for p in params:
@@ -1586,7 +1585,7 @@ class SKParser:
         # Pass 2: Concrete elaboration using solved HM types.
         self.i = body_start
         self._tmp_id = saved_tmp
-        self.labels, self.gotos = set(), []
+        self.named_blocks = {}
         self.frozen_step_vars = set()
         self.scopes.pop()
         self.scopes.append({})
@@ -1648,9 +1647,6 @@ class SKParser:
         # Run flow-sensitive capability checker before accepting the function!
         caps.CapabilityChecker(d, active_w=self.active_w, strict=True).check()
         self.definitions.append(d)
-        for g in self.gotos:
-            if g.text not in self.labels:
-                g.error('undefined label ' + g.text)
         self.scopes.pop()
         self.func = None
 
@@ -2059,7 +2055,7 @@ class SKParser:
 
     def _is_block_expr_at(self, offset=0):
         t = self.peek(offset)
-        return t.text in ('if', 'when', 'where') or (t.text in ('likely', 'unlikely') and self.peek(offset + 1).text == 'if')
+        return t.text in ('if', 'when', 'where', 'block') or (t.text in ('likely', 'unlikely') and self.peek(offset + 1).text == 'if')
 
     def _is_block_expr_start(self):
         return self._is_block_expr_at(0)
@@ -2085,8 +2081,26 @@ class SKParser:
                 stmts.append(Stmt('assume', t, (a,)))
         return Stmt('where', t, (Stmt('block', t, tuple(stmts)), body), value=tuple(preds))
 
-    def _parse_block_expr_stmt(self):
+    def _parse_named_block_stmt(self, t, sink=None):
+        ltok = self.ident()
+        name = ltok.text
+        if name in self.named_blocks:
+            ltok.error('duplicate active block label %r' % name)
+        had_break = [False]
+        self.named_blocks[name] = (sink, had_break)
+        try:
+            body = self.block(new_scope=True)
+        finally:
+            self.named_blocks.pop(name, None)
+        if sink is not None and not self._is_diverging_stmt(body):
+            body = self._emit_into_sink(body, sink, t)
+        diverges = self._is_diverging_stmt(body) and not had_break[0]
+        return Stmt('named_block', t, (body,), value=(name, diverges))
+
+    def _parse_block_expr_stmt(self, sink=None):
         t = self.token
+        if self.take('block'):
+            return self._parse_named_block_stmt(t, sink=sink)
         if self.take('when'):
             return self._parse_when_stmt(t)
         if self.take('where'):
@@ -2103,7 +2117,7 @@ class SKParser:
             yes = self.block()
             no = self._parse_else_chain()
             return Stmt('if', t, (cond, yes, no), value=hint)
-        t.error('expected if, when, or where block expression')
+        t.error('expected if, when, where, or block expression')
 
     def _is_diverging_stmt(self, s):
         if isinstance(s, list):
@@ -2111,8 +2125,10 @@ class SKParser:
         if s is None:
             return False
         k = s.kind
-        if k in ('return', 'break', 'continue', 'goto'):
+        if k in ('return', 'break', 'continue'):
             return True
+        if k == 'named_block':
+            return bool(s.value[1])
         if k == 'expr' and s.value is not None:
             return True
         if k == 'while' and s.args[0] is None:
@@ -2255,6 +2271,8 @@ class SKParser:
             pre_stmts, body = s.args
             body2 = self._emit_into_sink(body, sink, s.token)
             return Stmt('where', s.token, (pre_stmts, body2), value=s.value)
+        if s.kind == 'named_block':
+            return s
         if s.kind == 'block':
             idx = len(s.args) - 1
             while idx >= 0 and s.args[idx].kind == 'empty':
@@ -2365,9 +2383,10 @@ class SKParser:
             if self.func is None:
                 t.error('return outside a function')
             if self._is_block_expr_start():
-                blk = self._parse_block_expr_stmt()
                 ret_ty = self.hm_ret if self.hm is not None else self.func.type.base
-                return self._emit_into_sink(blk, ('return', ret_ty), t)
+                sink = ('return', ret_ty)
+                blk = self._parse_block_expr_stmt(sink)
+                return self._emit_into_sink(blk, sink, t)
             if self.hm is not None:
                 if self.token.kind in ('newline', 'dedent', 'eof'):
                     val = None
@@ -2402,29 +2421,38 @@ class SKParser:
             return Stmt('return', t, (val,))
         if self.take('where'):
             return self._parse_where_stmt(t)
-        if t.text in ('break', 'continue'):
-            self.i += 1
+        if self.take('block'):
+            return self._parse_named_block_stmt(t)
+        if self.take('continue'):
             if not self.loops:
-                t.error(t.text + ' outside a loop')
+                t.error('continue outside a loop')
             self.expect_eol()
-            return Stmt(t.text, t)
-        if self.take('goto'):
-            label = self.ident()
-            self.gotos.append(label)
-            self.expect_eol()
-            return Stmt('goto', t, value=label.text)
-        if self.take('label'):
+            return Stmt('continue', t)
+        if self.take('break'):
+            if self.token.kind in ('newline', 'dedent', 'eof'):
+                if not self.loops:
+                    t.error('break outside a loop')
+                self.expect_eol()
+                return Stmt('break', t)
             ltok = self.ident()
-            self.expect(':')
-            if ltok.text in self.labels:
-                ltok.error('duplicate label ' + ltok.text)
-            self.labels.add(ltok.text)
-            if self.token.kind == 'newline':
-                self.i += 1
-                nxt = Stmt('empty', ltok)
-            else:
-                nxt = self.stmt()
-            return Stmt('label', ltok, (nxt,), ltok.text)
+            name = ltok.text
+            if name not in self.named_blocks:
+                ltok.error('unknown block label %r' % name)
+            sink, had_break = self.named_blocks[name]
+            had_break[0] = True
+            if sink is None:
+                if self.token.kind not in ('newline', 'dedent', 'eof'):
+                    self.token.error('break %s cannot carry a value inside a statement block' % name)
+                self.expect_eol()
+                return Stmt('break', t, value=name)
+            if self.token.kind in ('newline', 'dedent', 'eof'):
+                t.error('break %s requires a value inside an expression block' % name)
+            val = self.expr()
+            self.expect_eol()
+            assign = self._emit_expr_into_sink(val, sink, t)
+            if sink[0] == 'return':
+                return assign
+            return Stmt('block', t, (assign, Stmt('break', t, value=name)))
         if t.text == 'pin' and self.peek().text == '(':
             save = self.i
             self.i += 2
@@ -2479,8 +2507,9 @@ class SKParser:
             if self.take('='):
                 if self._is_block_expr_start():
                     d = Decl(name.text, ty, name, frozenset(), attrs, cap=cap)
-                    blk = self._parse_block_expr_stmt()
-                    blk = self._emit_into_sink(blk, ('single', d), name)
+                    sink = ('single', d)
+                    blk = self._parse_block_expr_stmt(sink)
+                    blk = self._emit_into_sink(blk, sink, name)
                     self.bind(d)
                     blk_list = blk if isinstance(blk, list) else [blk]
                     return [Stmt('decl', t, value=[d]), *blk_list]
@@ -2524,8 +2553,9 @@ class SKParser:
                     else:
                         ty = self.hm_solved[key].plain
                         d = Decl(name.text, ty, name, frozenset(), attrs)
-                    blk = self._parse_block_expr_stmt()
-                    blk = self._emit_into_sink(blk, ('single', d), name)
+                    sink = ('single', d)
+                    blk = self._parse_block_expr_stmt(sink)
+                    blk = self._emit_into_sink(blk, sink, name)
                     self.bind(d)
                     blk_list = blk if isinstance(blk, list) else [blk]
                     return [Stmt('decl', t, value=[d]), *blk_list]
@@ -2553,8 +2583,9 @@ class SKParser:
                     name.error('step variable %r cannot be modified inside step body' % name.text)
                 if 'const' in target.type.qualifiers:
                     name.error('cannot assign to const variable %r' % name.text)
-                blk = self._parse_block_expr_stmt()
-                return self._emit_into_sink(blk, ('single', target), name)
+                sink = ('single', target)
+                blk = self._parse_block_expr_stmt(sink)
+                return self._emit_into_sink(blk, sink, name)
 
         e = self.expr()
         self.expect_eol()
@@ -2603,8 +2634,9 @@ class SKParser:
                     if 'const' in d.type.qualifiers:
                         nt.error('cannot assign to const variable %r' % nt.text)
                     decls.append(d)
-                blk = self._parse_block_expr_stmt()
-                return self._emit_into_sink(blk, ('tuple', decls, False), t)
+                sink = ('tuple', decls, False)
+                blk = self._parse_block_expr_stmt(sink)
+                return self._emit_into_sink(blk, sink, t)
             decls = []
             for ntok in names:
                 if ntok.text == '_':
@@ -2617,8 +2649,9 @@ class SKParser:
                 else:
                     ty = self.hm_solved[self._hm_key(ntok)].plain
                     decls.append(Decl(ntok.text, ty, ntok, frozenset(), attrs))
-            blk = self._parse_block_expr_stmt()
-            blk = self._emit_into_sink(blk, ('tuple', decls, True), t)
+            sink = ('tuple', decls, True)
+            blk = self._parse_block_expr_stmt(sink)
+            blk = self._emit_into_sink(blk, sink, t)
             for d in decls:
                 if d is not None:
                     self.bind(d)

@@ -28,23 +28,21 @@ else when isa == avx2:
         d = dst
         a = align_down(d, 32)
         m = load_aligned(a).eq(0).movemask() >> (usize(d) & 31)
-        var e
 
-        if m:
-            e = dst + ctz(m)
-        else:
+        e = block copy:
+            if m:
+                break copy dst + ctz(m)
+
             a += 32
 
             unroll for _ in 0..4 step a += 32:
                 m = load_aligned<v32>(a).eq(0).movemask()
 
                 if m:
-                    e = (*mut u8)(a) + ctz(m)
-                    goto copy
+                    break copy (*mut u8)(a) + ctz(m)
 
             tail strcat_long(dst, a, src)
 
-        label copy:
         str_strcpy(e, src)
         return dst
 
@@ -59,23 +57,21 @@ else when isa == avx2:
             md = load(d).eq(z).movemask()
             x0 = load(s)
             ms = x0.eq(z).movemask()
-            var e
 
-            likely if md:
-                e = dst + ctz(md)
-            else:
+            e = block copy:
+                likely if md:
+                    break copy dst + ctz(md)
+
                 a = align_down(d, 32) + 32
 
                 unroll for _ in 0..4 step a += 32:
                     m = load_aligned(a).eq(z).movemask()
 
                     if m:
-                        e = (*mut u8)(a) + ctz(m)
-                        goto copy
+                        break copy (*mut u8)(a) + ctz(m)
 
                 tail strcat_long(dst, a, s)
 
-            label copy:
             likely if ms:
                 copy_cstr_mask<true>(e, s, x0.lo128(), ms)
                 return dst
