@@ -13,32 +13,20 @@ A standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`
 
 ## Performance vs. glibc 2.43
 
-Measured across **43 logical x86-64 hosts (27 microarchitectures, 136 validated runs, 4,956 cells, `z = 2.0`)** on recorded call traces from real Linux applications (`sqlite3`, `xmllint`, `sort`, `bash`, `find`, `brotli`, `zstd`) plus 513 B – 16 MiB size classes under active L3/SMT background load and mandatory read-after-write:
+Geomean delta vs. pinned glibc 2.43 across **43 x86-64 CPUs (27 microarchitectures)** under active L3/SMT background load and mandatory read-after-write (negative = `str` faster; `z = 2.0`):
 
-- **43 / 43 CPUs faster than glibc 2.43 by geomean** (`-3.17%` fleet geomean, **`1.033×`**).
-- **1,590 wins / 3,130 ties / 236 losses** (`32.1%` / `63.2%` / `4.8%` — **`6.7:1` win-to-loss ratio**).
+| Workload | Geomean vs glibc | Win / Tie / Loss | CPUs faster |
+|---|---:|---:|---:|
+| Mixed real-program trace (`<= 512 B`, 12 primitives) | **-0.45%** | 91 / 401 / 24 | 34 / 43 |
+| Long-string & rare-path blocks (81 targeted blocks) | **-2.55%** | 141 / 183 / 20 | 43 / 43 |
+| Large copy (`memcpy`, 513 B – 16 MiB) | **-3.11%** | 204 / 410 / 31 | 35 / 43 |
+| Large overlapping move (`memmove`, 513 B – 16 MiB) | **-2.76%** | 360 / 859 / 71 | 37 / 43 |
+| Large fill (`memset`, 513 B – 16 MiB) | **-2.87%** | 135 / 486 / 24 | 34 / 43 |
+| Large compare (`memcmp`, 513 B – 16 MiB) | **-5.00%** | 334 / 375 / 22 | 39 / 43 |
+| Large scan (`memchr`, 513 B – 16 MiB) | **-4.43%** | 325 / 416 / 44 | 39 / 43 |
+| **Full corpus geomean** | **-3.17%** | **1,590 / 3,130 / 236** | **43 / 43** |
 
-Representative slice of the 43-CPU fleet (negative = `str` faster than glibc 2.43):
-
-| CPU | Microarchitecture / Bundle | Geomean vs glibc | Win / Tie / Loss |
-|---|---|---:|---:|
-| AMD Phenom II X6 1045T | K10 (`base`, pure SSE2) | **-2.10%** | 24 / 84 / 4 |
-| Intel Core i5-2400 | Sandy Bridge (`sse42`, `!ERMS`) | **-2.53%** | 25 / 77 / 10 |
-| Intel Xeon E5-2696 v4 | Broadwell-EP (`avx2`) | **-2.01%** | 30 / 83 / 3 |
-| Intel Xeon Gold 6148 | Skylake-SP (`evex_jcc`) | **-5.71%** | 49 / 63 / 4 |
-| Intel Core i7-11800H | Tiger Lake (`evex512`) | **-6.22%** | 48 / 64 / 4 |
-| Intel Core i7-14700K (E / P) | Raptor Lake hybrid (`avx2` + `rdpid`) | **-3.26% / -0.48%** | 45/67/4 · 5/108/3 |
-| Intel Core Ultra 5 225F (E / P) | Arrow Lake hybrid (`avx2` + `rdpid`) | **-4.49% / -1.06%** | 60/51/5 · 31/67/18 |
-| Intel Xeon Gold 6338 | Ice Lake-SP (`evex512`) | **-6.77%** | 64 / 48 / 4 |
-| Intel Xeon Gold 6526Y | Emerald Rapids (`evex512`, `FSRS+FZRM`) | **-5.60%** | 27 / 89 / 0 |
-| AMD EPYC 9V45 | Zen 5 cloud VM (`evex512`) | **-5.13%** | 65 / 35 / 16 |
-| AMD Ryzen AI 9 HX 370 | Zen 5 desktop/mobile (`evex512`) | **-6.70%** | 69 / 42 / 5 |
-
-On live mixed real-program acceptance (`--accept`, 3 runs, net of harness overhead):
-
-- **Ryzen AI 9 HX 370 (Zen 5):** `-9.24%` overall geomean (`-13.34%` recorded real trace, `-25.13%` long-string paths; faster than glibc on all 12 core primitives).
-- **EPYC 9654 (Zen 4 KVM):** `-11.90%` overall geomean (`-19.47%` mixed trace, `-28.99%` long-string paths).
-- **Unmodified Arch Linux binaries via `LD_PRELOAD=libstr.so`** (`sqlite3`, `sort`, `xmllint`, `xmlwf`, `bash`, `zstd`, `join`, multi-process `pipeline`): **exact SHA-256 output parity** across all 9 workloads, matching glibc wall time within noise (`+0.14%` mean, all `p > 0.17`).
+Mixed trace figures above are raw (including harness loop overhead); net of harness overhead on Zen 4/5 (`--accept`), mixed-trace geomean is `-7%` to `-19%` and long-string paths are `-25%` to `-29%`. On 9 unmodified Arch Linux binaries run via `LD_PRELOAD=libstr.so` (`sqlite3`, `sort`, `xmllint`, `xmlwf`, `bash`, `zstd`, `join`, multi-process pipeline), every workload matches glibc 2.43 bit-for-bit (SHA-256) with wall-clock parity within noise.
 
 ## Quick Start
 
