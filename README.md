@@ -3,10 +3,10 @@
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, and 14 derived routines) that is **consistently faster than glibc 2.43 across all 43 tested x86-64 CPUs** — from a 2010 pure-SSE2 Phenom II to AMD Zen 5, Intel Arrow Lake, and Granite Rapids.
+A blazingly fast, standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, and 14 derived routines) that is **consistently faster than glibc 2.43 across all 43 tested x86-64 CPUs** — from a 2010 pure-SSE2 Phenom II to AMD Zen 5, Intel Arrow Lake, and Granite Rapids.
 
 - **Single self-contained ELF object (`libstr.a`)**, zero external dependencies, zero `vzeroupper` in EVEX/AVX-512.
-- **Custom SIMD DSL (`.sk`) compiled directly to x86-64 ELF in pure Python** — no `cc`, `as`, `ld`, or LLVM needed to build the static library.
+- **Custom SIMD DSL (`.sk`) compiled directly to x86-64 ELF in pure Python** — 92 KiB of source instead of a megabyte of hand-written assembly in glibc, with no `cc`, `as`, `ld`, or LLVM needed to build the static library.
 - **Formally verified at two layers:** Bitwuzla proves SSA IR safety and `@spec` equivalence; Z3 symbolically executes the linked machine code with loop induction.
 - **ML-driven runtime dispatch:** a compact fixed-point Tikhonov model in `.rodata` — trained on 43 CPUs — selects per-CPU kernels at startup from CPUID and cache geometry, with lock-free `rdpid` P/E-core switching on hybrid Intel chips.
 - **Drop-in `LD_PRELOAD` shared library (`libstr.so`)** covering all 26 routines plus `_FORTIFY_SOURCE` wrappers (unimplemented routines fall through to glibc).
