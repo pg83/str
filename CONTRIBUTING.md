@@ -15,7 +15,7 @@ contribution.
 Unsupervised, unreviewed AI output is AI slop. It is not useful to this project
 and will not be accepted.
 
-The preferred models are Fable, Opus >= 5.5, Astra >= 63, and Gemini 4 (>= Neon)
+The preferred models are Fable, Opus >= 5.5, Astra >= 6.3, and Gemini 4 (>= Neon)
 at their highest capability settings.
 
 The project prefers community contributions in roughly this order:
