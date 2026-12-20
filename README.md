@@ -26,8 +26,6 @@ Geomean delta vs. pinned glibc 2.43 across **43 x86-64 CPUs (27 microarchitectur
 | Large scan (`memchr`, 513 B – 16 MiB) | **-4.43%** | 325 / 416 / 44 | 39 / 43 |
 | **Full corpus geomean** | **-3.17%** | **1,590 / 3,130 / 236** | **43 / 43** |
 
-Net of harness loop overhead on Zen 4/5, mixed-trace geomean is `-7%` to `-19%` and long-string paths are `-25%` to `-29%`. Verified bit-for-bit (SHA-256) against glibc 2.43 on 9 unmodified Arch Linux apps via `LD_PRELOAD` (details in [`doc/corpus.md`](doc/corpus.md)).
-
 ## Quick Start
 
 ```sh
