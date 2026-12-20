@@ -9,8 +9,6 @@ Writing fast SIMD kernels is only half the problem. Picking the **right** kernel
 
 Instead of maintaining a brittle tree of hand-tuned `if (family == 6 && model == 0x97)` special cases, `str` learns a **compact `i16` Tikhonov-regularized linear model** from our 43-CPU fleet, embeds **~3.4 KiB of integer weights in `.rodata`**, and solves the exact dispatch table at process startup in microseconds with zero floating-point arithmetic.
 
----
-
 ## Hardware Features — And the Intel `CPUID.04` `l3_sharing` Bug
 
 At startup (`str_dispatch` in [`dispatch.sk`](../dispatch.sk)), we read only architectural CPUID leaves — **no model-number lookup tables** (only microarchitectural facts and the architectural JCC-erratum stepping table):
@@ -41,8 +39,6 @@ Capping `l3_sharing` via `CPUID.1F` / `CPUID.0B` (`intel_pkg_threads()` in [`dis
 - `Pentium G6400`: `sum_lcb` dropped **`+20.5% → +8.88%`** (`max_lcb +5.62%`)
 - `lab1` (`E5-2696-v4`): `max_lcb +0.43%`, `sum_lcb +0.90%`
 
----
-
 ## How the Tikhonov Model Works (`dev/rules.py` → `dispatch.sk`)
 
 For each of the 6 large-buffer families (`copy_no`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr`), the library maintains a **3-regime table** in `str_table`: three kernel pointers `fns[0..2]` and two byte-length cutoffs `cuts[0..1]` (`n <= cuts[0]`, `n <= cuts[1]`, `n > cuts[1]`).
@@ -58,8 +54,6 @@ For each of the 6 large-buffer families (`copy_no`, `copy_of`, `copy_ob`, `fill`
 2. For each family, `tikhonov_solve_regimes()` evaluates `dot(w_i16, feat)` in pure integer math for `k = gen_lo..23`, builds prefix sums, and runs exact `O(n^2)` dynamic programming (`n <= 15`) to pick the globally optimal `<= 3`-regime partition `(m0, m1, m2, c0, c1)`.
 3. Total dispatch table size: **408 bytes** (`str_table`).
 4. **Exact bit-for-bit parity check:** `dev/lab/check_dispatch.py` compiles the actual machine-code `str_dispatch` and tests it against the Python reference model across **3,780 synthetic CPU + cache combinations**, asserting identical pointers and exact boundary cutoffs at every `k = 9..63`.
-
----
 
 ## Lock-Free Hybrid P/E-Core Dispatch (`rdpid`)
 
@@ -101,8 +95,6 @@ inline is_ecore_now() -> bool:
 - **Zero syscalls, works on every OS:** `rdpid` reads the logical CPU ID from `IA32_TSC_AUX` in user space.
 - **Lock-free & migration-safe:** `str_core_kind[256]` is a lazily populated byte cache (`0 = unknown`, `1 = P-core`, `2 = E-core`). `core_kind_slow()` re-checks `rdpid()` after `cpuid(0x1a)` so a thread migrated mid-probe never poisons another core's slot, and a benign concurrent store writes the exact same immutable hardware constant.
 - **Fast path:** **12 instructions, 0 `push`/`pop`**, amortized over `>= 4 KiB` buffers (~0.1% overhead).
-
----
 
 ## Generalization Proof: Leave-One-Architecture-Out CV (43 CPUs / 27 Archs)
 

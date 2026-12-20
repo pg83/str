@@ -11,8 +11,6 @@ A standalone, MIT-licensed x86-64 string and memory library (`memcpy`, `memmove`
 - **3.4 KiB `i16` Tikhonov dispatch model in `.rodata`:** solves exact `<= 3`-regime size-class tables at startup from CPUID and cache geometry (`1.78%` mean leave-one-architecture-out regret across 27 microarchitectures), plus **lock-free `rdpid` P/E-core switching** on hybrid Intel chips.
 - **Drop-in `LD_PRELOAD` shared library (`libstr.so`, 157 KiB):** zero-`TEXTREL` override for 26 libc routines + 4 `_FORTIFY_SOURCE` wrappers.
 
----
-
 ## Performance vs. glibc 2.43
 
 Measured across **43 logical x86-64 hosts (27 microarchitectures, 136 validated runs, 4,956 cells, `z = 2.0`)** on recorded call traces from real Linux applications (`sqlite3`, `xmllint`, `sort`, `bash`, `find`, `brotli`, `zstd`) plus 513 B – 16 MiB size classes under active L3/SMT background load and mandatory read-after-write:
@@ -42,8 +40,6 @@ On live mixed real-program acceptance (`--accept`, 3 runs, net of harness overhe
 - **EPYC 9654 (Zen 4 KVM):** `-11.90%` overall geomean (`-19.47%` mixed trace, `-28.99%` long-string paths).
 - **Unmodified Arch Linux binaries via `LD_PRELOAD=libstr.so`** (`sqlite3`, `sort`, `xmllint`, `xmlwf`, `bash`, `zstd`, `join`, multi-process `pipeline`): **exact SHA-256 output parity** across all 9 workloads, matching glibc wall time within noise (`+0.14%` mean, all `p > 0.17`).
 
----
-
 ## Quick Start
 
 Release builds use the committed [`dev/configs.sk`](dev/configs.sk) — **100% offline, zero network requests**.
@@ -52,7 +48,6 @@ Release builds use the committed [`dev/configs.sk`](dev/configs.sk) — **100% o
 
 ```sh
 ./build -j8 libstr             # -> .build/libstr.a (125 KiB single .o, 0 undefined symbols)
-./build -j8 libstr_wasm2o      # -> .build/wasm2o/libstr.o (pizdos's wasm2o convention)
 ```
 
 Exported C ABI symbols use the `str_` prefix (`str_memcpy`, `str_strlen`, …) for embedding into a static libc without colliding with the host C library.
@@ -78,8 +73,6 @@ python3 -m unittest discover -s dev
 dev/lab/lab.py run --tag t1    # validate, trace, grid, and acceptance on your CPU
 ./build -j8 lab_real           # build Arch chroot + SHA-256 smoke-check 9 real apps
 ```
-
----
 
 ## A Taste of `.sk`
 
@@ -108,8 +101,6 @@ kernel strlen(s: cstr) -> usize:
 
 `load(s) == 0` infers its vector width from `W` and `mask`; `first(...)` lowers to `pmovmskb + tzcnt` on SSE2/AVX2 and to `k`-masks on EVEX; `in_page(s, W)` gates unaligned loads; `tail` is a hard zero-frame contract; and EVEX allocates exclusively from `ymm16..31` / `zmm16..31` so no `vzeroupper` is ever emitted.
 
----
-
 ## Deep Dives
 
 - **[`doc/language.md`](doc/language.md)** — Why a custom DSL (`.sk`) and Python compiler for x86-64 SIMD strings, compiler passes, `verify_codegen`, and syntax reference.
@@ -119,16 +110,12 @@ kernel strlen(s: cstr) -> usize:
 - **[`dev/proof/README.md`](dev/proof/README.md)** — Two-layer SMT verification (SSA IR + symbolic x86-64 ELF execution with Houdini loop induction and mutant refutation).
 - **[`dev/lab/README.md`](dev/lab/README.md)** — Harness usage, retraining `dev/configs.sk` from `dev/lab/fleet.json`, and running `real_bench.py`.
 
----
-
 ## Scope & Limitations
 
-- **x86-64 Linux only** (System V ABI, plus optional `wasm2o` ABI). No ARM64 or Windows support.
+- **x86-64 Linux only** (System V ABI). No ARM64 or Windows support.
 - **26 routines (+ 4 `_FORTIFY_SOURCE` wrappers):** `strdup`/`strndup` (which require `malloc`) and routines such as `strchr`/`strncmp`/`strncpy` are intentionally out of scope for the static archive; under `LD_PRELOAD=libstr.so` they fall through to glibc.
 - **Symbolic proof boundary:** 164 function/bundle targets and 12 derived wrappers are covered by the SMT proof graph; `memmem` and `strstr` (Two-Way algorithm relying on critical factorization) are checked via guard-page native replay rather than symbolic induction.
 - **Static binaries and setuid binaries** ignore `LD_PRELOAD` (standard Linux loader behavior); link `libstr.a` statically for those.
-
----
 
 ## License
 

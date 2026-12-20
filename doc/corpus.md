@@ -16,8 +16,6 @@ That measures almost nothing relevant to real programs:
 
 In `str`, every dispatch decision and every performance claim is grounded in **recorded call traces from real Linux applications**, split into a three-layer workload (`workload.bin`) and cross-checked out-of-lab on unmodified dynamically linked binaries.
 
----
-
 ## Layer 0: Recording Real Applications (`pack_real.py` + `record.so`)
 
 Inside a hermetic Arch Linux chroot (pinned package hashes in [`dev/lab/arch.py`](../dev/lab/arch.py), executed via an unprivileged user-namespace runner `arch_exec`), [`dev/lab/pack_real.py`](../dev/lab/pack_real.py) runs **7 real dynamically linked programs** under `LD_PRELOAD=record.so`:
@@ -35,8 +33,6 @@ Inside a hermetic Arch Linux chroot (pinned package hashes in [`dev/lab/arch.py`
 `record.c` intercepts all 26 functions and records not just lengths, but **call ordering and bursts**, **exact 4 KiB page offsets (`addr & 4095`)**, **virtual page identity** (compacted to dense IDs so page-level locality is preserved), **exact `memmove` overlap deltas (`dst - src`)**, **match/mismatch positions**, and **actual delimiter byte samples** for `strspn`/`strcspn`/`strstr`.
 
 The packed trace is checked into the repo at [`dev/lab/real_calls.bin.xz`](../dev/lab/real_calls.bin.xz) (488 KiB).
-
----
 
 ## The Three-Layer `workload.bin` (`dev/lab/workload.py`)
 
@@ -60,15 +56,11 @@ Six memory-bandwidth families (`copy_no`, `copy_of`, `copy_ob`, `fill`, `cmp`, `
 - Overlapping `copy_of` / `copy_ob` draw overlap distances uniformly in `1 .. n-1`.
 - Each trial processes 16 MiB of total payload per class, so large-buffer throughput is measured honestly across L1 → L2 → L3 → DRAM transitions.
 
----
-
 ## Why `workload.py` Validates Every Single Call Record
 
 Early in development, a struct-field mismatch between `workload.py` and `bench.c` put the first object's pool offset in the field `bench.c` read as `n` (limit). As a result, **55% of all calls** — every `strlen`, `strcmp`, `memcmp`, `memchr`, `strspn`, and `strcspn` — silently operated on offset 0 of the pool instead of their own objects. Because both `libstr` and `glibc` computed the exact same answer on those wrong inputs, the output-digest validation passed with zero errors.
 
 To make that class of bug impossible, `workload.py` now validates every generated record call-by-call against its primitive's semantic contract before writing `workload.bin` (verifying string NUL termination at the recorded length, buffer containment inside source/destination pools, `strspn` span parity, `strsep` writable targets, and overlap invariants).
-
----
 
 ## Out-of-Lab Verification on Unmodified Binaries (`real_bench.py`)
 

@@ -4,8 +4,6 @@ Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 43 CPUs
 
 [`dev/lab/bench.c`](../dev/lab/bench.c) and [`dev/lab/objective.py`](../dev/lab/objective.py) were built to systematically close each of those traps.
 
----
-
 ## Trap 1: Benchmarking on an Idle Machine Lies About L3, `rep movsb`, and NT Stores
 
 On an idle 16-core machine running a single-threaded benchmark:
@@ -27,16 +25,12 @@ PB phase=all cpu=0 measured_ppm=974005 sibling_ppm=926397 loaders_ppm=925938 sto
 
 Any remote probe with `mean_stolen > 0.30` is automatically rejected before it can enter the fleet. On Vast.ai we exclusively rent `--full-only` (`>= 90%` of host cores) dedicated instances, where `mean_stolen` sits at `0.04–0.09`.
 
----
-
 ## Trap 2: Store-Buffer Cheating on `memset` / `memcpy`
 
 A naive benchmark timing `memset(dst, c, n)` in a loop measures how fast the core can stuff writes into the store buffer / line-fill buffers — not when the bytes actually become visible in L2/L3/DRAM. On modern Intel and AMD cores, `rep stosb` and non-temporal stores can look 20–40% faster than they really are if nobody ever reads the written buffer back.
 
 **How `bench.c` fixes it:**
 After writing to `dst`, the harness performs a **mandatory read-after-write consumption pass** over the destination lines (with a data dependency into an unoptimized sink) and subtracts the exact measured stand/overhead cost (`stand_ns` — the identical loop running a `noop` stub) when computing net ratios for small calls.
-
----
 
 ## Trap 3: Comparing Against the Wrong Baseline or Stale Binaries
 
@@ -48,8 +42,6 @@ When you collect measurements across 43 heterogeneous machines over weeks, it is
 2. **Machine-code SHA-256 signatures (`dev/lab/sigs.py`):** Every probe binary embeds SHA-256 hashes of the actual emitted x86-64 machine bytes of **all 286 of our kernels, 3 CPUID/dispatch functions, and all 75 glibc IFUNC targets** extracted from `libstr.a` and `libc.a` (`ours_sig`, `glibc_sig`, `code_sig`), plus `workload_sig`. `dev/rules.py` refuses to train on any file whose `ours_sig` or `workload_sig` does not match the current build.
 3. **Zero-tolerance correctness gate (`--validate`):** Before any timing runs, the probe executes every candidate kernel the host CPU can run across the entire validation suite and compares the full output digest against glibc (`V done bad=0`). Any nonzero `bad` aborts the run.
 
----
-
 ## Trap 4: False Positives Across 120+ Slots
 
 Testing 5–12 candidate kernels across ~120 slots on 43 machines means **thousands of pairwise comparisons**. A naive `p < 0.05` t-test produces hundreds of bogus "wins" purely from noise and thermal drift.
@@ -60,8 +52,6 @@ Testing 5–12 candidate kernels across ~120 slots on 43 machines means **thousa
 - **Adaptive sequential testing:** Every comparison runs in stages (`30 → 46 → 70 → 106 → 120` paired trials), stopping early only when a candidate crosses a **Holm–Bonferroni family-wise error-rate threshold** (`alpha_ppm`), and otherwise spending extra trials on tight races.
 - **Overdispersed WLS across repeated runs (`dev/lab/objective.py`):** Independent runs on the same machine (`2–12` runs per host) are pooled in log-time space using weighted least squares with between-run overdispersion (`tau^2`), so run-to-run microarchitectural jitter (address randomization, page coloring, turbo state) widens the standard error honestly instead of being averaged away.
 - **Conservative Lower Confidence Bounds (`z = 2.0`):** Both our audit (`max_lcb`, `sum_lcb`) and our `Win / Tie / Loss` counts require a full `2σ` margin before calling a slot faster or slower than glibc.
-
----
 
 ## The 43-CPU Fleet (`dev/lab/fleet.json`)
 

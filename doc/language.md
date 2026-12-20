@@ -7,8 +7,6 @@ Every C library eventually faces the same choice for `memcpy`, `strlen`, `memchr
 
 `str` takes a third path: **3,686 lines of a domain-specific kernel language (`.sk`) compiled directly to a single 125 KiB x86-64 ELF object by a self-contained Python compiler** (`dev/strcc.py` + `dev/opt/`). There is no `cc`, no `as`, no `ld`, and no LLVM in the library build path.
 
----
-
 ## One Implementation, Five ISAs, Two Formal Specs
 
 Here is the core of [`strlen.sk`](../strlen.sk) — 120 lines total for `strlen`, `strnlen`, `strlen_tail`, `strnlen_large`, and both formal `@spec` reference definitions across SSE2, AVX2, EVEX-256, and EVEX-512 (plus JCC-padded twins):
@@ -71,8 +69,6 @@ Every construct in those 40 lines exists specifically for SIMD string code:
 - **Expression-oriented control flow (`if`/`when`/`where` on the RHS):** Binding values directly from branches (for example `s = if p = src: p else if p = *last: p else: return null` in [`strtok.sk`](../strtok.sk)) acts as an explicit, type-checked SSA merge — impossible to leave uninitialized or forget a null check.
 - **Co-located `spec` definitions:** The compiler's own `--prove` pass proves IR equivalence directly against the `spec` function sitting five lines above the SIMD kernel (`141 Q.E.D.` with Bitwuzla).
 
----
-
 ## Static Pointer Capability & Refinement Checking (`dev/opt/caps.py`)
 
 String kernels walk right up to unmapped page boundaries (`4096B`). A single unaligned 32-byte load crossing a page end is a latent SIGSEGV on strings ending near the top of a heap allocation.
@@ -89,8 +85,6 @@ String kernels walk right up to unmapped page boundaries (`4096B`). A single una
 | `aligned(p, N)` | `(usize(p) & (N - 1)) == 0` — enables `load_aligned` and aligned-load promotion |
 
 In `page_zero` above, `load(s)` is only accepted inside the `if in_page(s, W):` branch; the fallback aligns down to a `W`-byte boundary (which can never cross a 4 KiB page) and masks off leading bytes with `.after(usize(s) & (W - 1))`. Beyond the static checker, the IR prover formally verifies **28 page-safety obligations** in QF_ABV SMT across every vector load.
-
----
 
 ## What the Compiler Knows About x86-64 Silicon
 
@@ -117,8 +111,6 @@ Writing a small, focused compiler (~21.8k lines of Python including full x86-64 
      0 jcc crossings, 0 clobber/align violations)
    libstr.o: 303 functions in one .text, 29 names exported
    ```
-
----
 
 ## Quick Syntax Reference
 
