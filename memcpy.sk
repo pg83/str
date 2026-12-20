@@ -87,10 +87,12 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
                             prefetcht0(sp + 4480)
                             prefetcht0(sp + 4544)
 
-                        p0 = load<pack4>(sp)
-                        p1 = load<pack4>(sp + 4096)
-                        stream(dp, p0)
-                        stream(dp + 4096, p1)
+                        where span(sp, 4096 + pack4.BYTES):
+                            p0 = load<pack4>(sp)
+                            p1 = load<pack4>(sp + 4096)
+                            stream(dp, p0)
+                            stream(dp + 4096, p1)
+
                         sp += pack4.BYTES
                         dp += pack4.BYTES
                         j -= 1
@@ -100,7 +102,7 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
                     dp += 4096
 
         @unroll(1)
-        while dp < end step dp += pack4.BYTES, sp += pack4.BYTES:
+        while dp < end step dp += pack4.BYTES, sp += pack4.BYTES where span(sp, pack4.BYTES):
             stream(dp, load<pack4>(sp))
 
         sfence()

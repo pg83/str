@@ -142,13 +142,16 @@ def parse_number(token):
     return val, T.integer_type(digits, val), True
 
 
-def coerce_untyped(expr, target_ty):
+def coerce_untyped(expr, target_ty, explicit=False):
     """Coerce a polymorphic untyped integer literal to target_ty if possible."""
     if not expr.untyped or target_ty.kind != 'int':
         return expr
     if expr.kind == 'int':
-        return Expr('int', target_ty, expr.token, value=T.convert_integer(expr.value, target_ty))
-    return cast(expr, target_ty)
+        val = T.convert_integer(expr.value, target_ty)
+        if not explicit and not target_ty.is_bool and val != expr.value:
+            expr.token.error('integer literal %d does not fit in %s (use explicit %s(...))' % (expr.value, target_ty, target_ty))
+        return Expr('int', target_ty, expr.token, value=val)
+    return cast(expr, target_ty, explicit=explicit)
 
 
 def builtin_expr(name, tok, args):
@@ -964,7 +967,7 @@ class SKParser:
                 guard = None
                 if self.take('('):
                     if self.token.kind == 'string':
-                        cname = literal(self.token.text, self.token).decode()
+                        cname = literal(self.token).decode()
                         self.i += 1
                     else:
                         cname = self.ident().text
@@ -1976,7 +1979,9 @@ class SKParser:
                 self.hm.constrain_assign(d.type, rhs.type, op_tok)
                 exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, rhs)))
             else:
-                exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, cast(rhs, d.type.plain))))
+                if d.type.plain.kind == 'int':
+                    cast(coerce_untyped(delta, d.type.plain), d.type.plain)
+                exprs.append(Expr('compound_assign', d.type.plain, op_tok, (vref, cast(rhs, d.type.plain, explicit=True))))
         return steps, exprs
 
     def _combine_step_exprs(self, tok, exprs):
@@ -3667,6 +3672,8 @@ class SKParser:
             elif self.hm is None and untyped and key in self.hm_solved:
                 solved_ty = self.hm_solved[key].plain
                 if solved_ty.kind == 'int':
+                    if not solved_ty.is_bool and T.convert_integer(val, solved_ty) != val:
+                        t.error('integer literal %d does not fit in %s (use explicit %s(...))' % (val, solved_ty, solved_ty))
                     lhs = Expr('int', solved_ty, t, value=val, untyped=False)
                 else:
                     lhs = Expr('int', ty, t, value=val, untyped=True)
@@ -3797,7 +3804,7 @@ class SKParser:
             args = self.arg_list()
             if len(args) != 1:
                 t.error('%s(...) cast expects 1 argument' % t.text)
-            lhs = Expr('cast', self.types[t.text], t, (args[0],)) if self.hm is not None else cast(coerce_untyped(args[0], self.types[t.text]), self.types[t.text], explicit=True)
+            lhs = Expr('cast', self.types[t.text], t, (args[0],)) if self.hm is not None else cast(coerce_untyped(args[0], self.types[t.text], explicit=True), self.types[t.text], explicit=True)
         elif t.text in self.types and self.types[t.text].kind == 'pack' and self.token.text == '(':
             pty = self.types[t.text]
             args = self.arg_list()
@@ -3971,8 +3978,10 @@ class SKParser:
         if op.text in _ASSIGN:
             self.modifiable(lhs)
             if op.text != '=':
+                if op.text not in ('<<=', '>>=') and lhs.type.plain.kind == 'int':
+                    cast(coerce_untyped(rhs, lhs.type.plain), lhs.type.plain)
                 rhs = self.binary(replace(op, text=op.text[:-1]), lhs, rhs)
-                return Expr('compound_assign', lhs.type.plain, op, (lhs, cast(coerce_untyped(rhs, lhs.type.plain), lhs.type.plain)))
+                return Expr('compound_assign', lhs.type.plain, op, (lhs, cast(coerce_untyped(rhs, lhs.type.plain), lhs.type.plain, explicit=True)))
             return Expr('assign', lhs.type.plain, op, (lhs, cast(coerce_untyped(rhs, lhs.type.plain), lhs.type.plain)))
         lhs, rhs = decay(lhs), decay(rhs)
         a, b = lhs.type.plain, rhs.type.plain

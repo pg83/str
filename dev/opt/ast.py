@@ -108,6 +108,17 @@ def cast(expr, type_, explicit=False):
     source = expr.type.decay()
     if source == type_:
         return decay(expr)
+    if (
+        not explicit
+        and source.kind == 'int'
+        and type_.kind == 'int'
+        and not type_.is_bool
+        and not source.is_bool
+        and source.bits > type_.bits
+    ):
+        val = const(expr)
+        if val is None or T.convert_integer(val, type_) != val:
+            expr.token.error('implicit narrowing conversion from %s to %s (use explicit %s(...))' % (source, type_, type_))
     ok = source.kind == type_.kind == 'int' or T.compatible(source, type_)
     if source.kind == 'mask' and type_.kind == 'int' or source.kind == 'int' and type_.kind == 'mask':
         ok = True

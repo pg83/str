@@ -2068,6 +2068,80 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
             pipeline.optimize(m_chain)
             self.assertTrue(any('chain_top' in fn.name for fn in m_chain.functions.values()))
 
+    def test_frontend_and_caps_cleanup_regressions(self):
+        from opt import lang as opt_lang, source as opt_source
+
+        # 1. @export_c("custom_name") string literal must not crash literal().
+        exp_src = """@export_c("custom_c_sym")
+export fn my_fn(x: u32) -> u32:
+    return x + 1
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'exp.sk'
+            p.write_text(exp_src)
+            tu = opt_lang.parse_file(p, isa='sse2')
+            fn = next(d for d in tu.functions if d.name == 'custom_c_sym')
+            self.assertEqual(fn.attrs['export_c'], ('custom_c_sym', None))
+
+        # 2. Positive cases: constant-stride loop preserves alignment, in-range const & u8 |= u8 allowed.
+        align_helper = 'inline align_down(p: *u8, a: usize) -> *u8:\n    return (*u8)(usize(p) & ~(a - 1))\n'
+        ok_src = align_helper + """fn ok_cases(s: *u8, n: usize) -> u8:
+    a = align_down(s, 16)
+    acc: u8 = 255
+    b: u8 = 1
+    acc |= b
+    cnt: u32 = u32(n)
+    while cnt > 0:
+        v = load_aligned<v16>(a)
+        a += 16
+        cnt -= 1
+        if v.movemask():
+            break
+    return acc
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'ok.sk'
+            p.write_text(ok_src)
+            tu = opt_lang.parse_file(p, isa='sse2')
+            self.assertTrue(any('ok_cases' in d.name for d in tu.functions))
+
+        # 3. Negative cases for caps.py and implicit narrowing integer conversions.
+        neg_cases = [
+            ('nullable_plus_zero',
+             'fn f(p: ?*u8) -> u8:\n    q = p + 0\n    return *q\n',
+             'nullable pointer'),
+            ('address_in_where_invalidates',
+             align_helper + 'fn touch(pp: *mut *u8):\n    return\nfn f(s: *u8) -> u32:\n    a = align_down(s, 16)\n    where in_page(a, 16):\n        touch(&a)\n    return load_aligned<v16>(a).movemask()\n',
+             'load_aligned requires 16-byte alignment'),
+            ('while_unaligned_stride_invalidates',
+             align_helper + 'fn f(s: *u8, n: usize) -> u32:\n    a = align_down(s, 16)\n    i = n\n    while i > 0:\n        v = load_aligned<v16>(a)\n        a += 1\n        i -= 1\n        if v.movemask():\n            return 1\n    return 0\n',
+             'load_aligned requires 16-byte alignment'),
+            ('while_post_loop_invalidated',
+             align_helper + 'fn f(s: *u8, n: usize) -> u32:\n    a = align_down(s, 16)\n    i = n\n    while i > 0:\n        a += 1\n        i -= 1\n    return load_aligned<v16>(a).movemask()\n',
+             'load_aligned requires 16-byte alignment'),
+            ('narrow_init',
+             'fn f(n: usize) -> u32:\n    x: u32 = n\n    return x\n',
+             'implicit narrowing conversion'),
+            ('narrow_return',
+             'fn f(n: usize) -> u32:\n    return n\n',
+             'implicit narrowing conversion'),
+            ('narrow_call_arg',
+             'fn g(x: u32) -> u32:\n    return x\nfn f(n: usize) -> u32:\n    return g(n)\n',
+             'implicit narrowing conversion'),
+            ('narrow_compound_assign',
+             'fn f(x: u32, n: usize) -> u32:\n    r = x\n    r += n\n    return r\n',
+             'implicit narrowing conversion'),
+            ('narrow_oob_const',
+             'fn f() -> u8:\n    x: u8 = 300\n    return x\n',
+             'does not fit in u8'),
+        ]
+        for case, bad_src, pat in neg_cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / (case + '.sk')
+                p.write_text(bad_src)
+                with self.assertRaisesRegex(opt_source.Error, pat):
+                    opt_lang.parse_file(p, isa='sse2')
+
 
 class SandboxProbeTest(unittest.TestCase):
     def test_epyc_memory_request_accounts_for_visible_workers(self):

@@ -602,7 +602,7 @@ class CapabilityChecker:
         return PtrFact(
             kind=pf.kind, base=pf.base, off=new_off, limit=pf.limit,
             align=new_align, page=new_page, writable=pf.writable,
-            nullable=False if delta is not None else pf.nullable,
+            nullable=pf.nullable,
             cstr_live=cstr_live,
             same_page_base=pf.same_page_base if (delta is not None and delta.is_const and delta.c == 0) else None,
         )
@@ -1325,51 +1325,7 @@ class CapabilityChecker:
                 env.reachable = False
             else:
                 modified = self._assigned_vars(body)
-                if modified:
-                    for name in modified:
-                        if name in env.ptrs:
-                            pf = env.ptrs[name]
-                            ipf = inner_env.ptrs.get(name)
-                            env.ptrs[name] = PtrFact(
-                                kind=pf.kind,
-                                limit=LinExpr.const(1) if pf.kind == 'ptr' else None,
-                                writable=pf.writable,
-                                nullable=ipf.nullable if ipf is not None else pf.nullable,
-                            )
-                        elif name in inner_env.ptrs:
-                            ipf = inner_env.ptrs[name]
-                            env.ptrs[name] = PtrFact(
-                                kind=ipf.kind,
-                                limit=LinExpr.const(1) if ipf.kind == 'ptr' else None,
-                                writable=ipf.writable,
-                                nullable=ipf.nullable,
-                            )
-                        env.scalars.pop(name, None)
-                        env.diffs.invalidate(name)
-                        env.page_left_vars.pop(name, None)
-                        env.align_skews.pop(name, None)
-                        env.page_limits.pop(name, None)
-                        env.mask_covers.pop(name, None)
-                    env.scalars = {
-                        k2: v2 for k2, v2 in env.scalars.items()
-                        if not any(t in modified for t, _ in v2.terms)
-                    }
-                    env.ptrs = {
-                        k2: replace(
-                            pf,
-                            off=None if (pf.off is not None and any(t in modified for t, _ in pf.off.terms)) else pf.off,
-                            limit=None if (pf.limit is not None and any(t in modified for t, _ in pf.limit.terms)) else pf.limit,
-                        )
-                        for k2, pf in env.ptrs.items()
-                    }
-                    env.expr_pages = {
-                        (b, o): v2 for (b, o), v2 in env.expr_pages.items()
-                        if b not in modified and not (o is not None and any(t in modified for t, _ in o.terms))
-                    }
-                    env.expr_aligns = {
-                        (b, o): v2 for (b, o), v2 in env.expr_aligns.items()
-                        if b not in modified and not (o is not None and any(t in modified for t, _ in o.terms))
-                    }
+                self._invalidate_modified(env, modified, inner_env=inner_env)
         elif k == 'if':
             cond, yes, no = s.args
             self._check_expr(cond, env)
@@ -1394,7 +1350,14 @@ class CapabilityChecker:
                 self._check_stmt(init, env)
             meta = s.value if isinstance(s.value, dict) else {}
             step_vars = meta.get('step_vars', ())
+            step_names = {d.name for d, _, _ in step_vars}
+            init_names = {d.name for d in init.value} if (init is not None and init.kind == 'decl') else set()
+            loop_strides = self._assigned_var_strides(body)
+            if step is not None:
+                self._merge_strides(loop_strides, self._assigned_var_strides(step))
+            non_step_mod = set(loop_strides) - step_names - init_names
             body_env = env.copy()
+            self._invalidate_modified(body_env, non_step_mod, strides=loop_strides)
             # For standard `for i in lo..hi:` loops, `i` varies from `lo` upward.
             if not step_vars and init is not None and init.kind == 'decl':
                 for d in init.value:
@@ -1415,6 +1378,10 @@ class CapabilityChecker:
             if cond is None:
                 env.reachable = False
             else:
+                self._invalidate_modified(env, non_step_mod, strides=loop_strides)
+                if step_vars:
+                    self._enter_step_vars(env, step_vars)
+                    env.frozen = env.frozen - step_names
                 # Apply negation of loop condition on exit.
                 self._apply_cond(env, cond, False)
                 if 'until_aligned' in meta and meta['until_aligned'] is not None:
@@ -1424,7 +1391,10 @@ class CapabilityChecker:
                         env.ptrs[pname] = replace(pf, align=max(pf.align, al), page=max(pf.page, min(al, 4096)))
         elif k == 'while':
             cond, body = s.args
+            loop_strides = self._assigned_var_strides(body)
+            loop_mod = set(loop_strides)
             body_env = env.copy()
+            self._invalidate_modified(body_env, loop_mod, strides=loop_strides)
             if cond is not None:
                 self._check_expr(cond, body_env)
                 self._apply_cond(body_env, cond, True)
@@ -1432,16 +1402,25 @@ class CapabilityChecker:
             if cond is None:
                 env.reachable = False
             else:
+                self._invalidate_modified(env, loop_mod, strides=loop_strides)
                 self._apply_cond(env, cond, False)
         elif k == 'do':
             body, cond, *_ = s.args
             meta = s.value if isinstance(s.value, dict) else {}
             step_vars = meta.get('step_vars', ())
+            step_names = {d.name for d, _, _ in step_vars}
+            loop_strides = self._assigned_var_strides(body)
+            loop_mod = set(loop_strides) - step_names
             body_env = env.copy()
+            self._invalidate_modified(body_env, loop_mod, strides=loop_strides)
             if step_vars:
                 self._enter_step_vars(body_env, step_vars)
             self._check_stmt(body, body_env)
             self._check_expr(cond, body_env)
+            self._invalidate_modified(env, loop_mod, strides=loop_strides)
+            if step_vars:
+                self._enter_step_vars(env, step_vars)
+                env.frozen = env.frozen - step_names
             self._apply_cond(env, cond, False)
         elif k in ('break', 'continue', 'goto'):
             env.reachable = False
@@ -1450,30 +1429,126 @@ class CapabilityChecker:
             self._check_stmt(s.args[0], env)
 
     @staticmethod
-    def _assigned_vars(root):
+    def _merge_strides(dst, src):
+        for name, st in src.items():
+            if name not in dst:
+                dst[name] = st
+            elif dst[name] is None or st is None:
+                dst[name] = None
+            else:
+                dst[name] = _gcd_pow2(dst[name], st)
+
+    @staticmethod
+    def _invalidate_modified(env, modified, inner_env=None, strides=None):
+        """Widen/invalidate facts for outer variables modified inside a block or loop."""
+        if not modified:
+            return
+        for name in modified:
+            if name in env.ptrs:
+                pf = env.ptrs[name]
+                ipf = inner_env.ptrs.get(name) if inner_env is not None else None
+                st = strides.get(name) if strides is not None else None
+                new_align = _gcd_pow2(pf.align, st) if (st is not None and st > 0) else 1
+                new_page = min(new_align, 4096) if new_align >= 16 else 0
+                env.ptrs[name] = PtrFact(
+                    kind=pf.kind,
+                    limit=LinExpr.const(1) if pf.kind == 'ptr' else None,
+                    align=new_align,
+                    page=new_page,
+                    writable=pf.writable,
+                    nullable=ipf.nullable if ipf is not None else pf.nullable,
+                )
+            elif inner_env is not None and name in inner_env.ptrs:
+                ipf = inner_env.ptrs[name]
+                env.ptrs[name] = PtrFact(
+                    kind=ipf.kind,
+                    limit=LinExpr.const(1) if ipf.kind == 'ptr' else None,
+                    writable=ipf.writable,
+                    nullable=ipf.nullable,
+                )
+            env.scalars.pop(name, None)
+            env.diffs.invalidate(name)
+            env.page_left_vars.pop(name, None)
+            env.align_skews.pop(name, None)
+            env.page_limits.pop(name, None)
+            env.mask_covers.pop(name, None)
+        env.scalars = {
+            k2: v2 for k2, v2 in env.scalars.items()
+            if not any(t in modified for t, _ in v2.terms)
+        }
+        env.ptrs = {
+            k2: replace(
+                pf,
+                off=None if (pf.off is not None and any(t in modified for t, _ in pf.off.terms)) else pf.off,
+                limit=None if (pf.limit is not None and any(t in modified for t, _ in pf.limit.terms)) else pf.limit,
+            )
+            for k2, pf in env.ptrs.items()
+        }
+        env.expr_pages = {
+            (b, o): v2 for (b, o), v2 in env.expr_pages.items()
+            if b not in modified and not (o is not None and any(t in modified for t, _ in o.terms))
+        }
+        env.expr_aligns = {
+            (b, o): v2 for (b, o), v2 in env.expr_aligns.items()
+            if b not in modified and not (o is not None and any(t in modified for t, _ in o.terms))
+        }
+
+    @classmethod
+    def _assigned_vars(cls, root):
         """Return names of outer variables modified or address-taken inside root."""
+        return set(cls._assigned_var_strides(root))
+
+    @staticmethod
+    def _assigned_var_strides(root):
+        """Return {name: pow2_stride_gcd | None} for outer variables modified inside root.
+
+        If every modification to `name` is `name += C` or `name -= C` with constant C,
+        its value is the power-of-2 stride preserved (e.g. 16 for `a += 16`); otherwise None.
+        """
         local_decls = set()
-        modified = set()
+        strides = {}
+
+        def record(name, stride):
+            if name not in strides:
+                strides[name] = stride
+            elif strides[name] is None or stride is None:
+                strides[name] = None
+            else:
+                strides[name] = _gcd_pow2(strides[name], stride)
 
         def walk_expr(e):
             if e is None:
                 return
             if e.kind in ('assign', 'compound_assign'):
-                lhs = e.args[0]
+                lhs, rhs = e.args
                 if lhs.kind == 'var' and lhs.value not in local_decls:
-                    modified.add(lhs.value.name)
+                    st = None
+                    r = rhs
+                    while r is not None and r.kind in ('cast', 'decay', 'pin'):
+                        r = r.args[0]
+                    if r is not None and r.kind == 'binary' and r.value in ('+', '-'):
+                        ra, rb = r.args
+                        while ra is not None and ra.kind in ('cast', 'decay', 'pin'):
+                            ra = ra.args[0]
+                        dc = const(rb)
+                        if ra is not None and ra.kind == 'var' and ra.value == lhs.value and dc is not None:
+                            esz = lhs.type.base.size if lhs.type.plain.kind == 'ptr' else 1
+                            step = abs(dc) * esz
+                            st = 4096 if step == 0 else (step & -step)
+                    record(lhs.value.name, st)
             elif e.kind == 'tuple_assign':
                 for item in e.args[0].args:
                     if item.kind == 'var' and item.value not in local_decls:
-                        modified.add(item.value.name)
+                        record(item.value.name, None)
             elif e.kind == 'incdec':
                 arg = e.args[0]
                 if arg.kind == 'var' and arg.value not in local_decls:
-                    modified.add(arg.value.name)
-            elif e.kind == 'unary' and e.value == '&':
+                    esz = arg.type.base.size if arg.type.plain.kind == 'ptr' else 1
+                    record(arg.value.name, esz & -esz)
+            elif e.kind == 'address':
                 arg = e.args[0]
                 if arg.kind == 'var' and arg.value not in local_decls:
-                    modified.add(arg.value.name)
+                    record(arg.value.name, None)
             for a in e.args:
                 if isinstance(a, Expr):
                     walk_expr(a)
@@ -1500,4 +1575,4 @@ class CapabilityChecker:
                     walk_expr(a)
 
         walk_stmt(root)
-        return modified
+        return strides
