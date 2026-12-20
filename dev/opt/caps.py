@@ -9,7 +9,6 @@ Enforces static memory-safety invariants before IR lowering (zero runtime cost):
   - C-string liveness (cstr / cstr[..n]) across NUL-check masks
   - Step-loop induction-variable immutability and post-loop alignment narrowing
 """
-import math
 from dataclasses import dataclass, field, replace
 
 from .ast import Expr, Stmt, const
@@ -1579,11 +1578,6 @@ class CapabilityChecker:
                 for item in e.args[0].args:
                     if item.kind == 'var' and item.value not in local_decls:
                         record(item.value.name, None)
-            elif e.kind == 'incdec':
-                arg = e.args[0]
-                if arg.kind == 'var' and arg.value not in local_decls:
-                    esz = arg.type.base.size if (arg.type.plain.kind == 'ptr' and arg.type.base.kind not in ('void', 'function')) else 1
-                    record(arg.value.name, esz & -esz)
             elif e.kind == 'address':
                 arg = e.args[0]
                 if arg.kind == 'var' and arg.value not in local_decls:

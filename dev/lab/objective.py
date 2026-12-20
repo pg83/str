@@ -117,11 +117,6 @@ def load_kernel_sigs(root, sigs_path=None):
     return manifest
 
 
-def compute_code_sig(root, sigs_path=None):
-    """Machine-code signature of all kernels (ours + glibc if sysroot present)."""
-    return load_kernel_sigs(root, sigs_path=sigs_path)['code_sig']
-
-
 def l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1):
     """Matches l3_share_kb_of() in dispatch.sk bit-for-bit."""
     kb = int(l3_kb)

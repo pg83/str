@@ -1,15 +1,14 @@
-import json
 import re
 import struct
 from pathlib import Path
 
 from . import asm, mangle, mir
-from .codegen import compile_function, prepare_function, finish_function
-from .cvp import SIGNED, bound, learn_cond
+from .codegen import prepare_function, finish_function
+from .cvp import learn_cond
 from .elfout import write_archive, write_object
 from .facts import Facts
 from .frame import always_cleans_ymm
-from .ir import Dominators, Function, INVERT
+from .ir import Dominators, Function
 from .module import Module
 from .objmodel import Object, Reloc, Section, Symbol
 from .pipeline import cleanup, optimize

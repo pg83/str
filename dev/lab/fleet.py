@@ -20,7 +20,6 @@ import os
 import re
 import shutil
 import ssl
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -34,7 +33,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 MANIFEST = HERE / 'fleet.json'
 FLEET_CACHE = ROOT / '.build/fleet_cache'
-LEGACY_FLEET_DIR = HERE / 'fleet'
 DEFAULT_UPLOAD_URL = os.environ.get('STR_VIEW_UPLOAD_URL', 'https://upload.view.lab.mesh/api/artifacts')
 
 SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
@@ -89,7 +87,6 @@ def _local_candidates(name, extra_dirs=()):
     for d in extra_dirs:
         cands.append(Path(d) / name)
     cands.append(FLEET_CACHE / name)
-    cands.append(LEGACY_FLEET_DIR / name)
     return cands
 
 

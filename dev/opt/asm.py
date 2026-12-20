@@ -1,6 +1,6 @@
 import encode
 
-from .mir import Reg, Imm, Mem, Label, Sym, FLAGS, name as reg_name
+from .mir import Reg, Imm, Mem, Label, Sym, name as reg_name
 
 NOPS = {1: '90', 2: '6690', 3: '0f1f00', 4: '0f1f4000', 5: '0f1f440000', 6: '660f1f440000', 7: '0f1f8000000000',
         8: '0f1f840000000000', 9: '660f1f840000000000', 10: '662e0f1f840000000000', 11: '66662e0f1f840000000000',

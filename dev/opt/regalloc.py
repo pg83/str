@@ -1,5 +1,5 @@
 from . import mir
-from .mir import Reg, Mem, Imm, Ins, VReg, GPR, VEC, MASK, FLAGS, FLAG_WRITERS, bank
+from .mir import Reg, Mem, Imm, Ins, VReg, VEC, MASK, FLAGS, FLAG_WRITERS, bank
 
 
 def liveness(mf):

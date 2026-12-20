@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tikhonov-regularized runtime dispatch solver for dev/lab/fleet/.
+"""Tikhonov-regularized runtime dispatch solver for the measured CPU fleet (dev/lab/fleet.json).
 
 Invoked automatically by ./build to produce .build/configs.sk.
 
@@ -1344,7 +1344,7 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None, sigs_path=None):
 
 
 def load_runs(root=ROOT, fleet_dir=None, fleet_files=None):
-    """Load fleet Runs from explicit files, explicit directory, manifest (dev/lab/fleet.json), or dev/lab/fleet/."""
+    """Load fleet Runs from explicit files, explicit directory, or manifest (dev/lab/fleet.json)."""
     root = Path(root).resolve()
     if fleet_files is not None:
         return objective.load_fleet_files(fleet_files, label='fleet-files')

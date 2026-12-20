@@ -1,7 +1,7 @@
 from . import ir, mir
 from .facts import Facts, may_alias_write
-from .ir import I1, I8, I16, I32, I64, PTR, INVERT, SWAP
-from .mir import (MFunction, Ins, Reg, Imm, Mem, Label, Sym, VReg, FLAGS, VEC, MASK, FLAG_WRITERS, ZERO_FLAG)
+from .ir import I1, I64, SWAP
+from .mir import (MFunction, Ins, Reg, Imm, Mem, Label, Sym, FLAGS, VEC, MASK, FLAG_WRITERS, ZERO_FLAG)
 from .profile import normalize as normalize_profile
 
 CC_OF = {'eq': 'e', 'ne': 'ne', 'ult': 'b', 'ule': 'be', 'ugt': 'a', 'uge': 'ae', 'slt': 'l', 'sle': 'le', 'sgt': 'g', 'sge': 'ge'}
@@ -1660,7 +1660,7 @@ class ISel:
                 reasons.append('return value differs from call result')
             if self.stack_escapes:
                 reasons.append('function has escaping stack slot')
-            raise ValueError('%s: @tail call in %s could not be lowered to tail jump (%s)' % (
+            raise ValueError('%s: tail call in %s could not be lowered to tail jump (%s)' % (
                 op.attrs['must_tail'], self.fn.name, '; '.join(reasons) or 'unknown'))
         if callee.op.kind == 'sym':
             target = Sym(callee.op.attrs['name'])

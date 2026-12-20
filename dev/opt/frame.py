@@ -1,5 +1,5 @@
 from . import mir
-from .mir import Reg, Mem, Imm, Ins, Sym, Label, VEC
+from .mir import Reg, Mem, Imm, Ins, Sym, Label
 
 RED_ZONE = 128
 

@@ -33,7 +33,6 @@ sys.path.insert(0, str(ROOT / 'dev'))
 sys.path.insert(0, str(HERE))
 
 import lab as labmod  # noqa: E402
-import objective  # noqa: E402
 import rules  # noqa: E402
 import run as runmod  # noqa: E402
 

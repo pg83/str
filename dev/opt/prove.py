@@ -16,7 +16,6 @@ Supports external SMT-LIB2 solvers (bitwuzla, z3, and hermetic Arch chroot z3
 via .build/lab/arch_exec) as well as a zero-dependency pure-Python bit-blasting
 CDCL QF_BV solver fallback.
 """
-from collections import deque
 import glob
 from pathlib import Path
 import shutil
@@ -27,8 +26,8 @@ import time
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 32768))
 
 from . import mangle
-from .ir import Dominators, I1, I8, I16, I32, I64, PTR, VOID, find_loops, int_ty
-from .library import ISA_UNITS, UNITS, copy_function, dedup_isa_modules, unit_source
+from .ir import Dominators, I1, VOID, find_loops
+from .library import UNITS, copy_function, dedup_isa_modules, unit_source
 from .module import Module
 from .pipeline import optimize
 from .ssa import mem2reg, sroa

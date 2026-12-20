@@ -1,5 +1,3 @@
-from .ir import Op
-
 INLINE_COST = 150
 STATIC_COST = 60
 EXTERN_COST = 30
@@ -115,7 +113,7 @@ def inline_calls(module, fn, callers_left):
                 callee = callee_of(op, module)
                 if op.attrs.get('must_tail'):
                     if callee is not None and callee.attrs.get('always_inline'):
-                        raise ValueError('%s: @tail call to @inline function %s' % (op.attrs['must_tail'], callee.name))
+                        raise ValueError('%s: tail call to inline function %s' % (op.attrs['must_tail'], callee.name))
                     continue
                 if callee is None or callee is fn or callee.attrs.get('noinline') or not callee.blocks:
                     continue

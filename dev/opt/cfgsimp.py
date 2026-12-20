@@ -1,4 +1,4 @@
-from .ir import Op, Dominators, I1, INVERT
+from .ir import Dominators, INVERT
 from .common import fold_conditions, hoist_common
 from .cvp import bound
 from .facts import Facts

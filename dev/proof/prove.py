@@ -68,12 +68,6 @@ class Counterexample(Exception):
     pass
 
 
-class Restart(Exception):
-
-    def __init__(self, head, names):
-        self.head, self.names = head, names
-
-
 def align_of(img, entry):
     best, seen, todo = 1, set(), [entry]
     while todo:
@@ -1982,7 +1976,7 @@ class Over:
 
     @property
     def base(self):
-        raise Failure('a loop in a function of derived.c')
+        raise Failure('a loop in a derived wrapper')
 
     def __init__(self, maxlen, induct):
         self.maxlen, self.induct = maxlen, induct

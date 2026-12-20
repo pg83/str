@@ -1300,7 +1300,7 @@ fn good_void(x: i32):
             self.assertNotIn('call', kinds)
 
         # `tail` to `inline` function must fail.
-        with self.assertRaisesRegex(ValueError, '@inline'):
+        with self.assertRaisesRegex(ValueError, 'inline'):
             compile_sk("""
 inline helper(x: i32) -> i32:
     return x + 1

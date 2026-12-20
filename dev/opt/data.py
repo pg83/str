@@ -1,7 +1,6 @@
 from .objmodel import Reloc, Section, Symbol
 
 from .ast import const
-from .ctype import align_up
 
 
 class Data:
