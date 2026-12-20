@@ -26,10 +26,20 @@ Geomean delta vs. pinned glibc 2.43 across **43 x86-64 CPUs (27 microarchitectur
 | Large scan (`memchr`, 513 B – 16 MiB) | **-4.43%** | 325 / 416 / 44 | 39 / 43 |
 | **Full corpus geomean** | **-3.17%** | **1,590 / 3,130 / 236** | **43 / 43** |
 
+Across all 4,956 cells, 63.2% are statistical ties at `z = 2.0`; among significant deltas, wins outnumber losses **6.7:1** (`1,590W / 236L`).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-43cpu-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-43cpu-light.svg">
+  <img alt="str vs. glibc 2.43 across 43 x86-64 CPUs" src="doc/fleet-43cpu-light.svg">
+</picture>
+
 ## Quick Start
 
 ```sh
 ./build -j8 libstr                              # static library (.build/libstr.a) — Python 3 only
+cc your_app.c .build/libstr.a                   # call str_memcpy/str_strlen/... (auto-dispatches via .init_array)
+
 ./build -j8 libstr_so                           # drop-in shared library (.build/libstr.so)
 LD_PRELOAD="$PWD/.build/libstr.so" sqlite3 ...  # run any dynamic binary on libstr
 
@@ -67,6 +77,70 @@ kernel strlen(s: cstr) -> usize:
     tail str_table.strlen_tail(a, s)
 ```
 
+<details>
+<summary>Generated x86-64 machine code for <code>strlen_evex512</code> (zero <code>vzeroupper</code>, zero spills, devirtualized tail jump)</summary>
+
+```asm
+strlen_evex512:
+    movl     %edi, %eax
+    andl     $0xfff, %eax
+    cmpl     $0xfc0, %eax
+    ja       .Lpage_cross
+    # Upper-bank zmm17 only -> no vzeroupper needed on exit.
+    vpxord   %xmm17, %xmm17, %xmm17
+    vpcmpeqb (%rdi), %zmm17, %k0
+    kmovq    %k0, %rax
+    testq    %rax, %rax
+    je       .Lunroll
+.Lret_tzcnt:
+    tzcntq   %rax, %rax
+    retq
+.Lpage_cross:
+    vpxord   %xmm17, %xmm17, %xmm17
+    movq     %rdi, %rax
+    andq     $-0x40, %rax
+    vpcmpeqb (%rax), %zmm17, %k0
+    kmovq    %k0, %rax
+    shrxq    %rdi, %rax, %rax
+    testq    %rax, %rax
+    jne      .Lret_tzcnt
+.Lunroll:
+    movq     %rdi, %rax
+    andq     $-0x40, %rax
+    vpcmpeqb 0x40(%rax), %zmm17, %k0
+    kmovq    %k0, %rcx
+    testq    %rcx, %rcx
+    je       .Lblk2
+    addq     $0x40, %rax
+.Lfound:
+    subq     %rdi, %rax
+    tzcntq   %rcx, %rcx
+    leaq     (%rax,%rcx), %rax
+    retq
+.Lblk2:
+    vpcmpeqb 0x80(%rax), %zmm17, %k0
+    kmovq    %k0, %rcx
+    testq    %rcx, %rcx
+    je       .Lblk3
+    # 4-byte imm8 (-128) instead of 7-byte imm32 (+128).
+    subq     $-0x80, %rax
+    jmp      .Lfound
+.Lblk3:
+    vpcmpeqb 0xc0(%rax), %zmm17, %k0
+    kmovq    %k0, %rcx
+    testq    %rcx, %rcx
+    je       .Ltail
+    addq     $0xc0, %rax
+    jmp      .Lfound
+.Ltail:
+    movq     %rdi, %rsi
+    leaq     0x100(%rax), %rdi
+    # Devirtualized direct tail jump through bundle table.
+    jmp      strlen_tail_evex512
+```
+
+</details>
+
 ## Deep Dives
 
 - **[`doc/language.md`](doc/language.md)** — Why a custom DSL (`.sk`) and Python compiler beat C intrinsics and hand-written `.S` for SIMD strings.
@@ -78,4 +152,4 @@ kernel strlen(s: cstr) -> usize:
 
 ## Scope & License
 
-x86-64 Linux only (26 routines; `memmem`/`strstr` are checked by guard-page replay rather than symbolic induction). Licensed under [MIT](LICENSE).
+x86-64 System V ELF ABI (Linux, FreeBSD, etc.; zero syscalls; 26 routines; `memmem`/`strstr` are checked by guard-page replay rather than symbolic induction). Licensed under [MIT](LICENSE).
