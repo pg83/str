@@ -1,0 +1,2 @@
+*.sk linguist-language=Mojo linguist-detectable=false
+dev/configs.sk linguist-generated=true

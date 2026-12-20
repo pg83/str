@@ -64,7 +64,7 @@ When `CPUID.07.EDX[15]` (Hybrid) and `CPUID.07.ECX[22]` (`RDPID`) are present, [
 - For any size regime where P-cores and E-cores agree (including all small calls `< 4096B`), `str_table` points directly to the kernel — **zero overhead**.
 - Only where `str_table_p` and `str_table_e` actually disagree (typically `n >= 4096`), `install_hybrid_regimes` installs a zero-frame gateway (`copy_no_hybrid`, `fill_hybrid`, …):
 
-```python
+```mojo
 @noinline
 @cold
 fn core_kind_slow() -> u8:

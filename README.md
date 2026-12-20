@@ -41,7 +41,7 @@ LD_PRELOAD="$PWD/.build/libstr.so" sqlite3 ...  # run any dynamic binary on libs
 
 One kernel in [`strlen.sk`](strlen.sk) compiles to SSE2, AVX2, EVEX-256, EVEX-512, and JCC-padded twins, proves page safety in SMT, and is verified against its co-located `spec`:
 
-```python
+```mojo
 # EVEX allocates only ymm16..31 / zmm16..31, so vzeroupper is never emitted.
 inline page_zero(s: cstr) -> mask:
     # Static + SMT page-safety guard before an unaligned W-byte load.

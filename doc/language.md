@@ -11,7 +11,7 @@ Every C library eventually faces the same choice for `memcpy`, `strlen`, `memchr
 
 Here is the core of [`strlen.sk`](../strlen.sk) — 120 lines total for `strlen`, `strnlen`, `strlen_tail`, `strnlen_large`, and both formal `@spec` reference definitions across SSE2, AVX2, EVEX-256, and EVEX-512 (plus JCC-padded twins):
 
-```python
+```mojo
 spec strlen(s: *u8) -> usize:
     i = 0
 
