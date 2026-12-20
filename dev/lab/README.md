@@ -61,50 +61,20 @@ symbols, so `sigs.py` writes their names, places in the one `.text`, and
 machine-code SHA-256 signatures (plus all glibc IFUNC targets from `libc.a`)
 into `sigs.c` and the bench resolves addresses and emits `K` lines through it.
 
-## Fleet probes on Yandex Sandbox
+## Retraining and fleet builds
 
-Use an authenticated `ya` for uploads. The Sandbox API reads `SANDBOX_TOKEN`,
-`~/.sandbox/token` or `~/.ya_token` in that order. The quota owner defaults to
-the current user and can be set with `--owner`.
-
-```sh
-dev/lab/sandbox_probe.py platforms
-dev/lab/sandbox_probe.py run --tag sb1 --all-cpus --dry-run
-dev/lab/sandbox_probe.py run --tag sb1 --all-cpus
-dev/lab/fleet.py status --fleet .lab/sb1/probes
-./build -DFLEET_DIR=.lab/sb1/probes libstr
-```
-
-`--all-cpus` schedules one `RUN_SCRIPT_2` per live CPU tag in the generic
-Linux pool. Each task requests four cores and runs the same static
-`lab_probe` with `--workers auto --smt 1 --parallel 1 --validate --trace`.
-The bench picks its first CPU from the process affinity mask and uses all
-eligible cores and their SMT siblings. The mask can be much wider than the
-requested CPU quota. Models available only on single-slot hosts get the
-`~MULTISLOT` constraint. Sandbox picks the host within each tag.
-Targeted runs size the RAM request from the largest logical CPU count
-observed for each tag. The `platforms` command shows the estimate in GiB.
-Untargeted runs use the task type's default memory request.
+Release builds (`./build -j8 libstr`, `./build -j8 libstr_so`, `./build -j8 libstr_wasm2o`)
+use the committed `dev/configs.sk` completely offline. To retrain the Tikhonov dispatch
+model from the full 43-CPU fleet manifest in `dev/lab/fleet.json` (or from a local
+directory of probes), pass `-DFLEET_TRAIN=1` or `-DFLEET_DIR=...`:
 
 ```sh
-dev/lab/sandbox_probe.py run --tag sb2 --cpu AMD_7713 --cpu INTEL_GOLD_6338 --runs 2 --detach
-dev/lab/sandbox_probe.py collect --tag sb2 --wait
-dev/lab/sandbox_probe.py run --tag sb3 --runs 20  # no CPU preference
+./build -j8 configs                          # retrain .build/configs.sk from dev/lab/fleet.json
+./build -j8 configs_check                    # verify dev/configs.sk matches retrained output
+./build -DFLEET_TRAIN=1 -j8 libstr           # rebuild libstr.a from retrained weights
+./build -DFLEET_DIR=.lab/my-probes -j8 libstr  # train from a local probe directory
+dev/lab/fleet.py import .lab/my-probes --fleet .lab/preview  # preview local fleet import
 ```
-
-The input archive contains only `bench` and `workload.bin` and expires after
-seven days. Output resources expire after 30 days. Each fresh tag gets a
-local `.lab/TAG/sandbox.json` with task IDs, actual hosts and signatures.
-`collect` can resume after interruption. It checks validation, kernel ASM
-signatures, workload signature and fleet completeness before installing each
-`.txt.xz` under `probes/`. It writes a `summary.tsv` beside `sandbox.json`
-with task links, actual CPU counts and slot totals. It exits nonzero while
-any result is missing, keeps the valid files and checks their SHA-256 hashes
-on subsequent runs. Look in `script_run.out.log` for validation failures.
-
-`-DFLEET_DIR` uses only the supplied directory under the checkout. The default
-build reads `dev/lab/fleet.json`. To preview an import into a fresh local fleet,
-run `dev/lab/fleet.py import .lab/sb1/probes --fleet .lab/sb1/fleet`.
 
 ## What a slot is
 

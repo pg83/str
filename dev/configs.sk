@@ -1,0 +1,1029 @@
+@export_c(str_table)
+@aligned(64)
+var str_table: str_table = {
+    .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
+    .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+    .strspn = strspn_sse2, .strcspn = strcspn_sse2, .memchr = memchr_sse2, .strnlen = strnlen_sse2,
+    .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+    .strspn_1 = strspn_1_sse2, .strspn_2 = strspn_2_sse2, .strcspn_1 = strcspn_1_sse2, .strcspn_2 = strcspn_2_sse2,
+    .copy_no = {copy_no_loop_sse2, copy_no_nt2_sse2, copy_no_nt2_sse2},
+    .copy_of = {copy_of_loop_sse2, copy_of_nt_sse2, copy_of_nt_sse2},
+    .copy_ob = {copy_ob_loop_sse2, copy_ob_nt_sse2, copy_ob_nt_sse2},
+    .fill = {fill_loop_sse2, fill_rep, fill_rep},
+    .cmp = {cmp_loop_sse2, cmp_loop_sse2, cmp_loop_sse2},
+    .chr = {chr_loop_sse2, chr_loop_sse2, chr_loop_sse2},
+    .copy_no_cut = {524288, SIZE_MAX},
+    .copy_of_cut = {1048576, SIZE_MAX},
+    .copy_ob_cut = {1048576, SIZE_MAX},
+    .fill_cut = {4096, SIZE_MAX},
+    .cmp_cut = {SIZE_MAX, SIZE_MAX},
+    .chr_cut = {SIZE_MAX, SIZE_MAX},
+    .scan_tables = 2048,
+}
+
+@export_c(str_bundles, STR_TEST)
+const str_bundles: []str_bundle = [
+    {"base", 0,
+        .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
+        .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+        .strspn = strspn_sse2, .strcspn = strcspn_sse2, .memchr = memchr_sse2, .strnlen = strnlen_sse2,
+        .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+        .strspn_1 = strspn_1_sse2, .strspn_2 = strspn_2_sse2, .strcspn_1 = strcspn_1_sse2, .strcspn_2 = strcspn_2_sse2,
+        .scan_tables = 2048,
+    },
+    {"sse42", STR_SSE42,
+        .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse42, .memcmp = memcmp_sse2,
+        .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+        .strspn = strspn_sse42, .strcspn = strcspn_sse42, .memchr = memchr_sse42, .strnlen = strnlen_sse2,
+        .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+        .strspn_1 = strspn_1_sse42, .strspn_2 = strspn_2_sse42, .strcspn_1 = strcspn_1_sse42, .strcspn_2 = strcspn_2_sse42,
+        .scan_tables = 2048,
+    },
+    {"avx2", STR_SSE42 | STR_AVX2,
+        .memcpy = memcpy_avx2, .memmove = memmove_avx2, .memset = memset_avx2, .memcmp = memcmp_avx2,
+        .strlen = strlen_avx2, .strcpy = strcpy_avx2, .strcat = strcat_avx2, .strcmp = strcmp_avx2,
+        .strspn = strspn_avx2, .strcspn = strcspn_avx2, .memchr = memchr_avx2, .strnlen = strnlen_avx2,
+        .strlen_tail = strlen_tail_avx2, .strcmp_tail = strcmp_tail_avx2, .strcpy_long = strcpy_long_avx2, .strnlen_large = strnlen_large_avx2,
+        .strspn_1 = strspn_1_avx2, .strspn_2 = strspn_2_avx2, .strcspn_1 = strcspn_1_avx2, .strcspn_2 = strcspn_2_avx2,
+        .scan_tables = 2048,
+    },
+    {"avx2_jcc", STR_SSE42 | STR_AVX2,
+        .memcpy = memcpy_avx2_jcc, .memmove = memmove_avx2_jcc, .memset = memset_avx2_jcc, .memcmp = memcmp_avx2_jcc,
+        .strlen = strlen_avx2_jcc, .strcpy = strcpy_avx2_jcc, .strcat = strcat_avx2_jcc, .strcmp = strcmp_avx2_jcc,
+        .strspn = strspn_avx2_jcc, .strcspn = strcspn_avx2_jcc, .memchr = memchr_avx2_jcc, .strnlen = strnlen_avx2_jcc,
+        .strlen_tail = strlen_tail_avx2_jcc, .strcmp_tail = strcmp_tail_avx2_jcc, .strcpy_long = strcpy_long_avx2_jcc, .strnlen_large = strnlen_large_avx2_jcc,
+        .strspn_1 = strspn_1_avx2_jcc, .strspn_2 = strspn_2_avx2_jcc, .strcspn_1 = strcspn_1_avx2_jcc, .strcspn_2 = strcspn_2_avx2_jcc,
+        .scan_tables = 2048,
+    },
+    {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512,
+        .memcpy = memcpy_evex, .memmove = memmove_evex, .memset = memset_evex, .memcmp = memcmp_evex512,
+        .strlen = strlen_evex512, .strcpy = strcpy_evex, .strcat = strcat_evex, .strcmp = strcmp_evex512,
+        .strspn = strspn_evex, .strcspn = strcspn_evex, .memchr = memchr_evex512, .strnlen = strnlen_evex512,
+        .strlen_tail = strlen_tail_evex512, .strcmp_tail = strcmp_tail_evex512, .strcpy_long = strcpy_long_evex, .strnlen_large = strnlen_large_evex512,
+        .strspn_1 = strspn_1_evex512, .strspn_2 = strspn_2_evex512, .strcspn_1 = strcspn_1_evex512, .strcspn_2 = strcspn_2_evex512,
+        .scan_tables = 2048,
+    },
+    {"evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512,
+        .memcpy = memcpy_evex_jcc, .memmove = memmove_evex_jcc, .memset = memset_evex_jcc, .memcmp = memcmp_evex512_jcc,
+        .strlen = strlen_evex512_jcc, .strcpy = strcpy_evex_jcc, .strcat = strcat_evex_jcc, .strcmp = strcmp_evex512_jcc,
+        .strspn = strspn_evex_jcc, .strcspn = strcspn_evex_jcc, .memchr = memchr_evex512_jcc, .strnlen = strnlen_evex512_jcc,
+        .strlen_tail = strlen_tail_evex512_jcc, .strcmp_tail = strcmp_tail_evex512_jcc, .strcpy_long = strcpy_long_evex_jcc, .strnlen_large = strnlen_large_evex512_jcc,
+        .strspn_1 = strspn_1_evex512_jcc, .strspn_2 = strspn_2_evex512_jcc, .strcspn_1 = strcspn_1_evex512_jcc, .strcspn_2 = strcspn_2_evex512_jcc,
+        .scan_tables = 2048,
+    },
+    {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512,
+        .memcpy = memcpy_evex512, .memmove = memmove_evex512, .memset = memset_evex512, .memcmp = memcmp_evex512,
+        .strlen = strlen_evex512, .strcpy = strcpy_evex512, .strcat = strcat_evex512, .strcmp = strcmp_evex512,
+        .strspn = strspn_evex, .strcspn = strcspn_evex, .memchr = memchr_evex512, .strnlen = strnlen_evex512,
+        .strlen_tail = strlen_tail_evex512, .strcmp_tail = strcmp_tail_evex512, .strcpy_long = strcpy_long_evex512, .strnlen_large = strnlen_large_evex512,
+        .strspn_1 = strspn_1_evex512, .strspn_2 = strspn_2_evex512, .strcspn_1 = strcspn_1_evex512, .strcspn_2 = strcspn_2_evex512,
+        .scan_tables = 2048,
+    },
+]
+
+
+@export_c(str_pick_bundle, STR_TEST)
+fn str_pick_bundle(f: *str_facts) -> u32:
+    if f.bits & u32(STR_AVX512):
+        if f.bits & u32(STR_ZMM):
+            return 6
+        else if f.bits & u32(STR_JCC):
+            return 5
+        else:
+            return 4
+    else if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return 3
+        else:
+            return 2
+    else if f.bits & u32(STR_SSE42):
+        return 1
+    else:
+        return 0
+
+
+const tikhonov_copy_no_w: []i16 = [
+    124, 44, 9, -10, 2, -34, -61, -11, 61, -97, -60, -68,
+    34, 26, 60, 65, 110, 46, -34, 37, 19, 140, 8, -38,
+    35, 69, 43, 13, 8, -12, -16, -9, -63, -15, -60, 34,
+    37, -6, -15, -13, -1, 4, -56, 0, -37, -93, 2, -11,
+    16, 6, -49, 7, -2, -9, -9, 3, -55, -30, 1, -7,
+    -37, -24, 31, 3, -61, -91, -139, 73, 216, 54, 36, 27,
+    19, -37, 88, -1, 11, 27, -11, -33, 29, 82, -6, 12,
+    3, -5, -3, 78, 5, 62, 37, -188, -142, -68, -183, 13,
+    -28, -123, 49, 49, 40, -35, 4, 371, -220, 12, 8, -34,
+    62, 412, 28, -293, 72, 68, 81, -2, -38, -15, 7, -18,
+    23, -28, -18, 53, -19, 18, -36, -63, -179, -59, -5, 69,
+    50, 31, -31, 82, 26, 52, 18, 10, -36, 16, 35, -26,
+    -14, -8, -13, -27, -108, 48, -5, -1, -19, -5, -10, -9,
+    -13, -13, 23, 60, 25, 29, 14, 42, 13, -10, 26, 60,
+    133, 0, -55, -34, 60, -35, 1, 14, 27, -45, 0, 56,
+    78, -10, -73, -101, -215, -33, -6, 35, 19, -24, 49, -4,
+    10, 21, -23, -184, -40, -33, -8, 40, -3, 79, 79, 38,
+    -34, -2, 716, 19, -2, 27, -9, 18, -20, 8, -11, 44,
+    -23, 42, -24, -7, -60, -86, -76, -8, 50, 9, -168, -61,
+    47, 14, 26, 59, 26, -54, -46, 1, -21, 7, -8, -23,
+    -13, 13, 14, -7, -13, 4, 26, 44, 9, -21, 2, -10,
+    5, 0, -3, 43, -22, -52, -14, 5, 5, 6, 25, 30,
+    8, -19, -18, 46, -6, 49, 44, 129, 211, -182, -114, -38,
+    56, 3, 9, 16, 6, -10, -31, 19, 9, 1, -6, 1,
+    1, -13, -7, -9, -6, -40, 43, -92, -68, 154, -62, -59,
+    -59, 8, -39, -14, -17, -17, -3, -5, -6, 675, 40, 2,
+    36, 5, 25, 9, 10, -3, 73, -14, 53, -49, -30, -106,
+    -136, -119, -16, 23, 10, -165, -40, 13, 12, 44, 81, 40,
+    -53, -12, -10, 1, 2, -9, -31, -12, 30, 22, -11, 25,
+    1, 27, 34, 10, 1, -26, -22, -11, -4, 7, 33, -14,
+    -23, -31, 0, 0, 8, 33, 35, 7, -18, 7, 24, 8,
+    38, 64, 123, 263, -159, -5, -16, 2, 5, 12, 18, 9,
+    -12, -18, 3, -15, -5, 8, -14, 24, 16, 17, -1, 32,
+    -71, 46, -137, -63, 244, 77, 21, 13, 6, -32, -28, 7,
+    7, 11, -1, 14,
+]
+
+const tikhonov_copy_no_spec: tikhonov_spec = {9, 4, 164, &tikhonov_copy_no_w[0]}
+
+const tikhonov_copy_no_loop_evex_w: []i16 = [
+    -185, 0, 0, -15, -15, 0, 251, 0, 107, -22, 0,
+]
+
+const tikhonov_copy_no_nt_evex_w: []i16 = [
+    -96, 0, -89, -25, -25, 143, 265, 89, 488, -26, 0,
+]
+
+const tikhonov_copy_no_nt2_evex_w: []i16 = [
+    -189, 0, -34, -26, -26, -57, 206, 34, 77, 43, 0,
+]
+
+
+@noinline
+fn resolve_copy_no_mode(f: *str_facts, mode: u32) -> copy_fn:
+    if mode == 0:
+        if f.bits & u32(STR_AVX512):
+            if f.bits & u32(STR_ZMM):
+                if tikhonov_prefer_evex(f, &tikhonov_copy_no_loop_evex_w[0]):
+                    return copy_no_loop_evex
+
+                return copy_no_loop_evex512
+
+            if f.bits & u32(STR_JCC):
+                return copy_no_loop_evex_jcc
+
+            return copy_no_loop_evex
+
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return copy_no_loop_avx2_jcc
+
+            return copy_no_loop_avx2
+
+        return copy_no_loop_sse2
+
+    if mode == 1:
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return copy_no_rep_avx2_jcc
+
+            return copy_no_rep_avx2
+
+        return copy_no_rep_sse2
+
+    if mode == 2:
+        if f.bits & u32(STR_AVX512):
+            if tikhonov_prefer_evex(f, &tikhonov_copy_no_nt_evex_w[0]):
+                if f.bits & u32(STR_JCC):
+                    return copy_no_nt_evex_jcc
+
+                return copy_no_nt_evex
+
+            if f.bits & u32(STR_JCC):
+                return copy_no_nt_evex512_jcc
+
+            return copy_no_nt_evex512
+
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return copy_no_nt_avx2_jcc
+
+            return copy_no_nt_avx2
+
+        return copy_no_nt_sse2
+
+    if f.bits & u32(STR_AVX512):
+        if tikhonov_prefer_evex(f, &tikhonov_copy_no_nt2_evex_w[0]):
+            if f.bits & u32(STR_JCC):
+                return copy_no_nt2_evex_jcc
+
+            return copy_no_nt2_evex
+
+        if f.bits & u32(STR_JCC):
+            return copy_no_nt2_evex512_jcc
+
+        return copy_no_nt2_evex512
+
+    if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return copy_no_nt2_avx2_jcc
+
+        return copy_no_nt2_avx2
+
+    return copy_no_nt2_sse2
+
+
+const tikhonov_copy_of_w: []i16 = [
+    181, 72, -46, 23, 3, -81, -132, 34, 24, -65, -97, -78,
+    5, 5, 17, 38, 27, 65, 4, 41, -11, 96, 28, 7,
+    -20, 67, 40, -1, 29, 10, -13, -47, -39, -8, -56, 9,
+    7, 1, -16, -45, 33, 19, -30, 49, 4, -65, 7, -10,
+    -17, -38, -28, 51, 15, -9, -9, 1, -61, -66, 58, -16,
+    5, -2, 19, 65, -9, -48, -23, -50, 210, 211, 36, 28,
+    -16, 12, 58, -5, 4, 31, 11, -15, 83, 53, 43, -13,
+    -1, 4, 0, 21, 64, -6, -7, -47, -219, -117, -172, 19,
+    -38, -138, 22, 22, -6, -48, -7, 315, -226, -1, 51, -51,
+    35, 87, -8, -35, 78, 131, 44, 22, -5, -53, 30, -15,
+    -5, -26, -3, 15, -21, 16, -106, -27, -65, 33, -55, 40,
+    14, 16, 39, -39, -28, 12, -12, -4, 6, 1, 36, 4,
+    -15, 5, 30, -4, -71, 31, -56, 39, -29, 10, 34, 14,
+    -17, -17, 17, -18, -23, -36, 41, 75, 74, 40, 8, 171,
+    44, 140, -31, 48, 130, -44, 6, 13, -10, 11, -3, 40,
+    20, 28, 56, -127, -74, -96, -18, -8, 6, -19, 101, -26,
+    0, -5, -62, -38, -56, 104, 29, 7, 63, 39, 39, 18,
+    -24, 26, 759, 20, -2, -3, -10, -1, 14, 0, 1, 26,
+    -13, 24, -20, 14, -88, -157, -135, -83, -3, 2, -90, 14,
+    -19, 7, 38, 39, 60, -25, -74, -28, 0, 4, 2, -13,
+    14, 8, -9, 6, 4, 11, -3, 32, -32, -46, 49, 52,
+    -7, 4, -12, 30, -29, -44, -5, 16, 16, 8, -9, 20,
+    -24, -29, -7, 12, -8, -3, 4, 36, 74, -29, -172, -13,
+    5, 2, 7, 20, -5, -21, -47, -2, 9, -3, 2, -13,
+    17, 16, -9, -12, -7, -23, 10, -56, 65, 93, 78, 86,
+    46, 7, -17, 6, -26, -26, 14, 6, 0,
+]
+
+const tikhonov_copy_of_spec: tikhonov_spec = {9, 3, 410, &tikhonov_copy_of_w[0]}
+
+const tikhonov_copy_of_loop_evex_w: []i16 = [
+    -256, 0, 0, -18, -18, 0, 310, 0, 34, -10, 0,
+]
+
+const tikhonov_copy_of_rep_evex_w: []i16 = [
+    3, 0, 0, -3, -3, 0, -8, 0, -10, 6, 0,
+]
+
+const tikhonov_copy_of_nt_evex_w: []i16 = [
+    -134, 0, -87, -32, -32, 74, 273, 87, 453, -16, 0,
+]
+
+
+@noinline
+fn resolve_copy_of_mode(f: *str_facts, mode: u32) -> copy_fn:
+    if mode == 0:
+        if f.bits & u32(STR_AVX512):
+            if f.bits & u32(STR_ZMM):
+                if tikhonov_prefer_evex(f, &tikhonov_copy_of_loop_evex_w[0]):
+                    return copy_of_loop_evex
+
+                return copy_of_loop_evex512
+
+            if f.bits & u32(STR_JCC):
+                return copy_of_loop_evex_jcc
+
+            return copy_of_loop_evex
+
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return copy_of_loop_avx2_jcc
+
+            return copy_of_loop_avx2
+
+        return copy_of_loop_sse2
+
+    if mode == 1:
+        if f.bits & u32(STR_AVX512):
+            if f.bits & u32(STR_ZMM):
+                if tikhonov_prefer_evex(f, &tikhonov_copy_of_rep_evex_w[0]):
+                    return copy_of_rep_evex
+
+                return copy_of_rep_evex512
+
+            if f.bits & u32(STR_JCC):
+                return copy_of_rep_evex_jcc
+
+            return copy_of_rep_evex
+
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return copy_of_rep_avx2_jcc
+
+            return copy_of_rep_avx2
+
+        return copy_of_rep_sse2
+
+    if f.bits & u32(STR_AVX512):
+        if tikhonov_prefer_evex(f, &tikhonov_copy_of_nt_evex_w[0]):
+            if f.bits & u32(STR_JCC):
+                return copy_of_nt_evex_jcc
+
+            return copy_of_nt_evex
+
+        if f.bits & u32(STR_JCC):
+            return copy_of_nt_evex512_jcc
+
+        return copy_of_nt_evex512
+
+    if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return copy_of_nt_avx2_jcc
+
+        return copy_of_nt_avx2
+
+    return copy_of_nt_sse2
+
+
+const tikhonov_copy_ob_w: []i16 = [
+    30, 10, -33, -12, -1, -24, -31, 39, 8, -5, 20, 9,
+    -6, -9, 4, 12, 63, 112, 30, 51, 34, 46, 64, 9,
+    -3, 1, -15, 0, 55, 67, 3, -18, 8, -2, -8, -13,
+    -12, 2, -5, -2, -13, 2, -3, -12, -42, -121, 19, -8,
+    24, -5, 21, 12, 13, -17, -17, -31, -1, -12, -16, 18,
+    33, -33, 28, 1, 3, 7, -18, -16, 257, 76, 10, 34,
+    -30, 1, -4, 4, 40, 41, -11, 4, 3, 3, 2, 0,
+    11, 16, 1, 32, -23, 26, -8, -60, -282, -127, -114, -7,
+    16, -26, 53, 53, 9, -63, 2, 716, 4, 17, 16, -15,
+    25, 34, 3, 2, 35, -4, 44, -31, 3, -80, -153, -159,
+    -41, 19, -2, -111, -42, 6, 13, 12, 35, 24, -45, -36,
+    -14, 0, 1, 21, -5, 12, 21, -37, -15, -1, 9, 21,
+    50, 22, -42, 3, -9, -6, 6, -24, 26, 18, -46, -20,
+    9, 9, 12, 31, 62, 6, -49, 15, 21, -1, 0, 47,
+    61, 161, -53, -198, -1, -15, 7, 0, 22, -4, -26, 4,
+    16, 0, -5, 8, -19, 24, 26, -12, -11, -3, -33, -11,
+    -68, 2, 118, 58, 44, 31, 2, 3, 7, -14, -14, 22,
+    1, -2,
+]
+
+const tikhonov_copy_ob_spec: tikhonov_spec = {9, 2, 328, &tikhonov_copy_ob_w[0]}
+
+const tikhonov_copy_ob_loop_evex_w: []i16 = [
+    -242, 0, 0, -23, -23, 0, 303, 0, 9, 19, 0,
+]
+
+const tikhonov_copy_ob_nt_evex_w: []i16 = [
+    -99, 0, -98, -41, -41, 16, 275, 98, 481, -31, 0,
+]
+
+
+@noinline
+fn resolve_copy_ob_mode(f: *str_facts, mode: u32) -> copy_fn:
+    if mode == 0:
+        if f.bits & u32(STR_AVX512):
+            if f.bits & u32(STR_ZMM):
+                if tikhonov_prefer_evex(f, &tikhonov_copy_ob_loop_evex_w[0]):
+                    return copy_ob_loop_evex
+
+                return copy_ob_loop_evex512
+
+            if f.bits & u32(STR_JCC):
+                return copy_ob_loop_evex_jcc
+
+            return copy_ob_loop_evex
+
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return copy_ob_loop_avx2_jcc
+
+            return copy_ob_loop_avx2
+
+        return copy_ob_loop_sse2
+
+    if f.bits & u32(STR_AVX512):
+        if tikhonov_prefer_evex(f, &tikhonov_copy_ob_nt_evex_w[0]):
+            if f.bits & u32(STR_JCC):
+                return copy_ob_nt_evex_jcc
+
+            return copy_ob_nt_evex
+
+        if f.bits & u32(STR_JCC):
+            return copy_ob_nt_evex512_jcc
+
+        return copy_ob_nt_evex512
+
+    if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return copy_ob_nt_avx2_jcc
+
+        return copy_ob_nt_avx2
+
+    return copy_ob_nt_sse2
+
+
+const tikhonov_fill_w: []i16 = [
+    211, 33, 20, -41, 46, -64, -177, -15, 36, -27, -83, -106,
+    76, -47, 92, -9, 47, 86, -25, 52, 57, 85, -1, -48,
+    38, 32, 38, 49, 39, 30, 2, -15, -104, 30, -86, 5,
+    -20, -17, 17, -13, -82, 15, -86, -43, -57, -74, 44, -47,
+    30, 107, -57, -14, -5, -10, -10, 2, 66, 20, 69, -86,
+    -39, -45, -14, 76, 0, -60, -139, -60, 272, 110, 116, 40,
+    -81, -56, 35, 1, 27, 26, -6, -13, 35, 5, 43, 44,
+    54, -11, -11, 26, -84, 52, 21, -91, -191, -82, -214, 26,
+    -16, -128, 19, 19, 36, -5, 61, 133, -30, -45, 39, -92,
+    66, 101, -5, -4, 138, 196, 169, -37, -54, 11, -1, -12,
+    58, 31, 24, -35, -1, 43, 40, 43, -66, 25, -3, 29,
+    48, 3, -27, 18, -1, 8, -17, -13, -62, -32, 57, -4,
+    4, 11, -22, -9, -45, 76, -43, 44, -56, 41, 8, 2,
+    1, 1, 105, -18, -21, -32, -18, -11, 51, 12, -20, -41,
+    -8, 45, 53, 270, 62, 50, -53, 19, 43, -21, 5, 10,
+    38, 54, -29, -39, 62, -66, -38, -43, -43, -59, 55, -64,
+    48, -64, -35, -231, -249, 164, 97, -33, 98, 1, 1, 38,
+    -2, 70, 747, -9, 16, 3, -13, 38, 35, 20, 1, 35,
+    6, 28, -22, 6, -56, -74, -96, -128, -20, -28, -68, -25,
+    -29, 11, -12, 24, -35, -44, -48, -63, -11, 6, 16, 5,
+    -7, 5, 36, 8, 4, 12, 5, 48, -23, -57, 41, 18,
+    -14, 8, -14, 46, -32, -66, -30, 20, 20, -1, 42, 25,
+    63, 14, -45, -15, -17, -8, 25, 36, 142, -19, -290, 22,
+    -59, 1, 18, 7, 14, 12, -10, -34, 2, -3, 6, -5,
+    13, 9, 1, 6, 9, -32, 21, -71, 15, 120, 153, 49,
+    56, 0, 11, 4, 2, 2, 28, -3, -20,
+]
+
+const tikhonov_fill_spec: tikhonov_spec = {9, 3, 655, &tikhonov_fill_w[0]}
+
+const tikhonov_fill_loop_evex_w: []i16 = [
+    -86, 0, 0, -23, -23, 0, 94, 0, 15, -23, 0,
+]
+
+const tikhonov_fill_nt_evex_w: []i16 = [
+    -86, 0, 68, -28, -28, 94, 32, -68, -52, 14, 0,
+]
+
+
+@noinline
+fn resolve_fill_mode(f: *str_facts, mode: u32) -> fill_fn:
+    if mode == 0:
+        if f.bits & u32(STR_AVX512):
+            if f.bits & u32(STR_ZMM):
+                if tikhonov_prefer_evex(f, &tikhonov_fill_loop_evex_w[0]):
+                    return fill_loop_evex
+
+                return fill_loop_evex512
+
+            if f.bits & u32(STR_JCC):
+                return fill_loop_evex_jcc
+
+            return fill_loop_evex
+
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return fill_loop_avx2_jcc
+
+            return fill_loop_avx2
+
+        if f.bits & u32(STR_SSE42):
+            return fill_loop_sse42
+
+        return fill_loop_sse2
+
+    if mode == 1:
+        if f.bits & u32(STR_JCC):
+            return fill_rep_jcc
+
+        return fill_rep
+
+    if f.bits & u32(STR_AVX512):
+        if tikhonov_prefer_evex(f, &tikhonov_fill_nt_evex_w[0]):
+            if f.bits & u32(STR_JCC):
+                return fill_nt_evex_jcc
+
+            return fill_nt_evex
+
+        if f.bits & u32(STR_JCC):
+            return fill_nt_evex512_jcc
+
+        return fill_nt_evex512
+
+    if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return fill_nt_avx2_jcc
+
+        return fill_nt_avx2
+
+    if f.bits & u32(STR_SSE42):
+        return fill_nt_sse42
+
+    return fill_nt_sse2
+
+
+const tikhonov_cmp_w: []i16 = [
+    14, 0, 6, 7, 7, 18, 50, -6, -11, -36, 0, 12,
+    -1, -1, -1, 0, -3, 1, -1, -1, 2, -1, 0, 12,
+    -1, -8, -1, -3, 1, -1, -1, 17, -1, -8, -2, -4,
+    1, 0, -3, 9, -1, -5, 0, 2, 2, 0, 0, 9,
+    -1, -5, 0, 2, 2, 0, 0, 22, -3, -7, 2, 2,
+    2, 0, 2, 62, -9, -36, 1, -13, 26, 18, -16, -5,
+    0, -1, 0, 0, 0, -1, 2, -2, 1, 3, -6, -12,
+    -13, -7, -2, -54, 3, 29, 4, 6, -16, -9, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 413, 0, -4, 5, 5,
+    -38, -262, 4, 39, 76, 0, -111, 59, -59, 15, 25, 40,
+    9, 8, -6, -124, 28, 7, -111, 59, 71, 15, 40, 9,
+    8, -6, -50, 27, 19, 2, 28, 4, -8, 12, 2, -19,
+    -11, -17, 13, 3, 0, 0, 2, -19, -11, -17, 13, 3,
+    0, 0, 10, -60, -15, -33, -33, -21, 0, -21, 107, 4,
+    -72, 6, -100, -58, -21, 61, -61, 31, 52, 13, 13, 4,
+    16, -18, -9, -14, 50, -33, -2, 2, 3, 13, -36, -52,
+    14, -74, 60, 52, -4, -107, 0, 0, 0, 0, 0, 0,
+    0, 0,
+]
+
+const tikhonov_cmp_spec: tikhonov_spec = {7, 2, 655, &tikhonov_cmp_w[0]}
+
+
+@noinline
+fn resolve_cmp_mode(f: *str_facts, mode: u32) -> cmp_fn:
+    if mode == 0:
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return cmp_loop_evex512_jcc
+
+            return cmp_loop_evex512
+
+        return cmp_loop_sse2
+
+    if f.bits & u32(STR_AVX512):
+        if f.bits & u32(STR_JCC):
+            return cmp_loop_evex_jcc
+
+        return cmp_loop_evex
+
+    if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return cmp_loop_avx2_jcc
+
+        return cmp_loop_avx2
+
+    return cmp_loop_sse2
+
+
+const tikhonov_chr_w: []i16 = [
+    5, 0, 3, 2, 2, 10, 37, -3, 3, -14, 0, 9,
+    1, 3, 5, 3, -6, -5, 0, 11, 9, 2, -3, 9,
+    1, -3, 5, -6, -5, 0, 11, 10, 4, -2, 6, -4,
+    -1, 5, 15, -2, 8, -4, 4, 8, 4, 0, 0, -2,
+    8, -4, 4, 8, 4, 0, 0, 1, 13, 0, 10, 10,
+    2, 0, 2, -11, 11, -34, 59, 54, 88, 103, 77, -1,
+    -3, -1, -2, -2, -3, -5, -4, 2, 27, 13, 11, -12,
+    -10, -27, 13, 1, -30, 17, -32, -24, -2, 12, 22, 0,
+    0, 0, 0, 0, 0, 0, 0, 369, 0, 16, -3, -3,
+    -59, -279, -16, 16, 51, 0, -119, 57, -28, -4, 10, 40,
+    21, 5, -9, -66, -11, 3, -119, 57, 80, -4, 40, 21,
+    5, -9, -79, 37, 56, -4, 39, 20, 6, 2, -10, -7,
+    -6, -46, 13, 7, 0, 0, -10, -7, -6, -46, 13, 7,
+    0, 0, 9, -60, -40, -28, -28, -7, 0, -7, 224, -110,
+    -189, 32, -104, -70, -10, 10, -41, 20, 24, 1, 1, 1,
+    0, -11, -2, -9, 30, -32, -11, -1, 0, 1, -42, 54,
+    45, -147, 22, 4, 7, -27, 0, 0, 0, 0, 0, 0,
+    0, 0,
+]
+
+const tikhonov_chr_spec: tikhonov_spec = {4, 2, 164, &tikhonov_chr_w[0]}
+
+
+@noinline
+fn resolve_chr_mode(f: *str_facts, mode: u32) -> chr_fn:
+    if mode == 0:
+        if f.bits & u32(STR_AVX2):
+            if f.bits & u32(STR_JCC):
+                return chr_loop_evex512_jcc
+
+            return chr_loop_evex512
+
+        if f.bits & u32(STR_SSE42):
+            return chr_loop_sse42
+
+        return chr_loop_sse2
+
+    if f.bits & u32(STR_AVX512):
+        if f.bits & u32(STR_JCC):
+            return chr_loop_evex_jcc
+
+        return chr_loop_evex
+
+    if f.bits & u32(STR_AVX2):
+        if f.bits & u32(STR_JCC):
+            return chr_loop_avx2_jcc
+
+        return chr_loop_avx2
+
+    if f.bits & u32(STR_SSE42):
+        return chr_loop_sse42
+
+    return chr_loop_sse2
+
+
+@export_c(str_build_table, STR_TEST)
+fn str_build_table(t: *mut str_table, f: *str_facts, b: *str_bundle):
+    t.memcpy = b.memcpy
+    t.memmove = b.memmove
+    t.memset = b.memset
+    t.memcmp = b.memcmp
+    t.strlen = b.strlen
+    t.strcpy = b.strcpy
+    t.strcat = b.strcat
+    t.strcmp = b.strcmp
+    t.strspn = b.strspn
+    t.strcspn = b.strcspn
+    t.memchr = b.memchr
+    t.strnlen = b.strnlen
+    t.strlen_tail = b.strlen_tail
+    t.strcmp_tail = b.strcmp_tail
+    t.strcpy_long = b.strcpy_long
+    t.strnlen_large = b.strnlen_large
+    t.strspn_1 = b.strspn_1
+    t.strspn_2 = b.strspn_2
+    t.strcspn_1 = b.strcspn_1
+    t.strcspn_2 = b.strcspn_2
+    t.scan_tables = b.scan_tables
+    legal_mask: u32 = 0
+    modes: [3]u32
+    cuts: [2]usize
+    seg: u32 = 0
+
+    legal_mask = 0
+    legal_mask |= 1
+    legal_mask |= 2
+    legal_mask |= 4
+    legal_mask |= 8
+    tikhonov_solve_regimes(f, &tikhonov_copy_no_spec, legal_mask, &modes[0], &cuts[0])
+    f0_copy_no = resolve_copy_no_mode(f, modes[0])
+    f1_copy_no = resolve_copy_no_mode(f, modes[1])
+    f2_copy_no = resolve_copy_no_mode(f, modes[2])
+    t.copy_no[0] = f0_copy_no
+    t.copy_no[1] = f0_copy_no
+    t.copy_no[2] = f0_copy_no
+    t.copy_no_cut[0] = SIZE_MAX
+    t.copy_no_cut[1] = SIZE_MAX
+    seg = 0
+
+    if cuts[0] != SIZE_MAX and f1_copy_no != f0_copy_no:
+        t.copy_no_cut[0] = cuts[0]
+        t.copy_no[1] = f1_copy_no
+        t.copy_no[2] = f1_copy_no
+        seg = 1
+
+    if cuts[1] != SIZE_MAX and f2_copy_no != t.copy_no[seg]:
+        t.copy_no_cut[seg] = cuts[1]
+        seg += 1
+        t.copy_no[seg] = f2_copy_no
+
+        if seg < 2:
+            t.copy_no[2] = f2_copy_no
+
+    legal_mask = 0
+    legal_mask |= 1
+    legal_mask |= 2
+    legal_mask |= 4
+    tikhonov_solve_regimes(f, &tikhonov_copy_of_spec, legal_mask, &modes[0], &cuts[0])
+    f0_copy_of = resolve_copy_of_mode(f, modes[0])
+    f1_copy_of = resolve_copy_of_mode(f, modes[1])
+    f2_copy_of = resolve_copy_of_mode(f, modes[2])
+    t.copy_of[0] = f0_copy_of
+    t.copy_of[1] = f0_copy_of
+    t.copy_of[2] = f0_copy_of
+    t.copy_of_cut[0] = SIZE_MAX
+    t.copy_of_cut[1] = SIZE_MAX
+    seg = 0
+
+    if cuts[0] != SIZE_MAX and f1_copy_of != f0_copy_of:
+        t.copy_of_cut[0] = cuts[0]
+        t.copy_of[1] = f1_copy_of
+        t.copy_of[2] = f1_copy_of
+        seg = 1
+
+    if cuts[1] != SIZE_MAX and f2_copy_of != t.copy_of[seg]:
+        t.copy_of_cut[seg] = cuts[1]
+        seg += 1
+        t.copy_of[seg] = f2_copy_of
+
+        if seg < 2:
+            t.copy_of[2] = f2_copy_of
+
+    legal_mask = 0
+    legal_mask |= 1
+    legal_mask |= 2
+    tikhonov_solve_regimes(f, &tikhonov_copy_ob_spec, legal_mask, &modes[0], &cuts[0])
+    f0_copy_ob = resolve_copy_ob_mode(f, modes[0])
+    f1_copy_ob = resolve_copy_ob_mode(f, modes[1])
+    f2_copy_ob = resolve_copy_ob_mode(f, modes[2])
+    t.copy_ob[0] = f0_copy_ob
+    t.copy_ob[1] = f0_copy_ob
+    t.copy_ob[2] = f0_copy_ob
+    t.copy_ob_cut[0] = SIZE_MAX
+    t.copy_ob_cut[1] = SIZE_MAX
+    seg = 0
+
+    if cuts[0] != SIZE_MAX and f1_copy_ob != f0_copy_ob:
+        t.copy_ob_cut[0] = cuts[0]
+        t.copy_ob[1] = f1_copy_ob
+        t.copy_ob[2] = f1_copy_ob
+        seg = 1
+
+    if cuts[1] != SIZE_MAX and f2_copy_ob != t.copy_ob[seg]:
+        t.copy_ob_cut[seg] = cuts[1]
+        seg += 1
+        t.copy_ob[seg] = f2_copy_ob
+
+        if seg < 2:
+            t.copy_ob[2] = f2_copy_ob
+
+    legal_mask = 0
+    legal_mask |= 1
+    legal_mask |= 2
+    legal_mask |= 4
+    tikhonov_solve_regimes(f, &tikhonov_fill_spec, legal_mask, &modes[0], &cuts[0])
+    f0_fill = resolve_fill_mode(f, modes[0])
+    f1_fill = resolve_fill_mode(f, modes[1])
+    f2_fill = resolve_fill_mode(f, modes[2])
+    t.fill[0] = f0_fill
+    t.fill[1] = f0_fill
+    t.fill[2] = f0_fill
+    t.fill_cut[0] = SIZE_MAX
+    t.fill_cut[1] = SIZE_MAX
+    seg = 0
+
+    if cuts[0] != SIZE_MAX and f1_fill != f0_fill:
+        t.fill_cut[0] = cuts[0]
+        t.fill[1] = f1_fill
+        t.fill[2] = f1_fill
+        seg = 1
+
+    if cuts[1] != SIZE_MAX and f2_fill != t.fill[seg]:
+        t.fill_cut[seg] = cuts[1]
+        seg += 1
+        t.fill[seg] = f2_fill
+
+        if seg < 2:
+            t.fill[2] = f2_fill
+
+    legal_mask = 0
+
+    if (f.bits & u32(STR_AVX512)) != 0:
+        legal_mask |= 1
+
+    legal_mask |= 2
+    tikhonov_solve_regimes(f, &tikhonov_cmp_spec, legal_mask, &modes[0], &cuts[0])
+    f0_cmp = resolve_cmp_mode(f, modes[0])
+    f1_cmp = resolve_cmp_mode(f, modes[1])
+    f2_cmp = resolve_cmp_mode(f, modes[2])
+    t.cmp[0] = f0_cmp
+    t.cmp[1] = f0_cmp
+    t.cmp[2] = f0_cmp
+    t.cmp_cut[0] = SIZE_MAX
+    t.cmp_cut[1] = SIZE_MAX
+    seg = 0
+
+    if cuts[0] != SIZE_MAX and f1_cmp != f0_cmp:
+        t.cmp_cut[0] = cuts[0]
+        t.cmp[1] = f1_cmp
+        t.cmp[2] = f1_cmp
+        seg = 1
+
+    if cuts[1] != SIZE_MAX and f2_cmp != t.cmp[seg]:
+        t.cmp_cut[seg] = cuts[1]
+        seg += 1
+        t.cmp[seg] = f2_cmp
+
+        if seg < 2:
+            t.cmp[2] = f2_cmp
+
+    legal_mask = 0
+
+    if (f.bits & u32(STR_AVX512)) != 0:
+        legal_mask |= 1
+
+    legal_mask |= 2
+    tikhonov_solve_regimes(f, &tikhonov_chr_spec, legal_mask, &modes[0], &cuts[0])
+    f0_chr = resolve_chr_mode(f, modes[0])
+    f1_chr = resolve_chr_mode(f, modes[1])
+    f2_chr = resolve_chr_mode(f, modes[2])
+    t.chr[0] = f0_chr
+    t.chr[1] = f0_chr
+    t.chr[2] = f0_chr
+    t.chr_cut[0] = SIZE_MAX
+    t.chr_cut[1] = SIZE_MAX
+    seg = 0
+
+    if cuts[0] != SIZE_MAX and f1_chr != f0_chr:
+        t.chr_cut[0] = cuts[0]
+        t.chr[1] = f1_chr
+        t.chr[2] = f1_chr
+        seg = 1
+
+    if cuts[1] != SIZE_MAX and f2_chr != t.chr[seg]:
+        t.chr_cut[seg] = cuts[1]
+        seg += 1
+        t.chr[seg] = f2_chr
+
+        if seg < 2:
+            t.chr[2] = f2_chr
+
+
+when defined(STR_TEST):
+    @export_c(str_candidates)
+    const str_candidates: []str_config = [
+        {"sse2", 0, {
+            .memcpy = memcpy_sse2, .memmove = memmove_sse2, .memset = memset_sse2, .memcmp = memcmp_sse2,
+            .strlen = strlen_sse2, .strcpy = strcpy_sse2, .strcat = strcat_sse2, .strcmp = strcmp_sse2,
+            .strspn = strspn_sse2, .strcspn = strcspn_sse2, .memchr = memchr_sse2, .strnlen = strnlen_sse2,
+            .strlen_tail = strlen_tail_sse2, .strcmp_tail = strcmp_tail_sse2, .strcpy_long = strcpy_long_sse2, .strnlen_large = strnlen_large_sse2,
+            .strspn_1 = strspn_1_sse2, .strspn_2 = strspn_2_sse2, .strcspn_1 = strcspn_1_sse2, .strcspn_2 = strcspn_2_sse2,
+        }},
+        {"sse2", 0, {
+            .memcpy = memcpy_sse2_jcc, .memmove = memmove_sse2_jcc, .memset = memset_sse2_jcc, .memcmp = memcmp_sse2_jcc,
+            .strlen = strlen_sse2_jcc, .strcpy = strcpy_sse2_jcc, .strcat = strcat_sse2_jcc, .strcmp = strcmp_sse2_jcc,
+            .strspn = strspn_sse2_jcc, .strcspn = strcspn_sse2_jcc, .memchr = memchr_sse2_jcc, .strnlen = strnlen_sse2_jcc,
+            .strlen_tail = strlen_tail_sse2_jcc, .strcmp_tail = strcmp_tail_sse2_jcc, .strcpy_long = strcpy_long_sse2_jcc, .strnlen_large = strnlen_large_sse2_jcc,
+            .strspn_1 = strspn_1_sse2_jcc, .strspn_2 = strspn_2_sse2_jcc, .strcspn_1 = strcspn_1_sse2_jcc, .strcspn_2 = strcspn_2_sse2_jcc,
+        }},
+        {"sse42", STR_SSE42, {
+            .memset = memset_sse42, .strspn = strspn_sse42, .strcspn = strcspn_sse42, .memchr = memchr_sse42,
+            .strspn_1 = strspn_1_sse42, .strspn_2 = strspn_2_sse42, .strcspn_1 = strcspn_1_sse42, .strcspn_2 = strcspn_2_sse42,
+        }},
+        {"sse42", STR_SSE42, {
+            .memset = memset_sse42_jcc, .strspn = strspn_sse42_jcc, .strcspn = strcspn_sse42_flags, .memchr = memchr_sse42_jcc,
+            .strspn_1 = strspn_1_sse42_jcc, .strspn_2 = strspn_2_sse42_jcc, .strcspn_1 = strcspn_1_sse42_jcc, .strcspn_2 = strcspn_2_sse42_jcc,
+        }},
+        {"sse42", STR_SSE42, {
+            .strcspn = strcspn_sse42_jcc,
+        }},
+        {"sse42", STR_SSE42, {
+            .strcspn = strcspn_sse42_flags_jcc,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .memcpy = memcpy_avx2, .memmove = memmove_avx2, .memset = memset_avx2, .memcmp = memcmp_avx2,
+            .strlen = strlen_avx2, .strcpy = strcpy_avx2, .strcat = strcat_avx2, .strcmp = strcmp_avx2,
+            .strspn = strspn_avx2, .strcspn = strcspn_avx2, .memchr = memchr_avx2, .strnlen = strnlen_avx2,
+            .strlen_tail = strlen_tail_avx2, .strcmp_tail = strcmp_tail_avx2, .strcpy_long = strcpy_long_avx2, .strnlen_large = strnlen_large_avx2,
+            .strspn_1 = strspn_1_avx2, .strspn_2 = strspn_2_avx2, .strcspn_1 = strcspn_1_avx2, .strcspn_2 = strcspn_2_avx2,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .memcpy = memcpy_avx2_jcc, .memmove = memmove_avx2_jcc, .memset = memset_avx2_jcc, .memcmp = memcmp_avx2_jcc,
+            .strlen = strlen_avx2_jcc, .strcpy = strcpy_avx2_jcc, .strcat = strcat_avx2_jcc, .strcmp = strcmp_avx2_jcc,
+            .strspn = strspn_avx2_jcc, .strcspn = strcspn_avx2_flags, .memchr = memchr_avx2_jcc, .strnlen = strnlen_avx2_jcc,
+            .strlen_tail = strlen_tail_avx2_jcc, .strcmp_tail = strcmp_tail_avx2_jcc, .strcpy_long = strcpy_long_avx2_jcc, .strnlen_large = strnlen_large_avx2_jcc,
+            .strspn_1 = strspn_1_avx2_jcc, .strspn_2 = strspn_2_avx2_jcc, .strcspn_1 = strcspn_1_avx2_jcc, .strcspn_2 = strcspn_2_avx2_jcc,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .strcspn = strcspn_avx2_jcc,
+        }},
+        {"avx2", STR_SSE42 | STR_AVX2, {
+            .strcspn = strcspn_avx2_flags_jcc,
+        }},
+        {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex, .memmove = memmove_evex, .memset = memset_evex, .memcmp = memcmp_evex,
+            .strlen = strlen_evex, .strcpy = strcpy_evex, .strcat = strcat_evex, .strcmp = strcmp_evex,
+            .strspn = strspn_evex, .strcspn = strcspn_evex, .memchr = memchr_evex, .strnlen = strnlen_evex,
+            .strlen_tail = strlen_tail_evex, .strcmp_tail = strcmp_tail_evex, .strcpy_long = strcpy_long_evex, .strnlen_large = strnlen_large_evex,
+            .strspn_1 = strspn_1_evex, .strspn_2 = strspn_2_evex, .strcspn_1 = strcspn_1_evex, .strcspn_2 = strcspn_2_evex,
+        }},
+        {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex_jcc, .memmove = memmove_evex_jcc, .memset = memset_evex_jcc, .memcmp = memcmp_evex_jcc,
+            .strlen = strlen_evex_jcc, .strcpy = strcpy_evex_jcc, .strcat = strcat_evex_jcc, .strcmp = strcmp_evex_jcc,
+            .strspn = strspn_evex_jcc, .strcspn = strcspn_evex_flags, .memchr = memchr_evex_jcc, .strnlen = strnlen_evex_jcc,
+            .strlen_tail = strlen_tail_evex_jcc, .strcmp_tail = strcmp_tail_evex_jcc, .strcpy_long = strcpy_long_evex_jcc, .strnlen_large = strnlen_large_evex_jcc,
+            .strspn_1 = strspn_1_evex_jcc, .strspn_2 = strspn_2_evex_jcc, .strcspn_1 = strcspn_1_evex_jcc, .strcspn_2 = strcspn_2_evex_jcc,
+        }},
+        {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .strcspn = strcspn_evex_jcc,
+        }},
+        {"evex", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .strcspn = strcspn_evex_flags_jcc,
+        }},
+        {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex512, .memmove = memmove_evex512, .memset = memset_evex512, .memcmp = memcmp_evex512,
+            .strlen = strlen_evex512, .strcpy = strcpy_evex512, .strcat = strcat_evex512, .strcmp = strcmp_evex512,
+            .memchr = memchr_evex512, .strnlen = strnlen_evex512, .strlen_tail = strlen_tail_evex512, .strcmp_tail = strcmp_tail_evex512,
+            .strcpy_long = strcpy_long_evex512, .strnlen_large = strnlen_large_evex512, .strspn_1 = strspn_1_evex512, .strspn_2 = strspn_2_evex512,
+            .strcspn_1 = strcspn_1_evex512, .strcspn_2 = strcspn_2_evex512,
+        }},
+        {"evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, {
+            .memcpy = memcpy_evex512_jcc, .memmove = memmove_evex512_jcc, .memset = memset_evex512_jcc, .memcmp = memcmp_evex512_jcc,
+            .strlen = strlen_evex512_jcc, .strcpy = strcpy_evex512_jcc, .strcat = strcat_evex512_jcc, .strcmp = strcmp_evex512_jcc,
+            .memchr = memchr_evex512_jcc, .strnlen = strnlen_evex512_jcc, .strlen_tail = strlen_tail_evex512_jcc, .strcmp_tail = strcmp_tail_evex512_jcc,
+            .strcpy_long = strcpy_long_evex512_jcc, .strnlen_large = strnlen_large_evex512_jcc, .strspn_1 = strspn_1_evex512_jcc, .strspn_2 = strspn_2_evex512_jcc,
+            .strcspn_1 = strcspn_1_evex512_jcc, .strcspn_2 = strcspn_2_evex512_jcc,
+        }},
+    ]
+
+    @export_c(str_ncandidates)
+    const str_ncandidates: u32 = u32(len(str_candidates))
+
+    @export_c(str_kernels)
+    const str_kernels: []str_kernel = [
+        {"copy_no_rep_sse2", 0, 9, 63, 0, copy_no_rep_sse2, null, null, null},
+        {"copy_no_loop_sse2", 0, 9, 63, 0, copy_no_loop_sse2, null, null, null},
+        {"copy_no_nt_sse2", 0, 9, 63, 0, copy_no_nt_sse2, null, null, null},
+        {"copy_no_nt2_sse2", 0, 9, 63, 0, copy_no_nt2_sse2, null, null, null},
+        {"copy_no_rep_avx2", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_rep_avx2, null, null, null},
+        {"copy_no_loop_avx2", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_loop_avx2, null, null, null},
+        {"copy_no_nt_avx2", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_nt_avx2, null, null, null},
+        {"copy_no_nt2_avx2", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_nt2_avx2, null, null, null},
+        {"copy_no_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_loop_evex, null, null, null},
+        {"copy_no_nt_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt_evex, null, null, null},
+        {"copy_no_nt2_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt2_evex, null, null, null},
+        {"copy_no_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_loop_evex512, null, null, null},
+        {"copy_no_nt_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt_evex512, null, null, null},
+        {"copy_no_nt2_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt2_evex512, null, null, null},
+        {"copy_no_rep_sse2_jcc", 0, 9, 63, 0, copy_no_rep_sse2_jcc, null, null, null},
+        {"copy_no_loop_sse2_jcc", 0, 9, 63, 0, copy_no_loop_sse2_jcc, null, null, null},
+        {"copy_no_nt_sse2_jcc", 0, 9, 63, 0, copy_no_nt_sse2_jcc, null, null, null},
+        {"copy_no_nt2_sse2_jcc", 0, 9, 63, 0, copy_no_nt2_sse2_jcc, null, null, null},
+        {"copy_no_rep_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_rep_avx2_jcc, null, null, null},
+        {"copy_no_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_loop_avx2_jcc, null, null, null},
+        {"copy_no_nt_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_nt_avx2_jcc, null, null, null},
+        {"copy_no_nt2_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 0, copy_no_nt2_avx2_jcc, null, null, null},
+        {"copy_no_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_loop_evex_jcc, null, null, null},
+        {"copy_no_nt_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt_evex_jcc, null, null, null},
+        {"copy_no_nt2_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt2_evex_jcc, null, null, null},
+        {"copy_no_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_loop_evex512_jcc, null, null, null},
+        {"copy_no_nt_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt_evex512_jcc, null, null, null},
+        {"copy_no_nt2_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 0, copy_no_nt2_evex512_jcc, null, null, null},
+        {"copy_of_rep_sse2", 0, 9, 63, 1, copy_of_rep_sse2, null, null, null},
+        {"copy_of_loop_sse2", 0, 9, 63, 1, copy_of_loop_sse2, null, null, null},
+        {"copy_of_nt_sse2", 0, 9, 63, 1, copy_of_nt_sse2, null, null, null},
+        {"copy_of_rep_avx2", STR_SSE42 | STR_AVX2, 9, 63, 1, copy_of_rep_avx2, null, null, null},
+        {"copy_of_loop_avx2", STR_SSE42 | STR_AVX2, 9, 63, 1, copy_of_loop_avx2, null, null, null},
+        {"copy_of_nt_avx2", STR_SSE42 | STR_AVX2, 9, 63, 1, copy_of_nt_avx2, null, null, null},
+        {"copy_of_rep_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_rep_evex, null, null, null},
+        {"copy_of_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_loop_evex, null, null, null},
+        {"copy_of_nt_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_nt_evex, null, null, null},
+        {"copy_of_rep_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_rep_evex512, null, null, null},
+        {"copy_of_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_loop_evex512, null, null, null},
+        {"copy_of_nt_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_nt_evex512, null, null, null},
+        {"copy_of_rep_sse2_jcc", 0, 9, 63, 1, copy_of_rep_sse2_jcc, null, null, null},
+        {"copy_of_loop_sse2_jcc", 0, 9, 63, 1, copy_of_loop_sse2_jcc, null, null, null},
+        {"copy_of_nt_sse2_jcc", 0, 9, 63, 1, copy_of_nt_sse2_jcc, null, null, null},
+        {"copy_of_rep_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 1, copy_of_rep_avx2_jcc, null, null, null},
+        {"copy_of_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 1, copy_of_loop_avx2_jcc, null, null, null},
+        {"copy_of_nt_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 1, copy_of_nt_avx2_jcc, null, null, null},
+        {"copy_of_rep_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_rep_evex_jcc, null, null, null},
+        {"copy_of_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_loop_evex_jcc, null, null, null},
+        {"copy_of_nt_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_nt_evex_jcc, null, null, null},
+        {"copy_of_rep_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_rep_evex512_jcc, null, null, null},
+        {"copy_of_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_loop_evex512_jcc, null, null, null},
+        {"copy_of_nt_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 1, copy_of_nt_evex512_jcc, null, null, null},
+        {"copy_ob_loop_sse2", 0, 9, 63, 2, copy_ob_loop_sse2, null, null, null},
+        {"copy_ob_nt_sse2", 0, 9, 63, 2, copy_ob_nt_sse2, null, null, null},
+        {"copy_ob_loop_avx2", STR_SSE42 | STR_AVX2, 9, 63, 2, copy_ob_loop_avx2, null, null, null},
+        {"copy_ob_nt_avx2", STR_SSE42 | STR_AVX2, 9, 63, 2, copy_ob_nt_avx2, null, null, null},
+        {"copy_ob_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_loop_evex, null, null, null},
+        {"copy_ob_nt_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_nt_evex, null, null, null},
+        {"copy_ob_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_loop_evex512, null, null, null},
+        {"copy_ob_nt_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_nt_evex512, null, null, null},
+        {"copy_ob_loop_sse2_jcc", 0, 9, 63, 2, copy_ob_loop_sse2_jcc, null, null, null},
+        {"copy_ob_nt_sse2_jcc", 0, 9, 63, 2, copy_ob_nt_sse2_jcc, null, null, null},
+        {"copy_ob_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 2, copy_ob_loop_avx2_jcc, null, null, null},
+        {"copy_ob_nt_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 2, copy_ob_nt_avx2_jcc, null, null, null},
+        {"copy_ob_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_loop_evex_jcc, null, null, null},
+        {"copy_ob_nt_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_nt_evex_jcc, null, null, null},
+        {"copy_ob_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_loop_evex512_jcc, null, null, null},
+        {"copy_ob_nt_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 2, copy_ob_nt_evex512_jcc, null, null, null},
+        {"fill_rep", 0, 9, 63, 3, null, fill_rep, null, null},
+        {"fill_loop_sse2", 0, 9, 63, 3, null, fill_loop_sse2, null, null},
+        {"fill_nt_sse2", 0, 9, 63, 3, null, fill_nt_sse2, null, null},
+        {"fill_loop_sse42", STR_SSE42, 9, 63, 3, null, fill_loop_sse42, null, null},
+        {"fill_nt_sse42", STR_SSE42, 9, 63, 3, null, fill_nt_sse42, null, null},
+        {"fill_loop_avx2", STR_SSE42 | STR_AVX2, 9, 63, 3, null, fill_loop_avx2, null, null},
+        {"fill_nt_avx2", STR_SSE42 | STR_AVX2, 9, 63, 3, null, fill_nt_avx2, null, null},
+        {"fill_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_loop_evex, null, null},
+        {"fill_nt_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_nt_evex, null, null},
+        {"fill_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_loop_evex512, null, null},
+        {"fill_nt_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_nt_evex512, null, null},
+        {"fill_rep_jcc", 0, 9, 63, 3, null, fill_rep_jcc, null, null},
+        {"fill_loop_sse2_jcc", 0, 9, 63, 3, null, fill_loop_sse2_jcc, null, null},
+        {"fill_nt_sse2_jcc", 0, 9, 63, 3, null, fill_nt_sse2_jcc, null, null},
+        {"fill_loop_sse42_jcc", STR_SSE42, 9, 63, 3, null, fill_loop_sse42_jcc, null, null},
+        {"fill_nt_sse42_jcc", STR_SSE42, 9, 63, 3, null, fill_nt_sse42_jcc, null, null},
+        {"fill_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 3, null, fill_loop_avx2_jcc, null, null},
+        {"fill_nt_avx2_jcc", STR_SSE42 | STR_AVX2, 9, 63, 3, null, fill_nt_avx2_jcc, null, null},
+        {"fill_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_loop_evex_jcc, null, null},
+        {"fill_nt_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_nt_evex_jcc, null, null},
+        {"fill_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_loop_evex512_jcc, null, null},
+        {"fill_nt_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 9, 63, 3, null, fill_nt_evex512_jcc, null, null},
+        {"cmp_loop_sse2", 0, 7, 63, 4, null, null, cmp_loop_sse2, null},
+        {"cmp_loop_avx2", STR_SSE42 | STR_AVX2, 7, 63, 4, null, null, cmp_loop_avx2, null},
+        {"cmp_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex, null},
+        {"cmp_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex512, null},
+        {"cmp_loop_sse2_jcc", 0, 7, 63, 4, null, null, cmp_loop_sse2_jcc, null},
+        {"cmp_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 7, 63, 4, null, null, cmp_loop_avx2_jcc, null},
+        {"cmp_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex_jcc, null},
+        {"cmp_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 7, 63, 4, null, null, cmp_loop_evex512_jcc, null},
+        {"chr_loop_sse2", 0, 4, 63, 5, null, null, null, chr_loop_sse2},
+        {"chr_loop_sse42", STR_SSE42, 4, 63, 5, null, null, null, chr_loop_sse42},
+        {"chr_loop_avx2", STR_SSE42 | STR_AVX2, 4, 63, 5, null, null, null, chr_loop_avx2},
+        {"chr_loop_evex", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex},
+        {"chr_loop_evex512", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex512},
+        {"chr_loop_sse2_jcc", 0, 4, 63, 5, null, null, null, chr_loop_sse2_jcc},
+        {"chr_loop_sse42_jcc", STR_SSE42, 4, 63, 5, null, null, null, chr_loop_sse42_jcc},
+        {"chr_loop_avx2_jcc", STR_SSE42 | STR_AVX2, 4, 63, 5, null, null, null, chr_loop_avx2_jcc},
+        {"chr_loop_evex_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex_jcc},
+        {"chr_loop_evex512_jcc", STR_SSE42 | STR_AVX2 | STR_AVX512, 4, 63, 5, null, null, null, chr_loop_evex512_jcc},
+    ]
+
+    @export_c(str_nkernels)
+    const str_nkernels: u32 = u32(len(str_kernels))

@@ -25,11 +25,15 @@ jobs:
       - name: Compiler and lab regressions
         run: python3 -m unittest discover -s dev -v
 
-      - name: Build the library and the wasm2o object
-        run: ./build -j"$(nproc)" libstr libstr_wasm2o
+      - name: Build the library, LD_PRELOAD shim, and wasm2o object (offline)
+        run: |
+          ./build -j"$(nproc)" libstr libstr_so libstr_wasm2o
+          LD_PRELOAD="$PWD/.build/libstr.so" python3 -c 'import sys; print("LD_PRELOAD ok:", sys.version.split()[0])'
 
-      - name: Check generated dispatch tables
-        run: python3 dev/lab/check_dispatch.py
+      - name: Verify committed dev/configs.sk matches fleet.json and dispatch tables
+        run: |
+          ./build -j"$(nproc)" configs_check
+          python3 dev/lab/check_dispatch.py
 
       - name: Verify the IR and linked x86-64 code
         run: |

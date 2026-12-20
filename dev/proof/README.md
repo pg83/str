@@ -14,9 +14,9 @@ python3 dev/proof/report.py --summary
 
 `prove_ir` runs the compiler's page-boundary checks, validates transformations
 including the promotion of aligned loads, and checks `@spec` equivalence.
-The current package has 142 checks across SSE2, AVX2, EVEX and EVEX512.
+The current package has 141 checks across SSE2, AVX2, EVEX and EVEX512.
 Install Bitwuzla or Z3 for these checks. To choose the solver explicitly,
-use `python3 dev/strcc.py . -I .build/configs.sk --prove --solver z3`.
+use `python3 dev/strcc.py . -I dev/configs.sk --prove --solver z3`.
 
 `prove_symbolic` runs `prove_ir`, links the release archive with `ld.lld`,
 checks the proof targets and runs all cases in `targets.SMOKE` through

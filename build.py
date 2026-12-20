@@ -10,7 +10,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev
 from lab import arch as lab_arch
 from proof import targets as proof_targets
 
-build.flags.allow({"FLEET_DIR": {"descr": "use a local fleet directory under the source tree"}})
+build.flags.allow({
+    "FLEET_DIR": {"descr": "use a local fleet directory under the source tree"},
+    "FLEET_TRAIN": {"descr": "retrain configs.sk from dev/lab/fleet.json (network dev pipeline)"},
+})
+_retrain = bool(build.flags.FLEET_DIR or build.flags.FLEET_TRAIN)
 _root = Path(__file__).resolve().parent
 FLEET_MANIFEST = {}
 if build.flags.FLEET_DIR:
@@ -100,24 +104,47 @@ configs = command(
     color="yellow",
 )
 
+configs_check = command(
+    name="configs_check",
+    deps=[configs],
+    inputs=["$(B)/configs.sk", "$(S)/dev/configs.sk"],
+    outputs=["$(B)/configs_check.ok"],
+    cmd=["sh", "-c", 'diff -u "$0" "$1" && touch "$2"', "$(S)/dev/configs.sk", "$(B)/configs.sk", "$(B)/configs_check.ok"],
+    descr="CK",
+    color="light-green",
+)
+
+_configs_deps = [configs] if _retrain else []
+_configs_file = "$(B)/configs.sk" if _retrain else "$(S)/dev/configs.sk"
+
 libstr = command(
     name="libstr",
-    deps=[configs],
-    inputs=[*SOURCES, "$(B)/configs.sk"],
+    deps=_configs_deps,
+    inputs=[*SOURCES, _configs_file],
     outputs=["$(B)/libstr.a", "$(B)/post/report.txt"],
-    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-I", "$(B)/configs.sk", "-o", "$(B)/libstr.a", "--out", "$(B)/post"],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-I", _configs_file, "-o", "$(B)/libstr.a", "--out", "$(B)/post"],
     ldflags=["$(B)/libstr.a"],
     descr="CC",
     color="cyan",
 )
 install(libstr)
 
+libstr_so = command(
+    name="libstr_so",
+    deps=[libstr],
+    inputs=["$(B)/libstr.a", "$(S)/dev/mkso.py", "$(S)/dev/lab/preload.c", "$(S)/dev/lab/str_abi.h"],
+    outputs=["$(B)/libstr.so"],
+    cmd=["python3", "$(S)/dev/mkso.py", "--archive", "$(B)/libstr.a", "--out", "$(B)/libstr.so"],
+    descr="LD",
+    color="cyan",
+)
+
 libstr_wasm2o = command(
     name="libstr_wasm2o",
-    deps=[configs],
-    inputs=[*SOURCES, "$(B)/configs.sk"],
+    deps=_configs_deps,
+    inputs=[*SOURCES, _configs_file],
     outputs=["$(B)/wasm2o/libstr.a", "$(B)/wasm2o/libstr.o", "$(B)/wasm2o/report.txt"],
-    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-I", "$(B)/configs.sk", "--abi", "wasm2o", "-o", "$(B)/wasm2o/libstr.a", "--out", "$(B)/wasm2o"],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-I", _configs_file, "--abi", "wasm2o", "-o", "$(B)/wasm2o/libstr.a", "--out", "$(B)/wasm2o"],
     descr="CC",
     color="cyan",
 )
@@ -161,10 +188,10 @@ lab_workload = command(
 
 libstr_lab = command(
     name="libstr_lab",
-    deps=[configs],
-    inputs=[*SOURCES, "$(B)/configs.sk"],
+    deps=_configs_deps,
+    inputs=[*SOURCES, _configs_file],
     outputs=["$(B)/lab/libstr.a", "$(B)/lab/post/libstr.o"],
-    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-D", "STR_TEST", "-I", "$(B)/configs.sk",
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-D", "STR_TEST", "-I", _configs_file,
          "-o", "$(B)/lab/libstr.a", "--out", "$(B)/lab/post"],
     descr="CC",
     color="cyan",
@@ -276,16 +303,16 @@ lab_arch_exec = command(
 lab_preload = command(
     name="lab_preload",
     local=True,
-    deps=[configs, libstr, lab_sysroot],
+    deps=[*_configs_deps, libstr, lab_sysroot],
     inputs=[
-        *SOURCES, "$(B)/configs.sk", "$(B)/libstr.a", "$(B)/lab/sysroot",
+        *SOURCES, _configs_file, "$(B)/libstr.a", "$(B)/lab/sysroot",
         "$(S)/dev/lab/preload.c", "$(S)/dev/lab/choose.c", "$(S)/dev/lab/stubs.c", "$(S)/dev/lab/str_abi.h",
         "$(S)/dev/lab/real_bench.py", "$(S)/dev/lab/lab.py",
     ],
     outputs=["$(B)/lab/libstr.so", "$(B)/lab/libstr_direct.so"],
     cmd=[
         "python3", "$(S)/dev/lab/real_bench.py", "--build-preload",
-        "--archive", "$(B)/libstr.a", "--configs", "$(B)/configs.sk", "--sysroot", "$(B)/lab/sysroot",
+        "--archive", "$(B)/libstr.a", "--configs", _configs_file, "--sysroot", "$(B)/lab/sysroot",
         "--out", "$(B)/lab/libstr.so", "--out-direct", "$(B)/lab/libstr_direct.so",
     ],
     descr="LD",
@@ -358,10 +385,10 @@ group("lab_all", lab, lab_arch_root, lab_arch_exec, lab_preload, lab_record_so, 
 #      linked x86-64 machine code (`$(B)/proof/libstr.elf`) + hardware oracle replay.
 prove_ir = command(
     name="prove_ir",
-    deps=[configs],
-    inputs=[*SOURCES, "$(B)/configs.sk"],
+    deps=_configs_deps,
+    inputs=[*SOURCES, _configs_file],
     outputs=["$(B)/proof/ir_report.txt"],
-    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-I", "$(B)/configs.sk", "--prove", "--prove-out", "$(B)/proof/ir_report.txt"],
+    cmd=["python3", "$(S)/dev/strcc.py", "$(S)", "-I", _configs_file, "--prove", "--prove-out", "$(B)/proof/ir_report.txt"],
     descr="PR",
     color="light-magenta",
 )

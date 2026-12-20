@@ -10,7 +10,11 @@
  * Exporting these 4 bounds-checked tail-calls ensures those calls also execute
  * libstr's SIMD kernels rather than falling back to glibc.
  */
+#ifdef STR_FREESTANDING
+typedef __SIZE_TYPE__ size_t;
+#else
 #include <stddef.h>
+#endif
 #include "str_abi.h"
 
 extern void __chk_fail(void) __attribute__((noreturn));

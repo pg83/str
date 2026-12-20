@@ -2,10 +2,12 @@
 /.lab/
 /arch_pkg_*
 /configs
+/configs_check
 /lab
 /lab_*
 /libstr
 /libstr_probe
+/libstr_so
 /libstr_wasm2o
 /our_sigs
 /proof_*

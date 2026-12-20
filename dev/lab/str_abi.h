@@ -1,8 +1,12 @@
 #ifndef STR_ABI_H
 #define STR_ABI_H
 
+#ifdef STR_FREESTANDING
+typedef __SIZE_TYPE__ size_t;
+#else
 #include <stddef.h>
 #include <stdint.h>
+#endif
 
 typedef unsigned char u8;
 
