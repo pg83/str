@@ -136,6 +136,41 @@ fn read_caches(c: *mut str_cpuid, leaf: u32):
                 c.cache_flags |= 2
 
 
+fn intel_pkg_threads(max_leaf: u32) -> u32:
+    leaf = u32(0)
+    r: [4]u32
+
+    if max_leaf >= 0x1f:
+        cpuid(0x1f, 0, r)
+
+        if (r[1] & 0xffff) != 0:
+            leaf = 0x1f
+
+    if not leaf and max_leaf >= 0x0b:
+        cpuid(0x0b, 0, r)
+
+        if (r[1] & 0xffff) != 0:
+            leaf = 0x0b
+
+    if not leaf:
+        return 0
+
+    threads = u32(0)
+
+    for sub in 0..16:
+        cpuid(leaf, sub, r)
+
+        if ((r[2] >> 8) & 0xff) == 0:
+            break
+
+        t = r[1] & 0xffff
+
+        if t:
+            threads = t
+
+    return threads
+
+
 @export_c(str_cpuid_read, STR_TEST)
 fn str_cpuid_read(c: *mut str_cpuid):
     r: [4]u32
@@ -207,6 +242,15 @@ fn str_cpuid_read(c: *mut str_cpuid):
 
         if not c.l3_kb:
             c.l3_kb = (r[3] >> 18) * 512
+
+    if is_intel(c) and c.l3_sharing:
+        pkg = intel_pkg_threads(c.max_leaf)
+
+        if pkg and pkg < c.l3_sharing:
+            c.l3_sharing = pkg
+    else if is_amd(c) and c.l3_kb and not c.l3_sharing and ext[0] >= 0x8000_0008u32:
+        cpuid(0x8000_0008u32, 0, r)
+        c.l3_sharing = (r[2] & 0xff) + 1
 
 
 fn is_intel(c: *str_cpuid) -> bool:

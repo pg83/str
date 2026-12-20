@@ -12,6 +12,7 @@ import argparse
 import collections
 import concurrent.futures
 import hashlib
+import http.client
 import io
 import json
 import lzma
@@ -200,7 +201,7 @@ def upload_to_view(src_path, name, upload_url=DEFAULT_UPLOAD_URL, verify_public=
             except urllib.error.HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504) or attempt == 3:
                     raise
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError):
                 if attempt == 3:
                     raise
             time.sleep(1.5 * (2 ** attempt))

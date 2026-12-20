@@ -2265,6 +2265,8 @@ fn blk_tup(x: u32, y: u32) -> u32:
             self.assertIsNotNone(hot, (unit, fn_pat, isa))
             scalar_movs = [x['gas'] for x in hot if x['mnemonic'] == 'mov']
             self.assertEqual(scalar_movs, [], f'{unit}[{isa}] {fn_pat} has scalar mov in hot loop: {scalar_movs}')
+            # Compact hot loops (<= 128B) are 64B-aligned so <=64B loops stay in one L1I cache line.
+            self.assertEqual(hot[0]['offset'] % 64, 0, f'{unit}[{isa}] {fn_pat} loop not 64B-aligned: {hot[0]["offset"]:#x}')
 
 
 class SandboxProbeTest(unittest.TestCase):

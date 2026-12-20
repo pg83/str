@@ -179,7 +179,7 @@ def _hot_chain(mf):
     return set(chain)
 
 
-def _layout_items(mf, items, headers, phase, jcc_align, loop_align, jcc64):
+def _layout_items(mf, items, headers, phase, jcc_align, loop_align, jcc64, loop_aligns=None):
     short = {id(it): True for kind, it in items if kind == 'ins' and it.target is not None}
     while True:
         labels = {}
@@ -193,7 +193,8 @@ def _layout_items(mf, items, headers, phase, jcc_align, loop_align, jcc64):
                 if x is mf.entry:
                     pad = (phase - offset) % 64
                 elif x in headers and loop_align:
-                    pad = (-offset) % loop_align
+                    al = loop_aligns.get(x, loop_align) if loop_aligns else loop_align
+                    pad = (-offset) % al
                 pads[id(x)] = pad
                 offset += pad
                 labels[x] = offset
@@ -340,12 +341,28 @@ def assemble(mf, phase=0, jcc_align=False, loop_align=16, jcc64=False):
             size = 32 if it.reloc and it.reloc[0] == 'branch' else None
             b, fields = encode.encode(it.j, None, size)
             it.size, it.fields = len(b), fields
+    loop_aligns = {}
+    if loop_align and headers:
+        bsize = {b: 0 for b in order}
+        cur_b = None
+        for kind, x in items:
+            if kind == 'block':
+                cur_b = x
+            else:
+                bsize[cur_b] += x.size if x.target is None else 2
+        for h in headers:
+            h_pos = position[h]
+            latches = [position[b] for b in order if h in b.loops and any(s is h for s in b.succs) and position[b] >= h_pos]
+            if latches:
+                span = sum(bsize[order[i]] for i in range(h_pos, max(latches) + 1))
+                if span <= 128 and loop_align < 64:
+                    loop_aligns[h] = 64
     if isinstance(phase, str):
         candidates = (0, 32) if phase == 'auto32' else (0, 16, 32, 48)
         hot_bs = _hot_chain(mf)
         best = None
         for ph in candidates:
-            lay = _layout_items(mf, items, headers, ph, jcc_align, loop_align, jcc64)
+            lay = _layout_items(mf, items, headers, ph, jcc_align, loop_align, jcc64, loop_aligns)
             sc = _score_layout(items, hot_bs, lay[3], lay[4])
             if best is None or sc < best[0]:
                 best = (sc, ph, lay)
@@ -353,7 +370,7 @@ def assemble(mf, phase=0, jcc_align=False, loop_align=16, jcc64=False):
         labels, pads, short, offsets, sizes = best[2]
     else:
         chosen_phase = int(phase)
-        labels, pads, short, offsets, sizes = _layout_items(mf, items, headers, chosen_phase, jcc_align, loop_align, jcc64)
+        labels, pads, short, offsets, sizes = _layout_items(mf, items, headers, chosen_phase, jcc_align, loop_align, jcc64, loop_aligns)
     mf.chosen_phase = chosen_phase
     for kind, it in items:
         if kind == 'ins':
