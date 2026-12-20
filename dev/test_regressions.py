@@ -2225,21 +2225,31 @@ fn blk_tup(x: u32, y: u32) -> u32:
 
         # sigs.py normalizes intra-section call rel32 targets (layout shifts do not alter caller hash).
         import sigs
-        m_probe = sigs.build_manifest(lab.ROOT / '.build/lab_probe/libstr.a')[0]
-        self.assertIn('str_cpuid_read', m_probe['cpuid'])
-        o, ar = sigs._load_libstr_obj(lab.ROOT / '.build/lab_probe/libstr.a')
-        sym = next(s for s in o.symbols if s.name == 'str_cpuid_read' and s.size > 0)
-        sec = o.sections[sym.shndx]
-        # Shift a copy of the object's call rel32 displacement target: verify call_intra is used on read_caches.
-        rel_offs = {r.offset - sym.value for r in o.relocs.get(sec.index, ()) if sym.value <= r.offset < sym.value + sym.size}
-        insns = x86.decode(sec.data[sym.value:sym.value + sym.size], sym.value)
-        intra_calls = [
-            i for i in insns
-            if len(i['ops']) == 1 and i['ops'][0]['kind'] == 'NearBranch' and i['ops'][0]['size'] == 32
-            and not (sym.value <= i['ops'][0]['branch'] < sym.value + sym.size)
-            and (i['offset'] - sym.value + i['ops'][0]['field_pos']) not in rel_offs
-        ]
-        self.assertTrue(intra_calls, 'expected intra-section call rel32 in str_cpuid_read')
+        probe_a = lab.ROOT / '.build/lab_probe/libstr.a'
+        with tempfile.TemporaryDirectory() as tmp:
+            if not probe_a.is_file():
+                probe_a = Path(tmp) / 'libstr.a'
+                subprocess.run(
+                    [sys.executable, str(lab.ROOT / 'dev/strcc.py'), str(lab.ROOT),
+                     '-D', 'STR_TEST', '-I', str(lab.ROOT / 'dev/configs.sk'),
+                     '-o', str(probe_a), '--out', str(Path(tmp) / 'post')],
+                    check=True, stdout=subprocess.DEVNULL,
+                )
+            m_probe = sigs.build_manifest(probe_a)[0]
+            self.assertIn('str_cpuid_read', m_probe['cpuid'])
+            o, ar = sigs._load_libstr_obj(probe_a)
+            sym = next(s for s in o.symbols if s.name == 'str_cpuid_read' and s.size > 0)
+            sec = o.sections[sym.shndx]
+            # Shift a copy of the object's call rel32 displacement target: verify call_intra is used on read_caches.
+            rel_offs = {r.offset - sym.value for r in o.relocs.get(sec.index, ()) if sym.value <= r.offset < sym.value + sym.size}
+            insns = x86.decode(sec.data[sym.value:sym.value + sym.size], sym.value)
+            intra_calls = [
+                i for i in insns
+                if len(i['ops']) == 1 and i['ops'][0]['kind'] == 'NearBranch' and i['ops'][0]['size'] == 32
+                and not (sym.value <= i['ops'][0]['branch'] < sym.value + sym.size)
+                and (i['offset'] - sym.value + i['ops'][0]['field_pos']) not in rel_offs
+            ]
+            self.assertTrue(intra_calls, 'expected intra-section call rel32 in str_cpuid_read')
 
         # phi CSE + loop-depth coalescing keep hot loops free of redundant scalar mov copies.
         for unit, fn_pat, isa in (
