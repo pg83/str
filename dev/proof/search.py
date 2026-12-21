@@ -1724,6 +1724,77 @@ class MemmemBase:
                 ranges.append((base_off, w_win))
         return ranges
 
+    def _offset_pc(self, prover, st, clean_pc):
+        """Cancel symbolic self.hay from pointer comparisons (hay + a < hay + b => a < b) via Modus Ponens.
+
+        Bitwuzla spends seconds/minutes on 64-bit carry chains when several `hay + off` comparisons
+        sit together; proving `a < 2^48`, `b < 2^48`, and the 5-term cancellation lemma drops `hay`
+        and cuts gap/bound queries from >180s to ~0.04s.
+        """
+        hay_vars = S.variables(self.hay)
+        top = const(64, P.USER_HI)
+        bnd = const(64, 1 << 48)
+        off_pc = [c for c in clean_pc if not (S.variables(c) & hay_vars)]
+        ptr_cmps = [c for c in clean_pc if (S.variables(c) & hay_vars)]
+        if not ptr_cmps:
+            return off_pc
+        # Prove universal pointer-cancellation lemmas once (0.005s):
+        #   h < USER_HI /\ x < 2^48 /\ y < 2^48 /\ (h + x < h + y) => x < y (and <=).
+        if not getattr(self, '_hay_cancel_proved', False):
+            hc_h, hc_x, hc_y = var('hc_h', 64), var('hc_x', 64), var('hc_y', 64)
+            st_lem = st.copy()
+            st_lem.pc = [S.ult(hc_h, top), S.ult(hc_x, bnd), S.ult(hc_y, bnd)]
+            prover.prove(st_lem, [
+                ('ptr-cmp cancel lemma (<)', [S.ult(S.add(hc_h, hc_x), S.add(hc_h, hc_y)), S.not_(S.ult(hc_x, hc_y))]),
+                ('ptr-cmp cancel lemma (<=)', [S.ule(S.add(hc_h, hc_x), S.add(hc_h, hc_y)), S.not_(S.ule(hc_x, hc_y))]),
+            ], [hc_h, hc_x, hc_y])
+            self._hay_cancel_proved = True
+        # Cache already-checked ring identities (p0 == hay + a, p1 == hay + b) per term id.
+        id_cache = getattr(self, '_hay_id_cache', None)
+        if id_cache is None:
+            id_cache = self._hay_id_cache = set()
+        st_off = st.copy()
+        st_off.pc = off_pc
+        for c in ptr_cmps:
+            op, p0, p1 = c.op, None, None
+            if op in ('ult', 'ule'):
+                p0, p1 = c.args
+            elif op == 'not' and c.args[0].op in ('ult', 'ule'):
+                inner = c.args[0]
+                op = 'ule' if inner.op == 'ult' else 'ult'
+                p0, p1 = inner.args[1], inner.args[0]
+            else:
+                continue
+            a = X.offset_from(p0, self.hay)
+            b = X.offset_from(p1, self.hay)
+            if a is None or b is None or (S.variables(a) & hay_vars) or (S.variables(b) & hay_vars):
+                continue
+            # 1) Machine-check pure mod-2^64 ring identities p0 == hay + a and p1 == hay + b (0.0005s).
+            if c.id not in id_cache:
+                if (self.solver.check(S.not_(S.eq(p0, S.add(self.hay, a))), bare=True, timeout=2) != 'unsat'
+                        or self.solver.check(S.not_(S.eq(p1, S.add(self.hay, b))), bare=True, timeout=2) != 'unsat'):
+                    continue
+                st_id = st.copy()
+                st_id.pc = []
+                prover.prove(st_id, [
+                    ('ptr-cmp cancel: lhs == hay + a', [S.not_(S.eq(p0, S.add(self.hay, a)))]),
+                    ('ptr-cmp cancel: rhs == hay + b', [S.not_(S.eq(p1, S.add(self.hay, b)))]),
+                ], [self.hay, a, b])
+                id_cache.add(c.id)
+            c_off = S.ult(a, b) if op == 'ult' else S.ule(a, b)
+            # 2) Machine-check a < 2^48 and b < 2^48 from hay-free off_pc + base (0.002s each).
+            if self.solver.check(*off_pc, S.not_(S.ult(a, bnd)), timeout=2) != 'unsat':
+                continue
+            if self.solver.check(*off_pc, S.not_(S.ult(b, bnd)), timeout=2) != 'unsat':
+                continue
+            st_off.pc = list(off_pc)
+            prover.prove(st_off, [
+                ('ptr-cmp cancel: lhs offset < 2^48', [S.not_(S.ult(a, bnd))]),
+                ('ptr-cmp cancel: rhs offset < 2^48', [S.not_(S.ult(b, bnd))]),
+            ], self.show())
+            off_pc.append(c_off)
+        return off_pc
+
     def _completeness_obs(self, st, tag, w_cond, pos=None):
         """Build fast, sound Modus Ponens completeness obligations using disjoint per-window concrete lane splits."""
         # Fast exit if w_cond is already impossible on this path (e.g. `found` on a `return null` path).
@@ -1736,6 +1807,7 @@ class MemmemBase:
         # Step 1: For every tzcnt drain window on this path, prove w cannot hit a cleared bit (0.01s pure BV + eq).
         tz_zero_by_base = {}
         nul_facts = []
+        early_bounds = []
         for bo, b_orig, b_cur, base_off, w_win, mbits in tz_links:
             c_cur = X.tzcnt(b_cur)
             c64 = S.zext(c_cur, 64) if mbits < 64 else c_cur
@@ -1756,6 +1828,7 @@ class MemmemBase:
             elif pos is not None and self.solver.check(*st.pc, *w_cond, S.not_(S.ult(self.w, p_last)), timeout=2) == 'unsat':
                 # Early match at pos == p_last: since w < base_off + ctz(b_cur), bit (w - base_off) is 0 in b_cur & bo.
                 obs.append(('%s: early match w < base + ctz(b_cur)' % tag, list(w_cond) + [S.not_(S.ult(self.w, p_last))]))
+                early_bounds.append((p_last, S.add(base_off, const(64, w_win))))
                 tz_zero_by_base.setdefault(base_off.id, []).append((base_off, b_orig, w_win))
             elif hasattr(self, 'h_no_nul') and self.solver.check(*st.pc, self.h_no_nul(p_last), *w_cond,
                                                                  S.not_(S.ult(self.w, p_last)), timeout=2) == 'unsat':
@@ -1764,6 +1837,7 @@ class MemmemBase:
                 nul_facts.append(nf)
                 obs.append(('%s: early NUL w < base + ctz(b_cur)' % tag,
                             [nf] + list(w_cond) + [S.not_(S.ult(self.w, p_last))]))
+                early_bounds.append((p_last, S.add(base_off, const(64, w_win))))
                 tz_zero_by_base.setdefault(base_off.id, []).append((base_off, b_orig, w_win))
         tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
         clean_pc = [c for c in st.pc if not (S.variables(c) & tz_drop)]
@@ -1771,15 +1845,64 @@ class MemmemBase:
         ranges = self._candidate_ranges(st)
         total_offs = sum(nb for _, nb in ranges)
         if ranges and total_offs <= 512 and not hasattr(st, 'used_eq'):
-            gap = nul_facts + list(w_cond) + [S.not_(S.ult(S.sub(self.w, o), const(64, nb))) for o, nb in ranges]
-            if self.solver.check(*st.pc, *gap, timeout=2) == 'unsat':
+            excl_all = [S.not_(S.ult(S.sub(self.w, o), const(64, nb))) for o, nb in ranges]
+            gap = nul_facts + list(w_cond) + excl_all
+            gap_ok = False
+            clean_w = [c for c in w_cond if not (S.variables(c) & tz_drop)]
+            # Sound weakening: discharge gap under hay-free & array-free off_pc first (~0.03s instead of 180s+ carry-chain blowup).
+            off_pc = None
+            if len(clean_w) == len(w_cond) and not any(S.variables(c) & tz_drop for c in nul_facts + excl_all):
+                off_pc = self._offset_pc(self.solver.prover, st, clean_pc)
+                if self.solver.check(*off_pc, *gap, timeout=2) == 'unsat':
+                    st_gap = st.copy()
+                    st_gap.pc = off_pc
+                    self.solver.prover.prove(st_gap, [('%s (gap: w covered by scanned windows)' % tag, gap)], self.show())
+                    gap_ok = True
+            if not gap_ok and early_bounds:
+                # Step 1 already proved w < p_last; by u64 transitivity with p_last < base_off + w_win (pure BV),
+                # w < base_off + w_win (array-free & tzcnt-free!), letting off_pc discharge the gap in ~0.005s!
+                if off_pc is None:
+                    off_pc = self._offset_pc(self.solver.prover, st, clean_pc)
+                for p_last, hi in reversed(early_bounds):
+                    gap_hi = clean_w + [S.ult(self.w, hi)] + excl_all
+                    if not any(S.variables(c) & tz_drop for c in gap_hi) and self.solver.check(*off_pc, *gap_hi, timeout=2) == 'unsat':
+                        p_bnd = [S.not_(S.ult(p_last, hi))]
+                        if self.solver.check(*st.pc, *p_bnd, timeout=2) == 'unsat':
+                            obs.append(('%s (gap: p_last < window end)' % tag, p_bnd))
+                            st_gap = st.copy()
+                            st_gap.pc = off_pc
+                            self.solver.prover.prove(st_gap, [('%s (gap: w covered by scanned windows)' % tag, gap_hi)], self.show())
+                            gap_ok = True
+                            break
+            if not gap_ok and pos is not None and any(c.op == 'ult' and c.args == (self.w, pos) for c in w_cond):
+                # On found paths, w < pos carries H/N arrays inside pos = o_hit + tzcnt(m).
+                # By transitivity of unsigned < on u64: if pos < o_hit + nb_hit, then w < o_hit + nb_hit
+                # (array-free!), letting off_pc discharge the gap in ~0.03s.
+                if off_pc is None:
+                    off_pc = self._offset_pc(self.solver.prover, st, clean_pc)
+                for o_hit, nb_hit in reversed(ranges):
+                    hi = S.add(o_hit, const(64, nb_hit))
+                    gap_hi = nul_facts + clean_w + [S.ult(self.w, hi)] + excl_all
+                    if not any(S.variables(c) & tz_drop for c in gap_hi) and self.solver.check(*off_pc, *gap_hi, timeout=2) == 'unsat':
+                        pos_bound = [S.not_(S.ult(pos, hi))]
+                        if self.solver.check(*st.pc, *w_cond, *pos_bound, timeout=2) == 'unsat':
+                            obs.append(('%s (gap: pos < window end)' % tag, list(w_cond) + pos_bound))
+                            st_gap = st.copy()
+                            st_gap.pc = off_pc
+                            self.solver.prover.prove(st_gap, [('%s (gap: w covered by scanned windows)' % tag, gap_hi)], self.show())
+                            gap_ok = True
+                            break
+            if not gap_ok and self.solver.check(*st.pc, *gap, timeout=2) == 'unsat':
                 obs.append(('%s (gap: w covered by scanned windows)' % tag, gap))
+                gap_ok = True
+            if gap_ok:
                 excl = []
                 for widx, (o, nb) in enumerate(ranges):
                     tz_list = tz_zero_by_base.get(o.id, ())
                     o1, o2 = S.add(o, i1), S.add(o, i2)
                     if not tz_list:
                         # Also handle zero-mask clear_low paths (`(raw & clear_mask) == 0` in st.pc): split raw vs clear_mask!
+                        # Only bind a zero-mask to window `o` if its raw mask actually matches window `o` (bare unsat on lane 0).
                         zero_clear = []
                         for c in st.pc:
                             if c.op == 'eq' and len(c.args) == 2:
@@ -1791,7 +1914,15 @@ class MemmemBase:
                                 if z_cand is not None and z_cand.op == 'and':
                                     a0, a1 = z_cand.args
                                     if bool(S.variables(a0) & self._arr_names) != bool(S.variables(a1) & self._arr_names):
-                                        zero_clear.append((o, z_cand, min(nb, z_cand.w)))
+                                        raw_part = a0 if (S.variables(a0) & self._arr_names) else a1
+                                        probe_j = min(nb, z_cand.w) - 1
+                                        if self.solver.check(
+                                            S.eq(self.hbyte(S.add(o1, const(64, probe_j))), self.nbyte(i1)),
+                                            S.eq(self.hbyte(S.add(o2, const(64, probe_j))), self.nbyte(i2)),
+                                            S.is_zero(extract_bit(raw_part, probe_j)),
+                                            bare=True, timeout=1,
+                                        ) == 'unsat':
+                                            zero_clear.append((o, z_cand, min(nb, z_cand.w)))
                         if zero_clear:
                             tz_list = zero_clear
                     if tz_list:
@@ -1819,11 +1950,15 @@ class MemmemBase:
                                 mask_hits.append(S.and_(S.eq(self.w, x), S.or_(*m_disj)))
                         st_sc = st.copy()
                         st_sc.pc = clean_pc
-                        # Sound weakening: check raw SIMD bit match first (bare if possible, else clean_pc), then pure-BV clear_low mask.
+                        # Sound weakening: check raw SIMD bit match in 16-lane chunks (bare if possible, else clean_pc), then pure-BV clear_low mask.
+                        raw_chunks = [raw_hits[i:i + 16] for i in range(0, len(raw_hits), 16)]
+                        bare_ok = all(self.solver.check(S.or_(*ch), bare=True, timeout=2) == 'unsat' for ch in raw_chunks)
                         st_raw = st.copy()
-                        st_raw.pc = [] if self.solver.check(S.or_(*raw_hits), bare=True, timeout=2) == 'unsat' else clean_pc
-                        self.solver.prover.prove(st_raw, [('%s (hit window %d)' % (tag, widx),
-                                                           ([] if not st_raw.pc else clean_w + list(excl)) + [S.or_(*raw_hits)])], self.show())
+                        st_raw.pc = [] if bare_ok else clean_pc
+                        raw_obs = [('%s (hit window %d.%d)' % (tag, widx, ci),
+                                    ([] if bare_ok else clean_w + list(excl)) + [S.or_(*ch)])
+                                   for ci, ch in enumerate(raw_chunks)]
+                        self.solver.prover.prove(st_raw, raw_obs, self.show())
                         if mask_hits:
                             self.solver.prover.prove(st_sc, [('%s (hit window %d mask)' % (tag, widx),
                                                               clean_w + list(excl) + [S.or_(*mask_hits)])], self.show())
@@ -1834,8 +1969,18 @@ class MemmemBase:
                             hits.append(S.and_(S.eq(self.w, x),
                                                S.eq(self.hbyte(S.add(o1, const(64, j))), self.nbyte(i1)),
                                                S.eq(self.hbyte(S.add(o2, const(64, j))), self.nbyte(i2))))
-                        obs.append(('%s (hit window %d)' % (tag, widx),
-                                    nul_facts + saved_simd + list(w_cond) + list(excl) + [S.or_(*hits)]))
+                        # Sound weakening: discharge pure SIMD window mismatch in 16-lane chunks under SIMD-only constraints
+                        # (drops tzcnt / hay / page_end / work / slack from st.pc -> ~0.05s per chunk on EVEX-512!).
+                        simd_only = [c for c in st.pc if (S.variables(c) & self._arr_names) and not (S.variables(c) & getattr(st, 'tz_mask_vars', frozenset()))] + saved_simd
+                        hit_chunks = [hits[i:i + 16] for i in range(0, len(hits), 16)]
+                        if simd_only and all(self.solver.check(*simd_only, S.or_(*ch), timeout=2) == 'unsat' for ch in hit_chunks):
+                            st_win = st.copy()
+                            st_win.pc = simd_only
+                            win_obs = [('%s (hit window %d.%d)' % (tag, widx, ci), [S.or_(*ch)]) for ci, ch in enumerate(hit_chunks)]
+                            self.solver.prover.prove(st_win, win_obs, self.show())
+                        else:
+                            obs.append(('%s (hit window %d)' % (tag, widx),
+                                        nul_facts + saved_simd + list(w_cond) + list(excl) + [S.or_(*hits)]))
                     excl.append(S.not_(S.ult(S.sub(self.w, o), const(64, nb))))
                 return obs
         # Fallback for scalar/uncovered paths: direct check with m_witnesses + tz_links.
@@ -2416,13 +2561,24 @@ class MemmemLong(MemmemBase):
         h_off = S.sub(p1_off, i1)
         span = S.sub(self.hl, self.nl)
         lim_off = S.sub(span, const(64, self.W - 1))
+        tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
+        clean_pc = [c for c in st.pc if not (S.variables(c) & tz_drop)]
+        off_pc = self._offset_pc(prover, st, clean_pc)
+        st_off = st.copy()
+        st_off.pc = off_pc
+        w_lim_q1 = [S.not_(S.ule(h_off, S.add(h_off, const(64, self.W))))]
+        w_lim_q2 = [S.not_(S.ult(lim_off, S.add(h_off, const(64, self.W))))]
         obs = [
-            ('w_join: i1 < nl and i2 < nl', [S.not_(S.and_(S.ult(i1, self.nl), S.ult(i2, self.nl)))]),
+            ('w_join: i1 < nl', [S.not_(S.ult(i1, self.nl))]),
+            ('w_join: i2 < nl', [S.not_(S.ult(i2, self.nl))]),
             ('w_join: p2 == hay + h_off + i2', [S.not_(S.eq(p2_off, S.add(h_off, i2)))]),
             ('w_join: h_off <= span + 1', [S.not_(S.ule(h_off, S.add(span, const(64, 1))))]),
-            ('w_join: limit < h_off + W', [S.not_(S.and_(S.ule(h_off, S.add(h_off, const(64, self.W))),
-                                                         S.ult(lim_off, S.add(h_off, const(64, self.W)))))]),
         ]
+        for lbl, q in (('w_join: h_off + W no-wrap', w_lim_q1), ('w_join: limit < h_off + W', w_lim_q2)):
+            if self.solver.check(*off_pc, *q, timeout=2) == 'unsat':
+                prover.prove(st_off, [(lbl, q)], self.show() + [h_off, i1, i2])
+            else:
+                obs.append((lbl, q))
         obs += self._completeness_obs(st, 'w_join: completeness h_off <= w', [self.w_valid, S.ult(self.w, h_off)])
         prover.prove(st, obs, self.show() + [h_off, i1, i2])
         key = (i1.id, i2.id)
@@ -2454,8 +2610,13 @@ class MemmemLong(MemmemBase):
             S.ule(gh_off, S.add(gh_off, i2)), S.ule(S.add(gh_off, i2), S.sub(self.hl, const(64, self.W))),
         ]
         st_wb = g.copy()
-        st_wb.pc = base_pc + [S.ule(gh_off, lim_off)]
-        prover.prove(st_wb, [('w_join: gh_off + i1/i2 <= hl - W', [S.not_(S.and_(*w_bounds))])], self.show() + [gh_off, i1, i2])
+        st_wb.pc = [S.ult(i1, self.nl), S.ult(i2, self.nl), S.ule(gh_off, lim_off)]
+        prover.prove(st_wb, [
+            ('w_join: gh_off + i1 no-wrap', [S.not_(w_bounds[0])]),
+            ('w_join: gh_off + i1 <= hl - W', [S.not_(w_bounds[1])]),
+            ('w_join: gh_off + i2 no-wrap', [S.not_(w_bounds[2])]),
+            ('w_join: gh_off + i2 <= hl - W', [S.not_(w_bounds[3])]),
+        ], self.show() + [gh_off, i1, i2])
         for br_cond, extra in ((S.ule(gh_off, lim_off), w_bounds), (S.ult(lim_off, gh_off), [])):
             gb = g.copy()
             gb.pc = base_pc + [br_cond] + extra
@@ -2475,9 +2636,18 @@ class MemmemLong(MemmemBase):
         h_off = S.sub(st.gpr[self._ov_join_r], self.hay)
         span = S.sub(self.hl, self.nl)
         lim_off = S.sub(span, const(64, self.W - 1))
-        obs = [
-            ('ov_join: limit < h_off <= span', [S.not_(S.and_(S.ult(lim_off, h_off), S.ule(h_off, span)))]),
-        ]
+        tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
+        clean_pc = [c for c in st.pc if not (S.variables(c) & tz_drop)]
+        off_pc = self._offset_pc(prover, st, clean_pc)
+        st_off = st.copy()
+        st_off.pc = off_pc
+        obs = []
+        for lbl, q in (('ov_join: limit < h_off', [S.not_(S.ult(lim_off, h_off))]),
+                       ('ov_join: h_off <= span', [S.not_(S.ule(h_off, span))])):
+            if self.solver.check(*off_pc, *q, timeout=2) == 'unsat':
+                prover.prove(st_off, [(lbl, q)], self.show() + [h_off, i1, i2])
+            else:
+                obs.append((lbl, q))
         obs += self._completeness_obs(st, 'ov_join: completeness h_off <= w', [self.w_valid, S.ult(self.w, h_off)])
         prover.prove(st, obs, self.show() + [h_off, i1, i2])
         key = (i1.id, i2.id)
@@ -2503,7 +2673,14 @@ class MemmemLong(MemmemBase):
             S.ult(lim_off, ov_hoff), S.ule(ov_hoff, span),
             S.or_(S.not_(self.w_valid), S.ule(ov_hoff, self.w)),
         ]
-        prover.prove(g, [('ov_join: lim_off + i1/i2 <= hl - W', [S.not_(S.and_(*ov_bounds))])], self.show() + [ov_hoff, i1, i2])
+        st_ov = g.copy()
+        st_ov.pc = [S.ult(i1, self.nl), S.ult(i2, self.nl)]
+        prover.prove(st_ov, [
+            ('ov_join: lim_off + i1 no-wrap', [S.not_(ov_bounds[0])]),
+            ('ov_join: lim_off + i1 <= hl - W', [S.not_(ov_bounds[1])]),
+            ('ov_join: lim_off + i2 no-wrap', [S.not_(ov_bounds[2])]),
+            ('ov_join: lim_off + i2 <= hl - W', [S.not_(ov_bounds[3])]),
+        ], self.show() + [ov_hoff, i1, i2])
         g.pc += ov_bounds
         succ = prover.mach.step(g)
         for s_nxt, cond in succ:
@@ -2593,20 +2770,42 @@ class MemmemLong(MemmemBase):
             span = S.sub(self.hl, self.nl)
             lim2 = S.sub(span, const(64, 2 * self.W - 1))
             tag = 'simd2w_%s' % ('step' if back else 'base')
+            tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
+            clean_pc = [c for c in st.pc if not (S.variables(c) & tz_drop)]
+            off_pc = self._offset_pc(prover, st, clean_pc)
+            st_off = st.copy()
+            st_off.pc = off_pc
+            lim2_q1 = [S.not_(S.ule(const(64, 2 * self.W - 1), span))]
+            lim2_q2 = [S.not_(S.ule(h_off, lim2))]
             obs = [
-                ('%s: i1 < nl and i2 < nl' % tag, [S.not_(S.and_(S.ult(i1, self.nl), S.ult(i2, self.nl)))]),
+                ('%s: i1 < nl' % tag, [S.not_(S.ult(i1, self.nl))]),
+                ('%s: i2 < nl' % tag, [S.not_(S.ult(i2, self.nl))]),
                 ('%s: p2 == hay + h_off + i2' % tag, [S.not_(S.eq(p2_off, S.add(h_off, i2)))]),
-                ('%s: h_off <= span - (2*W - 1)' % tag, [S.not_(S.and_(S.ule(const(64, 2 * self.W - 1), span), S.ule(h_off, lim2)))]),
-                ('%s: h_off + i1/i2 <= hl - 2*W' % tag,
-                 [S.not_(S.and_(S.ule(h_off, p1_off), S.ule(p1_off, S.sub(self.hl, const(64, 2 * self.W))),
-                                S.ule(h_off, p2_off), S.ule(p2_off, S.sub(self.hl, const(64, 2 * self.W)))))]),
             ]
+            for lbl, q in (('%s: 2*W - 1 <= span' % tag, lim2_q1), ('%s: h_off <= span - (2*W - 1)' % tag, lim2_q2)):
+                if self.solver.check(*off_pc, *q, timeout=2) == 'unsat':
+                    prover.prove(st_off, [(lbl, q)], self.show() + [h_off, i1, i2])
+                else:
+                    obs.append((lbl, q))
             if back:
                 obs += self._completeness_obs(st, '%s: completeness h_off <= w' % tag,
                                               [self.w_valid, S.ult(self.w, h_off)])
             else:
                 obs.append(('%s: completeness h_off <= w' % tag, [self.w_valid, S.ult(self.w, h_off)]))
             prover.prove(st, obs, self.show() + [h_off, i1, i2])
+            # Modus Ponens: derive the 4 pointer-range bounds directly from the proved loop facts (0.002s, zero hay/arrays).
+            st_bnd = st.copy()
+            st_bnd.pc = [
+                S.ult(i1, self.nl), S.ult(i2, self.nl),
+                S.eq(p2_off, S.add(h_off, i2)),
+                S.ule(const(64, 2 * self.W - 1), span), S.ule(h_off, lim2),
+            ]
+            prover.prove(st_bnd, [
+                ('%s: h_off + i1 no-wrap' % tag, [S.not_(S.ule(h_off, p1_off))]),
+                ('%s: h_off + i1 <= hl - 2*W' % tag, [S.not_(S.ule(p1_off, S.sub(self.hl, const(64, 2 * self.W))))]),
+                ('%s: h_off + i2 no-wrap' % tag, [S.not_(S.ule(h_off, p2_off))]),
+                ('%s: h_off + i2 <= hl - 2*W' % tag, [S.not_(S.ule(p2_off, S.sub(self.hl, const(64, 2 * self.W))))]),
+            ], self.show() + [h_off, i1, i2])
             return (i1, i2)
 
         def hav(prover, st, ctx):
@@ -2867,13 +3066,34 @@ class StrstrBase(MemmemBase):
         ranges = self._candidate_ranges(st)
         fast_ranges = [(o, nb) for o, nb in ranges if o.id not in drained_bases]
         gap = list(cond) + [S.not_(S.ult(S.sub(self.hl, o), const(64, nb))) for o, nb in ranges]
-        if ranges and self.solver.check(*st.pc, *gap, timeout=2) == 'unsat':
-            obs.append(('%s (gap: hl covered by scanned windows)' % tag, gap))
+        gap_ok = False
+        if ranges:
+            tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
+            clean_pc = [c for c in st.pc if not (S.variables(c) & tz_drop)]
+            if not any(S.variables(c) & tz_drop for c in gap):
+                off_pc = self._offset_pc(self.solver.prover, st, clean_pc)
+                if self.solver.check(*off_pc, *gap, timeout=2) == 'unsat':
+                    st_gap = st.copy()
+                    st_gap.pc = off_pc
+                    self.solver.prover.prove(st_gap, [('%s (gap: hl covered by scanned windows)' % tag, gap)], self.show())
+                    gap_ok = True
+            if not gap_ok and self.solver.check(*st.pc, *gap, timeout=2) == 'unsat':
+                obs.append(('%s (gap: hl covered by scanned windows)' % tag, gap))
+                gap_ok = True
+        if gap_ok:
             excl = [S.not_(S.ult(S.sub(self.hl, o), const(64, nb))) for o, nb in ranges if o.id in drained_bases]
+            simd_only = [c for c in st.pc if (S.variables(c) & self._arr_names) and not (S.variables(c) & getattr(st, 'tz_mask_vars', frozenset()))] + saved_simd
             for widx, (o, nb) in enumerate(fast_ranges):
                 hits = [S.and_(S.eq(self.hl, S.add(o, const(64, j))), S.is_zero(self.hbyte(S.add(o, const(64, j)))))
                         for j in range(nb)]
-                obs.append(('%s (hit window %d)' % (tag, widx), saved_simd + list(cond) + list(excl) + [S.or_(*hits)]))
+                hit_chunks = [hits[i:i + 16] for i in range(0, len(hits), 16)]
+                if simd_only and all(self.solver.check(*simd_only, S.or_(*ch), timeout=2) == 'unsat' for ch in hit_chunks):
+                    st_win = st.copy()
+                    st_win.pc = simd_only
+                    win_obs = [('%s (hit window %d.%d)' % (tag, widx, ci), [S.or_(*ch)]) for ci, ch in enumerate(hit_chunks)]
+                    self.solver.prover.prove(st_win, win_obs, self.show())
+                else:
+                    obs.append(('%s (hit window %d)' % (tag, widx), saved_simd + list(cond) + list(excl) + [S.or_(*hits)]))
                 excl.append(S.not_(S.ult(S.sub(self.hl, o), const(64, nb))))
             return obs
         obs.append((tag, saved_simd + cond))

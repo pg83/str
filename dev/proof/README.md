@@ -47,8 +47,13 @@ loops for the size-class arrays. Bundles sharing the exact same ELF symbol,
 specification, bounds and callees reuse one solver result.
 Calls through the runtime-selected arrays
 rely on their contracts. This suite does not prove every possible kernel
-in those arrays. The checks of `memmem` and `strstr` cover concrete inputs
-only. Both functions remain outside the symbolic proof set.
+in those arrays. Inductive machine-code proofs for `memmem` and `strstr`
+(`dev/proof/search.py`) cover all 24 substring targets across SSE2, AVX2,
+EVEX, and EVEX-512 (`strstr_chr`, `maximal_suffix`, `two_way_{memmem,strstr}`,
+`memmem_scan`, `memmem_long`, `strstr_page_scan`, `strstr_long`, and
+`strstr_scan`), with the Crochemore-Perrin Critical Factorization Theorem
+stated at the `maximal_suffix` boundary; representative targets for every
+kernel class run in `targets.SMOKE`.
 
 Choose an individual target with `./build proof_SPEC_CONFIG` or
 `./build proof_WRAPPER`. For example, `proof_mempcpy` depends on the

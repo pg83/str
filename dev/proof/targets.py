@@ -152,6 +152,8 @@ SMOKE = (
     ('maximal_suffix', 'maximal_suffix', 'maximal_suffix', ('--induct', '--classes', '1')),
     ('two_way_memmem', 'two_way', 'two_way_memmem', ('--induct', '--classes', '1')),
     ('memmem_scan_sse2', 'memmem_scan_sse2', 'memmem_scan', ('--induct', '--classes', '1')),
+    ('memmem_long_sse2', '_SKN6strstr11memmem_longIA4sse2EEPKhmPKhm', 'memmem_long', ('--induct', '--classes', '1')),
+    ('strstr_page_scan_sse2', '_SKN6strstr16strstr_page_scanIA4sse2EEPKhPKhmmm', 'strstr_page_scan', ('--induct', '--classes', '1')),
     ('strstr_long_avx2', '_SKN6strstr11strstr_longIA4avx2EEPKhPKh', 'strstr_long', ('--induct', '--classes', '1')),
     ('strstr_scan_sse2', 'strstr_scan_sse2', 'strstr_scan', ('--induct', '--classes', '1')),
 )
