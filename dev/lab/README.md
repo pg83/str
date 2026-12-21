@@ -65,7 +65,7 @@ into `sigs.c` and the bench resolves addresses and emits `K` lines through it.
 
 Release builds (`./build -j8 libstr`, `./build -j8 libstr_so`, `./build -j8 libstr_wasm2o`)
 use the committed `dev/configs.sk` completely offline. To retrain the Tikhonov dispatch
-model from the full 43-CPU fleet manifest in `dev/lab/fleet.json` (or from a local
+model from the full 46-CPU fleet manifest in `dev/lab/fleet.json` (or from a local
 directory of probes), pass `-DFLEET_TRAIN=1` or `-DFLEET_DIR=...`:
 
 ```sh

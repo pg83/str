@@ -1,6 +1,6 @@
 # The Harness: Measuring Nanoseconds Without Fooling Yourself
 
-Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 43 CPUs (laptops, dual-socket Xeons, hybrid P/E desktops, and cloud VMs) is harder than writing the SIMD loops themselves. Almost every classic microbenchmarking mistake actively **favors the wrong kernel**.
+Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 46 CPUs (laptops, dual-socket Xeons, hybrid P/E desktops, and cloud VMs) is harder than writing the SIMD loops themselves. Almost every classic microbenchmarking mistake actively **favors the wrong kernel**.
 
 [`dev/lab/bench.c`](../dev/lab/bench.c) and [`dev/lab/objective.py`](../dev/lab/objective.py) were built to systematically close each of those traps.
 
@@ -34,7 +34,7 @@ After writing to `dst`, the harness performs a **mandatory read-after-write cons
 
 ## Trap 3: Comparing Against the Wrong Baseline or Stale Binaries
 
-When you collect measurements across 43 heterogeneous machines over weeks, it is dangerously easy to mix runs from slightly different compiler outputs or compare against different glibc versions on different distros.
+When you collect measurements across 46 heterogeneous machines over weeks, it is dangerously easy to mix runs from slightly different compiler outputs or compare against different glibc versions on different distros.
 
 **How `str` fixes it:**
 
@@ -44,7 +44,7 @@ When you collect measurements across 43 heterogeneous machines over weeks, it is
 
 ## Trap 4: False Positives Across 120+ Slots
 
-Testing 5–12 candidate kernels across ~120 slots on 43 machines means **thousands of pairwise comparisons**. A naive `p < 0.05` t-test produces hundreds of bogus "wins" purely from noise and thermal drift.
+Testing 5–12 candidate kernels across ~120 slots on 46 machines means **thousands of pairwise comparisons**. A naive `p < 0.05` t-test produces hundreds of bogus "wins" purely from noise and thermal drift.
 
 **How `bench.c` + `objective.py` fix it:**
 
@@ -53,18 +53,18 @@ Testing 5–12 candidate kernels across ~120 slots on 43 machines means **thousa
 - **Overdispersed WLS across repeated runs (`dev/lab/objective.py`):** Independent runs on the same machine (`2–12` runs per host) are pooled in log-time space using weighted least squares with between-run overdispersion (`tau^2`), so run-to-run microarchitectural jitter (address randomization, page coloring, turbo state) widens the standard error honestly instead of being averaged away.
 - **Conservative Lower Confidence Bounds (`z = 2.0`):** Both our audit (`max_lcb`, `sum_lcb`) and our `Win / Tie / Loss` counts require a full `2σ` margin before calling a slot faster or slower than glibc.
 
-## The 43-CPU Fleet (`dev/lab/fleet.json`)
+## The 46-CPU Fleet (`dev/lab/fleet.json`)
 
-To train a dispatch model that generalizes to CPUs it has never seen, we collected **110 validated runs across 43 logical hosts and 27 distinct x86-64 microarchitectures** spanning 15 years of silicon and **all 7 ISA bundles** (including pure SSE2 `base`):
+To train a dispatch model that generalizes to CPUs it has never seen, we collected **143 validated runs across 46 logical hosts and 29 distinct x86-64 microarchitectures** spanning 15 years of silicon and **all 7 ISA bundles** (including pure SSE2 `base`):
 
 | Era / Family | Representative Fleet CPUs | ISA Bundle |
 |---|---|---|
-| 2010–2011 Pre-AVX / Pre-ERMS | AMD Phenom II X6 1045T (`base`), AMD FX-6100 (`sse42`), Intel Xeon E5645, Core i5-2400, Xeon E5-2660 | `base`, `sse42` |
-| 2012–2016 Ivy Bridge / Haswell / Broadwell | Xeon E5-2650 v2, E5-2667 v2, Core i5-4590, Xeon E5-2660 v4, E5-2696 v4 | `sse42`, `avx2` |
+| 2010–2011 Pre-AVX / Pre-ERMS | AMD Phenom II X6 1045T (`base`), Intel Xeon E5645, Core i5-2400, Xeon E5-2660 | `base`, `sse42` |
+| 2012–2016 Ivy Bridge / Haswell / Broadwell | Core i5-3470, Xeon E5-2650 v2, E5-2667 v2, Core i5-4590, Pentium G3258, Xeon E5-2660 v4, E5-2696 v4 | `sse42`, `avx2` |
 | 2017–2020 Skylake / Coffee / Comet / Cascade | Core i7-8700, i3-10100, Pentium Gold G6400, Xeon Gold 6148, Gold 6230, W-2223, Silver 4214 | `sse42`, `avx2_jcc`, `evex_jcc` |
-| 2021–2025 Ice / Tiger / Alder / Raptor / Arrow / Emerald / Granite | Core i7-11800H, i5-12400F, **i5-12600K (P+E)**, **i7-14700K (P+E)**, **Core Ultra 5 225F (P+E)**, Xeon Gold 6338, Platinum 8370C, Platinum 8573C (`fsrs=0/1`), Xeon 6973P-C, 6975P-C | `avx2`, `evex512` |
-| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 2600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), EPYC 7713 & 7763 (Zen 3), Ryzen 7 7700 & EPYC 9654 (16/48 vCPU) / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 9 9900X & EPYC 9V45 (Zen 5) | `avx2`, `evex512` |
+| 2021–2025 Ice / Tiger / Rocket / Alder / Raptor / Arrow / Emerald / Granite | Core i7-11700K, i7-11800H, i5-12400F, **i5-12600K (P+E)**, **i7-14700 (P+E)**, **Core Ultra 5 225F (P+E)**, Xeon Gold 6338, Gold 6526Y, Platinum 8370C, Platinum 8573C (`fsrs=0/1`), Xeon 6973P-C, 6975P-C | `avx2`, `evex512` |
+| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 1600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), Ryzen 5 5600X & EPYC 7713 / 7763 (Zen 3), Ryzen 9 7950X & EPYC 9654 / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 7 9700X & EPYC 9V45 (Zen 5) | `avx2`, `evex512` |
 
-Every hybrid Intel chip (`i5-12600K`, `i7-14700K`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
+Every hybrid Intel chip (`i5-12600K`, `i7-14700`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
 
-See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 3.4 KiB linear model turns these 110 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally.
+See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 3.4 KiB linear model turns these 143 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally.
