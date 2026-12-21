@@ -413,11 +413,29 @@ def window_load(m, st, addr, n):
     if r is None or m.decide is None:
         return None
     k, off = r
+    b = st.regions[k][0]
     j = var('jw', 64)
     x = S.add(off, j)
+    # Shift offsets back to absolute addresses only when doing so cancels -b
+    # (e.g. backward memmove where lo = dp - d and off = s + dp - 2*d); for
+    # forward loops where lo does not contain -b, shifting adds b back in.
+    def has_neg_b(t):
+        if t.op == 'neg':
+            return t.args[0] is b
+        return t.op == 'add' and any(has_neg_b(a) for a in t.args)
+
+    use_abs = k in st.win and has_neg_b(st.win[k][0])
+    ax = S.add(S.add(b, off), j) if use_abs else x
+
+    def in_range(lo, hi):
+        if not use_abs:
+            return S.and_(S.ule(lo, x), S.ult(x, hi))
+        alo, ahi = S.add(b, lo), S.add(b, hi)
+        return S.and_(S.ult(lo, hi), S.or_(S.ult(alo, b), S.ult(ahi, alo), S.and_(S.ule(alo, ax), S.ult(ax, ahi))))
+
     if k in st.win:
         lo, hi, arr = st.win[k]
-        hit = [S.and_(S.ule(lo, x), S.ult(x, hi))]
+        hit = [in_range(lo, hi)]
     else:
         arr = st.regions[k][1]
         while arr.op == 'store':
@@ -428,13 +446,13 @@ def window_load(m, st, addr, n):
     for a, nb, _, c, _ in st.stores:
         rs = region_of(st, a)
         if rs is not None and rs[0] == k:
-            hit.append(S.and_(c, within(x, rs[1], nb)))
+            hit.append(S.and_(c, within(ax, S.add(b, rs[1]) if use_abs else rs[1], nb)))
     ways, deep, more = [(arr, hit)], arr, list(hit)
     while deep.op in ('store', 'win', 'fill'):
         if deep.op == 'store':
-            more.append(S.eq(deep.args[1], x))
+            more.append(S.eq(S.add(b, deep.args[1]) if use_abs else deep.args[1], ax))
         else:
-            more.append(S.and_(S.ule(deep.args[1], x), S.ult(x, deep.args[2])))
+            more.append(in_range(deep.args[1], deep.args[2]))
         deep = deep.args[0]
     if deep is not arr:
         ways.insert(0, (deep, more))
@@ -788,7 +806,7 @@ class Machine:
         nxt = j['offset'] + j['len']
         if j.get('op_mask') not in (None, 'none') and mn not in MASK_BYTES:
             raise Unsupported('%s with a mask at %#x' % (mn, st.rip))
-        if mn.startswith('nop') or mn in ('endbr64', 'sfence', 'prefetch'):
+        if mn.startswith('nop') or mn in ('endbr64', 'sfence', 'prefetch', 'prefetchnta', 'prefetcht0', 'prefetcht1', 'prefetcht2'):
             st.rip = nxt
             return [(st, S.TRUE)]
         if mn == 'ret':

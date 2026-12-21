@@ -745,7 +745,7 @@ class Fill(Writer):
         out = [('fill_large is given d', [S.not_(S.eq(st.gpr['rdi'], self.d))]),
                ('fill_large is given c', [S.not_(S.eq(S.extract(st.gpr['rsi'], 7, 0), S.extract(self.c, 7, 0)))]),
                ('fill_large is given n', [S.not_(S.eq(st.gpr['rdx'], self.n))]),
-               ('fill_large\'s n past 128', [S.ule(self.n, const(64, 128))])]
+               ('fill_large\'s n past 512', [S.ule(self.n, const(64, 512))])]
         return tail_call(self, prover, st, out)
 
     def movs_wrong(self, idx, count, src, arr, off):
@@ -762,7 +762,7 @@ class FillLarge(Fill):
 
     def setup(self, a, align):
         params, assume = Fill.setup(self, a, align)
-        return params, assume + [S.ult(const(64, 128), self.n)]
+        return params, assume + [S.ult(const(64, 512), self.n)]
 
     def contracts(self, img, entry):
         return {}
@@ -801,7 +801,7 @@ class Copy(Writer):
         out = [('copy_large is given d', [S.not_(S.eq(st.gpr['rdi'], self.d))]),
                ('copy_large is given s', [S.not_(S.eq(st.gpr['rsi'], self.s))]),
                ('copy_large is given n', [S.not_(S.eq(st.gpr['rdx'], self.n))]),
-               ('copy_large\'s n past 64', [S.ule(self.n, const(64, 64))])]
+               ('copy_large\'s n past 512', [S.ule(self.n, const(64, 512))])]
         if getattr(self, 'window', False):
             if slot == 'copy_ob':
                 out.append(('copy_ob\'s d - s < n', [S.not_(S.ult(S.sub(self.d, self.s), self.n))]))
@@ -819,6 +819,14 @@ class Copy(Writer):
         s = self.s
         return S.and_(nonempty(n), S.or_(S.is_zero(self.n), S.ult(page(a), page(s)), S.ult(page(S.add(s, S.sub(self.n, const(64, 1)))),
                                                                                          page(last_of(a, n)))))
+
+    def early_strict(self, a, n):
+        # Sufficient byte-range check: [a, a + n) <= [s, s + self.n) implies page safety
+        # and cancels self.s symbolically when a = s + (dp - d) + off.
+        nb = n if isinstance(n, S.T) else const(64, n)
+        lo = S.sub(a, self.s)
+        hi = S.add(lo, nb)
+        return S.and_(nonempty(n), S.or_(S.ult(hi, lo), S.ult(self.n, hi)))
 
     def show(self):
         return [self.d, self.s, self.n, self.i]
@@ -864,17 +872,162 @@ class CopyNo(Copy):
 
     def setup(self, a, align):
         params, assume = Copy.setup(self, a, align)
-        return params, assume + [S.ult(const(64, 64), self.n)]
+        return params, assume + [S.ult(const(64, 512), self.n)]
 
     def contracts(self, img, entry):
         return {}
+
+    def loop_specs(self, img, entry):
+        # Detect the fused two-page streaming loop in copy_no_nt2 (outer step 8192,
+        # inner step pack4.BYTES over two 4096-byte stripes sharing one header).
+        loops = _search.natural_loops(img, entry)
+        out = {}
+        for head, info in loops.items():
+            if len(info['backs']) != 2:
+                continue
+            insns = info['insns']
+            body = info['body']
+            nt_stores = []
+            loads = []
+            decs = set()
+            cmps = []
+            written = set()
+            for pc in sorted(body):
+                j = insns[pc]
+                mn = j['mnemonic']
+                ops = j['ops']
+                for r in j['regs']:
+                    if r['access'] in ('Write', 'ReadWrite', 'CondWrite') and r['full'] in X.GPR:
+                        written.add(X.GPR[r['full']][0])
+                if mn in ('movntdq', 'vmovntdq') and ops and ops[0]['kind'] == 'Memory':
+                    m = ops[0]['mem']
+                    if m.get('base') in X.GPR and m.get('index') in (None, 'none'):
+                        nt_stores.append((X.GPR[m['base']][0], m.get('disp', 0), m['size']))
+                elif mn in ('movdqu', 'movups', 'vmovdqu', 'vmovdqu64', 'vmovdqu32', 'vmovdqu8', 'vmovups') and len(ops) >= 2 and ops[1]['kind'] == 'Memory':
+                    m = ops[1]['mem']
+                    if m.get('base') in X.GPR and m.get('index') in (None, 'none'):
+                        loads.append((X.GPR[m['base']][0], m.get('disp', 0), m['size']))
+                elif mn == 'dec' and ops and ops[0]['kind'] == 'Register' and ops[0]['reg'] in X.GPR:
+                    decs.add(X.GPR[ops[0]['reg']][0])
+                elif mn == 'cmp' and len(ops) == 2 and all(o['kind'] == 'Register' and o['reg'] in X.GPR for o in ops):
+                    cmps.append((X.GPR[ops[0]['reg']][0], X.GPR[ops[1]['reg']][0]))
+            if not nt_stores or len(decs) != 1:
+                continue
+            dp_regs = {r for r, _, _ in nt_stores}
+            if len(dp_regs) != 1:
+                continue
+            reg_dp = next(iter(dp_regs))
+            low_sts = [(disp, sz) for _, disp, sz in nt_stores if 0 <= disp < 4096]
+            hi_sts = [(disp - 4096, sz) for _, disp, sz in nt_stores if 4096 <= disp < 8192]
+            if not low_sts or sorted(low_sts) != sorted(hi_sts):
+                continue
+            step = sum(sz for _, sz in low_sts)
+            if step <= 0 or 4096 % step != 0 or (step & (step - 1)):
+                continue
+            sp_regs = {r for r, disp, _ in loads if disp == 0} & {r for r, disp, _ in loads if disp == 4096}
+            end2_regs = {b for a, b in cmps if a == reg_dp} | {a for a, b in cmps if b == reg_dp}
+            if len(sp_regs) != 1 or len(end2_regs) != 1:
+                continue
+            reg_sp = next(iter(sp_regs))
+            reg_j = next(iter(decs))
+            reg_end2 = next(iter(end2_regs))
+            if written != {reg_dp, reg_sp, reg_j}:
+                continue
+            out[head] = self._nt2_loop_spec(body, reg_dp, reg_sp, reg_j, reg_end2, step)
+        return out
+
+    def _nt2_loop_spec(self, body, reg_dp, reg_sp, reg_j, reg_end2, step):
+        page_step = 4096 // step
+        sh = step.bit_length() - 1
+        d, s, n = self.d, self.s, self.n
+
+        def check(prover, st, hit, back=False):
+            if not back:
+                dp0, sp0, end2 = st.gpr[reg_dp], st.gpr[reg_sp], st.gpr[reg_end2]
+                obs = [
+                    ('nt2 base: dp0 at or past d', [S.ult(dp0, d)]),
+                    ('nt2 base: sp0 - s == dp0 - d', [S.not_(S.eq(S.sub(sp0, s), S.sub(dp0, d)))]),
+                    ('nt2 base: j == page_step', [S.not_(S.eq(st.gpr[reg_j], const(64, page_step)))]),
+                    ('nt2 base: dp0 <= end2', [S.ult(end2, dp0)]),
+                    ('nt2 base: end2 == d + n - step - 8192', [S.not_(S.eq(end2, S.sub(S.add(d, n), const(64, 8192 + step))))]),
+                    ('nt2 base: dp0 + 8192 + step <= d + n', [S.ult(S.add(d, n), S.add(dp0, const(64, 8192 + step)))]),
+                    ('nt2 base: dp0 + 8192 + step does not wrap', [S.ult(S.add(dp0, const(64, 8192 + step)), dp0)]),
+                ]
+                wv = self.wrong_values(st.stores)
+                if wv is not S.FALSE:
+                    obs.append(('nt2 base: pre-loop stores write expected bytes', [wv]))
+                prover.later(prover.prove, st, obs, self.show())
+                return {'dp0': dp0, 'sp0': sp0, 'end2': end2, 'w0': S.sub(dp0, d)}
+
+            ctx = hit['ctx']
+            dp0, sp0, end2, w0 = ctx['dp0'], ctx['sp0'], ctx['end2'], ctx['w0']
+            k_out, k_in = ctx['k_out'], ctx['k_in']
+            done_inner = S.eq(k_in, const(64, 4096 - step))
+            k_out_next = S.ite(done_inner, S.add(k_out, const(64, 8192)), k_out)
+            k_in_next = S.ite(done_inner, const(64, 0), S.add(k_in, const(64, step)))
+            dp_out_next = S.add(dp0, k_out_next)
+            j_next = S.sub(const(64, page_step), S.lshr(k_in_next, const(64, sh)))
+            ivs = self.intervals(st.stores)
+            stripe0_lo = S.add(S.add(w0, k_out), k_in)
+            stripe1_lo = S.add(stripe0_lo, const(64, 4096))
+            obs = [
+                ('nt2 step: dp matches (k_out, k_in)', [S.not_(S.eq(st.gpr[reg_dp], S.add(dp_out_next, k_in_next)))]),
+                ('nt2 step: sp matches (k_out, k_in)', [S.not_(S.eq(st.gpr[reg_sp], S.add(S.add(sp0, k_out_next), k_in_next)))]),
+                ('nt2 step: j matches k_in', [S.not_(S.eq(st.gpr[reg_j], j_next))]),
+                ('nt2 step: k_in < 4096', [S.ule(const(64, 4096), k_in_next)]),
+                ('nt2 step: k_out < K_LIMIT', [S.ule(const(64, K_LIMIT), k_out_next)]),
+                ('nt2 step: dp_out <= end2', [S.ult(end2, dp_out_next)]),
+                ('nt2 step: dp0 <= dp_out', [S.ult(dp_out_next, dp0)]),
+                ('nt2 step: dp_out + 8192 + step <= d + n', [S.ult(S.add(d, n), S.add(dp_out_next, const(64, 8192 + step)))]),
+                ('nt2 step: dp_out + 8192 + step does not wrap', [S.ult(S.add(dp_out_next, const(64, 8192 + step)), dp_out_next)]),
+                ('nt2 step: stripe 0 covered', self.uncovered(ivs, stripe0_lo, S.add(stripe0_lo, const(64, step)))),
+                ('nt2 step: stripe 1 covered', self.uncovered(ivs, stripe1_lo, S.add(stripe1_lo, const(64, step)))),
+            ]
+            wv = self.wrong_values(st.stores)
+            if wv is not S.FALSE:
+                obs.append(('nt2 step: stores write expected bytes', [wv]))
+            prover.later(prover.prove, st, obs, self.show())
+            return None
+
+        def havoc(prover, st, ctx):
+            dp0, sp0, end2, w0 = ctx['dp0'], ctx['sp0'], ctx['end2'], ctx['w0']
+            tag = 'nt2_%d_' % (prover.loops + 1)
+            k_out = S.concat(var(tag + 'kout_hi', 51), const(13, 0))
+            k_in = S.concat(var(tag + 'kin_hi', 64 - sh), const(sh, 0))
+            ctx['k_out'], ctx['k_in'] = k_out, k_in
+            dp_out = S.add(dp0, k_out)
+            sp_out = S.add(sp0, k_out)
+            g = st.copy()
+            g.gpr[reg_dp] = S.add(dp_out, k_in)
+            g.gpr[reg_sp] = S.add(sp_out, k_in)
+            g.gpr[reg_j] = S.sub(const(64, page_step), S.lshr(k_in, const(64, sh)))
+            g.regions[0] = (g.regions[0][0], S.mem_var(tag + 'dst'))
+            g.vec, g.k, g.flags = {}, {}, {}
+            w_out = S.add(w0, k_out)
+            g.cover = st.cover + self.intervals(st.stores) + [
+                (w0, w_out, S.TRUE),
+                (w_out, S.add(w_out, k_in), S.TRUE),
+                (S.add(w_out, const(64, 4096)), S.add(S.add(w_out, const(64, 4096)), k_in), S.TRUE),
+            ]
+            g.pc = list(st.pc) + [
+                S.ult(k_out, const(64, K_LIMIT)),
+                S.ult(k_in, const(64, 4096)),
+                S.ule(dp_out, end2),
+                S.ule(dp0, dp_out),
+                S.ule(S.add(dp_out, const(64, 8192 + step)), S.add(d, n)),
+                S.ule(dp_out, S.add(dp_out, const(64, 8192 + step))),
+            ]
+            frame = {'gprs': frozenset({reg_dp, reg_sp, reg_j}), 'vecs': 'all', 'ks': 'all', 'regions': {0: True}}
+            return g, frame
+
+        return _search.LoopSpec(body, check, havoc)
 
 
 class CopyOf(Move):
 
     def setup(self, a, align):
         params, assume = Move.setup(self, a, align)
-        return params, assume + [S.ult(const(64, 64), self.n), S.ult(S.sub(self.s, self.d), self.n)]
+        return params, assume + [S.ult(const(64, 512), self.n), S.ult(S.sub(self.s, self.d), self.n)]
 
     def contracts(self, img, entry):
         return {}
@@ -884,7 +1037,7 @@ class CopyOb(Move):
 
     def setup(self, a, align):
         params, assume = Move.setup(self, a, align)
-        return params, assume + [S.ult(const(64, 64), self.n), S.ult(S.sub(self.d, self.s), self.n)]
+        return params, assume + [S.ult(const(64, 512), self.n), S.ult(S.sub(self.d, self.s), self.n)]
 
     def contracts(self, img, entry):
         return {}
@@ -2890,8 +3043,11 @@ class Prover:
                 return False
         return True
 
-    def never(self, st, conds, what, lanes=True, end=None, load=None):
+    def never(self, st, conds, what, lanes=True, end=None, load=None, fast=None):
         self.solver.doing = what
+        if fast is not None:
+            if self.solver.check(*self.plain(st), *fast, bare=True, timeout=AUX) == 'unsat':
+                return
         flat = []
         for c in conds:
             for x in (c.args if c.op == 'and_b' else (c,)):
@@ -3672,8 +3828,9 @@ class Prover:
                 stop_end = getattr(self.spec, 'stop_end', lambda a, n: None)
                 if len(new) == 1:
                     la, ln, lrip, lc = new[0]
+                    early_fast = [lc, self.spec.early_strict(la, ln)] if hasattr(self.spec, 'early_strict') else None
                     self.later(self.never, st, [lc, self.spec.early(la, ln)], 'the load at %#x reaches past what the object allows' % lrip,
-                               end=stop_end(la, ln), load=la)
+                               end=stop_end(la, ln), load=la, fast=early_fast)
                 elif new:
                     what = 'the load at %#x reaches past what the object allows' % new[0][2]
                     la0, p0 = new[0][0], page(new[0][0])

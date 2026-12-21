@@ -160,6 +160,60 @@ GENS = {'strlen': gen_strlen, 'strnlen': gen_strnlen, 'strcat': gen_strcat, 'mem
         'memmem': lambda rng: gen_search(rng, False), 'strstr': lambda rng: gen_search(rng, True),
         'memset': gen_memset, 'memcpy': gen_memcpy, 'strspn': gen_span, 'strcspn': gen_span}
 
+HOST_SUITE = (
+    ('strlen', ('base', 'avx2', 'evex512')),
+    ('strnlen', ('base', 'avx2', 'evex512')),
+    ('memset', ('base', 'avx2', 'evex512')),
+    ('memcpy', ('base', 'avx2', 'evex512')),
+    ('memchr', ('base', 'avx2', 'evex512')),
+    ('strcat', ('base', 'avx2', 'evex', 'evex512')),
+    ('strspn', ('base', 'sse42', 'avx2', 'evex512')),
+    ('strcspn', ('base', 'sse42', 'avx2_jcc', 'evex512')),
+    ('memmem', ('str_memmem', 'memmem_scan_sse2', 'memmem_scan_avx2', 'memmem_scan_evex', 'memmem_scan_evex512')),
+    ('strstr', ('str_strstr', 'strstr_scan_sse2', 'strstr_scan_avx2', 'strstr_scan_evex', 'strstr_scan_evex512')),
+)
+
+
+def host_isa_tiers():
+    flags = set()
+    with open('/proc/cpuinfo') as f:
+        for line in f:
+            if line.startswith('flags'):
+                flags.update(line.split(':', 1)[1].split())
+                break
+    tiers = {'base'}
+    if 'sse4_2' in flags:
+        tiers.add('sse42')
+    if {'avx2', 'bmi1', 'bmi2'} <= flags:
+        tiers.add('avx2')
+    if {'avx512f', 'avx512bw', 'avx512vl', 'bmi1', 'bmi2'} <= flags:
+        tiers.add('evex')
+    return tiers
+
+
+def func_isa_tier(name):
+    if name.startswith(('evex.', 'evex_jcc.', 'evex512.')) or name.endswith(('_evex', '_evex512')):
+        return 'evex'
+    if name.startswith(('avx2.', 'avx2_jcc.')) or name.endswith(('_avx2', '_avx2_jcc')):
+        return 'avx2'
+    if name.startswith('sse42.') or name.endswith('_sse42'):
+        return 'sse42'
+    return 'base'
+
+
+def host_suite_cases(tiers):
+    import targets
+    cases = []
+    for spec, entries in HOST_SUITE:
+        funcs = []
+        for entry in entries:
+            fn = targets.FUNCS[spec][entry] if spec in targets.FUNCS else entry
+            if func_isa_tier(fn) in tiers:
+                funcs.append(fn)
+        if funcs:
+            cases.append((spec, funcs))
+    return cases
+
 
 def emulate(img, mach, func, args, base, buf):
     regs = []
@@ -186,49 +240,67 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--elf', default=str(ROOT / '.build/proof/libstr.elf'))
     ap.add_argument('--oracle', default=str(ROOT / '.build/proof/oracle'))
-    ap.add_argument('--func', required=True, help='comma list')
-    ap.add_argument('--spec', required=True, choices=sorted(GENS))
+    ap.add_argument('--func', help='comma list')
+    ap.add_argument('--spec', choices=sorted(GENS))
+    ap.add_argument('--host-suite', action='store_true', help='replay every suite entry supported by the host CPU')
     ap.add_argument('--n', type=int, default=1000)
     ap.add_argument('--seed', type=int, default=1)
     args = ap.parse_args()
     if args.n < 1:
         ap.error('--n must be positive')
+    if args.host_suite:
+        if args.func or args.spec:
+            ap.error('--host-suite cannot be combined with --func/--spec')
+        tiers = host_isa_tiers()
+        cases = host_suite_cases(tiers)
+        if not cases:
+            sys.exit('host-suite selected no replay targets')
+        print('host replay ISA tiers:', ','.join(sorted(tiers)), flush=True)
+    else:
+        if not args.func or not args.spec:
+            ap.error('--func and --spec are required unless --host-suite is set')
+        cases = [(args.spec, args.func.split(','))]
     img = X.Image(args.elf)
     with subprocess.Popen([args.oracle], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1) as o:
-        bad = replay(args, img, o)
+        bad = replay_cases(cases, args.n, args.seed, img, o)
     sys.exit(1 if bad or o.returncode else 0)
 
 
 def replay(args, img, o):
+    return replay_cases([(args.spec, args.func.split(','))], args.n, args.seed, img, o)
+
+
+def replay_cases(cases, count, seed, img, o):
     import prove
     base = int(o.stdout.readline().split()[1], 16)
-    rng = random.Random(args.seed)
+    rng = random.Random(seed)
     bad = 0
-    for func in args.func.split(','):
-        before = bad
-        mach = X.Machine(img, bmi=prove.has_bmi(func))
-        for k in range(args.n):
-            fargs, buf = GENS[args.spec](rng)
-            o.stdin.write('%s %s x%s\n' % (func, ' '.join(fargs), buf.hex()))
-            o.stdin.flush()
-            line = o.stdout.readline()
-            if not line:
-                sys.exit(f'{func} lost the native oracle at input {k + 1} with seed {args.seed}')
-            r, after = line.split()
-            r, after = int(r, 16), bytes.fromhex(after)
-            if args.spec in ('memmem', 'strstr'):
-                expected = search_result(fargs, base, buf)
-                if r != expected or after != buf:
-                    print(f'MISMATCH {func} input {k + 1} seed {args.seed}: native {r:#x}, expected {expected:#x}, memory changed {after != buf}')
-                    return bad + 1
-            er, eafter = emulate(img, mach, func, fargs, base, buf)
-            if not S.is_const(er) or er.val != r or eafter != after:
-                bad += 1
-                print('MISMATCH %s %s: native %#x, machine %r%s' % (func, ' '.join(fargs), r, er, '' if eafter == after else ', memory differs'))
-                if bad > 10:
-                    return bad
-        if bad == before:
-            print('%s: %d inputs, the machine agrees with the hardware' % (func, args.n), flush=True)
+    for spec, funcs in cases:
+        for func in funcs:
+            before = bad
+            mach = X.Machine(img, bmi=prove.has_bmi(func))
+            for k in range(count):
+                fargs, buf = GENS[spec](rng)
+                o.stdin.write('%s %s x%s\n' % (func, ' '.join(fargs), buf.hex()))
+                o.stdin.flush()
+                line = o.stdout.readline()
+                if not line:
+                    sys.exit(f'{func} lost the native oracle at input {k + 1} with seed {seed}')
+                r, after = line.split()
+                r, after = int(r, 16), bytes.fromhex(after)
+                if spec in ('memmem', 'strstr'):
+                    expected = search_result(fargs, base, buf)
+                    if r != expected or after != buf:
+                        print(f'MISMATCH {func} input {k + 1} seed {seed}: native {r:#x}, expected {expected:#x}, memory changed {after != buf}')
+                        return bad + 1
+                er, eafter = emulate(img, mach, func, fargs, base, buf)
+                if not S.is_const(er) or er.val != r or eafter != after:
+                    bad += 1
+                    print('MISMATCH %s %s: native %#x, machine %r%s' % (func, ' '.join(fargs), r, er, '' if eafter == after else ', memory differs'))
+                    if bad > 10:
+                        return bad
+            if bad == before:
+                print('%s: %d inputs, the machine agrees with the hardware' % (func, count), flush=True)
     return bad
 
 

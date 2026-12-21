@@ -1,9 +1,11 @@
 # SMT verification of the SSA IR and linked x86-64 code
 
 ```sh
-./build -j8 prove            # both layers and hardware replay
-./build -j8 prove_symbolic   # both layers without hardware replay (CI)
+./build -j8 prove            # both layers and full AVX-512 hardware replay
+./build -j8 prove_symbolic   # both layers + llvm-objdump x86 diff (CI)
+./build -j8 proof_replay_host  # host-ISA hardware replay using host cc (CI)
 ./build -j8 prove_ir         # compiler proofs
+./build proof_check_x86      # differential check of dev/x86.py vs llvm-objdump
 ./build proof_check_targets  # check symbols and contract dependencies
 ./build -j8 prove_asm        # machine-code smoke suite and replay
 ./build -j8 proof_mempcpy    # a single extended graph with all its dependencies
@@ -19,9 +21,15 @@ Install Bitwuzla or Z3 for these checks. To choose the solver explicitly,
 use `python3 dev/strcc.py . -I dev/configs.sk --prove --solver z3`.
 
 `prove_symbolic` runs `prove_ir`, links the release archive with `ld.lld`,
-checks the proof targets and runs all cases in `targets.SMOKE` through
-the x86-64 emulator. It also checks the SMT rewrites on 3,000 random
-expressions against Z3. A difference or an undecided query fails that check.
+differentially checks every emitted instruction in `.build/proof/libstr.elf`
+and `.build/wasm2o/libstr.o` against independent `llvm-objdump`
+(`proof_check_x86`), checks the proof targets, and runs all cases in
+`targets.SMOKE` through the x86-64 emulator. It also checks the SMT rewrites
+on 3,000 random expressions against Z3. A difference or an undecided query
+fails that check. CI additionally runs `check_x86.py` on `.build/libstr.so`
+and runs `proof_replay_host`, which compiles `oracle.c` with the host C
+compiler and replays `machine.py` against the runner's CPU across every ISA
+tier the runner supports.
 The machine-code prover requires Z3 and can also use Bitwuzla. The smoke
 cases include bounded checks, individual alignments and unbounded proofs
 by induction. See `targets.py` for the precise scope of each case.
@@ -38,22 +46,25 @@ Python's `bytes.find` and verifies that the input buffer stays unchanged.
 Cases include embedded zeros in binary data, periodic inputs that reach
 the two-way search, and needles or haystacks ending at a guard page.
 
-`proof_check_targets` verifies the symbols, bundle pointers and contract
-dependencies against `.build/proof/libstr.elf` before the extended proofs
-run. It rejects missing and unused direct dependencies, including those
-of the JCC-padded functions. It does not invoke a solver. The extended graph has 164
-function/configuration pairs and 12 derived wrappers. It uses representative
-loops for the size-class arrays. Bundles sharing the exact same ELF symbol,
-specification, bounds and callees reuse one solver result.
-Calls through the runtime-selected arrays
-rely on their contracts. This suite does not prove every possible kernel
-in those arrays. Inductive machine-code proofs for `memmem` and `strstr`
-(`dev/proof/search.py`) cover all 24 substring targets across SSE2, AVX2,
-EVEX, and EVEX-512 (`strstr_chr`, `maximal_suffix`, `two_way_{memmem,strstr}`,
-`memmem_scan`, `memmem_long`, `strstr_page_scan`, `strstr_long`, and
-`strstr_scan`), with the Crochemore-Perrin Critical Factorization Theorem
-stated at the `maximal_suffix` boundary; representative targets for every
-kernel class run in `targets.SMOKE`.
+`proof_check_targets` verifies the symbols, bundle pointers, size-class kernel
+coverage and contract dependencies against `.build/proof/libstr.elf` before the
+extended proofs run. It rejects missing and unused direct dependencies,
+including those of the JCC-padded functions, and fails if any runtime-selectable
+size-class kernel in the ELF is omitted from `targets.SIZE_CLASS`. It does not
+invoke a solver. The extended graph has 164 bundle function/configuration pairs,
+all 87 runtime-selectable size-class kernels (`loop`, `rep`, `nt`, `nt2`,
+`copy_of`, `copy_ob`, `fill`, `cmp`, `chr` across every ISA tier and JCC-padded
+twin, runnable standalone via `./build -j8 proof_size_class`), and 12 derived
+wrappers. Bundles sharing the exact same ELF symbol, specification, bounds and
+callees reuse one solver result. Inductive machine-code proofs for `memmem` and
+`strstr` (`dev/proof/search.py`) cover all 24 substring targets across SSE2,
+AVX2, EVEX, and EVEX-512 (`strstr_chr`, `maximal_suffix`,
+`two_way_{memmem,strstr}`, `memmem_scan`, `memmem_long`, `strstr_page_scan`,
+`strstr_long`, and `strstr_scan`), with the Crochemore-Perrin Critical
+Factorization Theorem stated at the `maximal_suffix` boundary; 47 inductive
+cases covering every ISA tier, size-class family (`loop`, `rep`, `nt`, `nt2`,
+`copy_of`, `copy_ob`, `fill_rep`, `fill_nt`), and substring kernel class run in
+`targets.SMOKE` on every CI push.
 
 Choose an individual target with `./build proof_SPEC_CONFIG` or
 `./build proof_WRAPPER`. For example, `proof_mempcpy` depends on the
@@ -204,8 +215,8 @@ NUL in [s, a); the table said s <= a, no caller passes a = s, and the
 loop's frontier past s is what the proof has), memchr_large (no match in
 [s, A), n > A - s, A s's 16-byte block plus 32: what sse2's first blocks
 give, from 18 bytes on; the table said n > 32 and 32 bytes, which they do
-not), fill_large (n > 128), copy_large (n > 64, any overlap: memmove's spec;
-memmove writes nothing before it), memcmp_large (n > 128, the first 64
+not), fill_large (n > 512), copy_large/copy_no/copy_of/copy_ob (n > 512),
+memcmp_large (n > 128, the first 64
 bytes equal). The first blocks are then one class of seconds to minutes
 (memchr avx2: 64 classes of an hour each, now 202 s), the kernels one of
 seconds to minutes. Mutants: a size test moved (memset 112, memmove 48,
@@ -412,10 +423,10 @@ before the NUL with the byte there out of the set (in it, or the NUL), the
 set a predicate of its 256 bytes; memcpy's bytes the destination's from
 then on, the objects apart and the ranges inside what each allows. A jump
 to an entry (bzero, bcmp) is checked for its arguments.
-memmem and strstr are not proved: two-way's skips rest on the critical
-factorization theorem, which no invariant the walk finds carries; they are
-tested on every needle and haystack of small alphabets, plainly and past
-the scan's budget, and on periodic needles. Mutants (strlcpy's k to n,
+`memmem` and `strstr` are proved separately by `dev/proof/search.py` (all 24
+targets across SSE2, AVX2, EVEX, and EVEX-512, with the Crochemore-Perrin
+Critical Factorization Theorem stated at the `maximal_suffix` boundary).
+Mutants (strlcpy's k to n,
 strnlen's answer + 1, strsep without its NUL, strncat's NUL a byte late, strtok_r's token a byte late, bzero with ones,
 strlcat's answer + 1) are refuted in a second each.
 
@@ -430,9 +441,18 @@ no loop).
   array written as a lambda (each query's `unsat`; `unknown` is a failure,
   never a pass); bitwuzla is what makes the slow proofs go (6 to 50 times
   faster than z3 on their queries);
-- the instruction semantics in `machine.py`, checked against the hardware by
-  `replay.py` (random inputs run natively by the oracle and through the
-  machine, results and memory compared);
+- the x86-64 encoding/decoding tables (`dev/x86.py`), shared by `encode.py`,
+  the linter, and `machine.py`: to avoid a single point of failure,
+  `check_x86.py` (`proof_check_x86`, run in `prove_symbolic` and CI)
+  differentially verifies every instruction's address, raw bytes, prefixes,
+  mnemonic, EVEX opmask/zeroing/broadcast, registers, memory expressions and
+  sizes, immediates, and branch targets across all executable sections against
+  independent `llvm-objdump`;
+- the instruction semantics in `machine.py`, checked against real hardware by
+  `replay.py` (random inputs with guard pages run natively by the oracle and
+  through the machine, return value and full writable buffer compared;
+  `proof_replay_host` runs all host-supported ISA tiers in CI, and
+  `proof_replay` covers AVX-512 locally);
 - the term layer's rewrites (`smt.py`). For each generated expression
   `check_smt.py` compares each folded operation with the raw operation on
   its checked children. It first tries an unrestricted base address.

@@ -37,9 +37,9 @@ jobs:
 
       - name: Verify the IR and linked x86-64 code
         run: |
-          if ! command -v ld.lld || ! command -v z3; then
+          if ! command -v ld.lld || ! command -v llvm-objdump || ! command -v z3; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends lld z3
+            sudo apt-get install -y --no-install-recommends lld llvm z3
           fi
           curl --fail --location --retry 3 --silent --show-error \
             https://github.com/bitwuzla/bitwuzla/releases/download/0.9.1/Bitwuzla-Linux-x86_64-static.zip \
@@ -49,9 +49,11 @@ jobs:
           chmod +x "$RUNNER_TEMP/bitwuzla"
           "$RUNNER_TEMP/bitwuzla" --version
           z3 --version
-          PATH="$RUNNER_TEMP:$PATH" ./build -j2 prove_symbolic
+          llvm-objdump --version | head -n 1
+          PATH="$RUNNER_TEMP:$PATH" ./build -j2 prove_symbolic proof_replay_host
+          python3 dev/proof/check_x86.py .build/libstr.so
           head -n 1 .build/proof/ir_report.txt
-          cat .build/proof/targets.txt .build/proof/check_smt.txt
+          cat .build/proof/check_x86.txt .build/proof/targets.txt .build/proof/check_smt.txt .build/proof/replay_host.txt
           python3 dev/proof/report.py --check-smoke
 
       - name: Reports

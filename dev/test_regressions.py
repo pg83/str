@@ -2721,5 +2721,124 @@ class CriticalFactorizationAxiomTest(unittest.TestCase):
             self.check_string(tuple(rng.randrange(alpha) for _ in range(length)))
 
 
+class X86DifferentialCheckTest(unittest.TestCase):
+    """Validate dev/proof/check_x86.py and ensure mutants are rejected."""
+
+    @staticmethod
+    def _load_modules():
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import check_x86
+        import x86
+        return check_x86, x86
+
+    def test_prefetch_group16_decode(self):
+        _, x86 = self._load_modules()
+        cases = (
+            ('0f188100010000', 'prefetchnta'),
+            ('0f188900010000', 'prefetcht0'),
+            ('0f189100010000', 'prefetcht1'),
+            ('0f189900010000', 'prefetcht2'),
+            ('0f18a100010000', 'nop'),
+        )
+        for raw, expected in cases:
+            insns = x86.decode(bytes.fromhex(raw), 0x1000)
+            self.assertEqual(len(insns), 1)
+            self.assertEqual(insns[0]['mnemonic'], expected)
+
+    def test_compare_valid_and_mutants(self):
+        import copy
+        check_x86, x86 = self._load_modules()
+        samples = (
+            (0x20302a, 'ff25905c0200', 'jmp\tqword ptr [rip + 0x25c90] # 0x228cc0 <str_table>'),
+            (0x20305a, '662e0f1f840000000000', 'nop\tword ptr cs:[rax + rax]'),
+            (0x204401, '48b80101010101010101', 'movabs\trax, 0x101010101010101'),
+            (0x204474, '48d1e8', 'shr\trax'),
+            (0x20b3be, '62f17d217406', 'vpcmpeqb\tk0 {k1}, ymm16, ymmword ptr [rsi]'),
+            (0x20b419, '62e17faa6f0f', 'vmovdqu8\tymm17 {k2} {z}, ymmword ptr [rdi]'),
+            (0x210bca, 'f3a4', 'rep\t\tmovsb\tbyte ptr es:[rdi], byte ptr [rsi]'),
+            (0x210fa0, '0f188900010000', 'prefetcht0\tbyte ptr [rcx + 0x100]'),
+            (0x210b8a, '7254', 'jb\t0x210be0 <target>'),
+            (0x224a06, 'f30fc7f9', 'rdpid\trcx'),
+        )
+        decoded = []
+        llvm_map = {}
+        for addr, raw, asm in samples:
+            ins = x86.decode(bytes.fromhex(raw), addr)
+            self.assertEqual(len(ins), 1, raw)
+            decoded.append(ins[0])
+            llvm_map[addr] = (addr, raw, asm)
+        count, errs = check_x86.compare_instructions(decoded, llvm_map)
+        self.assertEqual(count, len(samples))
+        self.assertEqual(errs, [])
+
+        # Also verify explicit shift-by-1 operand is accepted.
+        shr_insn = x86.decode(bytes.fromhex('48d1e8'), 0x204474)[0]
+        self.assertIsNone(check_x86.compare_one(shr_insn, '48d1e8', 'shr\trax, 1'))
+        self.assertIsNotNone(check_x86.compare_one(shr_insn, '48d1e8', 'shr\trax, 2'))
+
+        # Inject targeted decoder/table bugs and assert every single one is caught.
+        def check_mutated(idx, mutator):
+            mut = copy.deepcopy(decoded[idx])
+            mutator(mut)
+            addr, raw, asm = samples[idx]
+            err = check_x86.compare_one(mut, raw, asm)
+            self.assertIsNotNone(err, f'mutant at {addr:#x} escaped check_x86')
+
+        # Wrong mnemonic.
+        check_mutated(9, lambda j: j.__setitem__('mnemonic', 'rdrand'))
+        # Wrong register.
+        check_mutated(5, lambda j: j['ops'][0].__setitem__('reg', 'ymm18'))
+        # Wrong EVEX opmask.
+        check_mutated(5, lambda j: j.__setitem__('op_mask', 'k3'))
+        # Missing EVEX zeroing.
+        check_mutated(5, lambda j: j.__setitem__('zeroing', False))
+        # Wrong memory displacement.
+        check_mutated(7, lambda j: j['ops'][0]['mem'].__setitem__('disp', 0x200))
+        # Wrong memory size.
+        check_mutated(4, lambda j: j['ops'][2]['mem'].__setitem__('size', 64))
+        # Wrong immediate value.
+        check_mutated(2, lambda j: j['ops'][1].__setitem__('imm', 0x202020202020202))
+        # Wrong branch target.
+        check_mutated(8, lambda j: j['ops'][0].__setitem__('branch', 0x210be2))
+        # Wrong raw byte length.
+        check_mutated(0, lambda j: j.__setitem__('bytes', j['bytes'][:-2]))
+        # Missing rep prefix.
+        check_mutated(6, lambda j: j.__setitem__('rep', None))
+        # Bad rep movsb operand on LLVM side.
+        self.assertIsNotNone(check_x86.compare_one(decoded[6], 'f3a4', 'rep\tmovsb\tbyte ptr es:[rsi], byte ptr [rdi]'))
+        # Address mismatch.
+        _, errs = check_x86.compare_instructions(decoded[:-1], llvm_map)
+        self.assertTrue(errs)
+
+
+class ReplayHostSuiteTest(unittest.TestCase):
+    """Validate host ISA tier filtering for dev/proof/replay.py."""
+
+    def test_host_suite_tiers(self):
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import replay
+
+        self.assertEqual(replay.func_isa_tier('base.strlen_sse2'), 'base')
+        self.assertEqual(replay.func_isa_tier('sse42.strspn_sse42'), 'sse42')
+        self.assertEqual(replay.func_isa_tier('avx2_jcc.strcspn_avx2_jcc'), 'avx2')
+        self.assertEqual(replay.func_isa_tier('evex512.memset_evex512'), 'evex')
+        self.assertEqual(replay.func_isa_tier('str_memmem'), 'base')
+
+        base_cases = dict(replay.host_suite_cases({'base'}))
+        self.assertEqual(set(base_cases), set(replay.GENS))
+        self.assertTrue(all(replay.func_isa_tier(fn) == 'base' for fns in base_cases.values() for fn in fns))
+
+        avx2_cases = dict(replay.host_suite_cases({'base', 'sse42', 'avx2'}))
+        self.assertIn('avx2.strlen_avx2', avx2_cases['strlen'])
+        self.assertNotIn('evex512.strlen_evex512', avx2_cases['strlen'])
+
+        full_cases = dict(replay.host_suite_cases({'base', 'sse42', 'avx2', 'evex'}))
+        self.assertIn('evex512.strlen_evex512', full_cases['strlen'])
+
+
 if __name__ == '__main__':
     unittest.main()

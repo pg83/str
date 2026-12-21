@@ -22,6 +22,8 @@ def extended():
     for spec, funcs in targets.FUNCS.items():
         for config, func in funcs.items():
             yield targets.name(spec, config), func, spec, targets.SPLIT.get((spec, config), 1)
+    for name, func, spec in targets.SIZE_CLASS:
+        yield name, func, spec, 1
     for spec, func in targets.DERIVED.items():
         yield spec, func, spec, targets.DERIVED_CASES.get(spec, 1)
 

@@ -48,10 +48,26 @@ def check(img):
             indirect = bool(getattr(prove.SPECS[spec], 'table_slots', ()))
             check_dependencies(f'{spec}/{config}', actual, supplied, indirect)
             count += 1
+    size_class_syms = set()
+    for name, func, spec in targets.SIZE_CLASS:
+        if func not in img.sizes or spec not in prove.SPECS:
+            raise ValueError(f'unknown size-class target {spec}:{func}')
+        if func in size_class_syms:
+            raise ValueError(f'duplicate size-class target {func}')
+        size_class_syms.add(func)
+    prefixes = tuple(f + '_' for f in prove.TABLE_FAMILIES)
+    elf_size_class = {
+        sym for sym in img.sizes
+        if sym.removeprefix('jcc.').startswith(prefixes) and not sym.endswith('_hybrid')
+    }
+    if missing_sc := elf_size_class - size_class_syms:
+        raise ValueError(f'untracked size-class kernels: {sorted(missing_sc)}')
+
     for spec, func in targets.DERIVED.items():
         supplied = {(f, d) for d in targets.DERIVED_DEPS[spec] for f in targets.FUNCS[d].values()}
         check_dependencies(spec, set(node.derived_requirements(img, spec, func)), supplied)
-    return f'checked {count} targets, {len(targets.DERIVED)} derived wrappers and {len(targets.SMOKE)} smoke cases'
+    return (f'checked {count} targets, {len(targets.SIZE_CLASS)} size-class kernels, '
+            f'{len(targets.DERIVED)} derived wrappers and {len(targets.SMOKE)} smoke cases')
 
 
 if __name__ == '__main__':

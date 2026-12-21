@@ -51,6 +51,55 @@ SPLIT = {
     **{(s, c): 16 for s in ('strspn', 'strcspn') for c in ('sse42', *TRUFFLE)},
 }
 
+# Every runtime-selectable size-class kernel across all ISAs and JCC-padded twins.
+# Tuple: (node_name, elf_symbol, spec). Preconditions (n > 512 for copy/fill,
+# n > 128 for cmp, large_head for chr) live in each spec's setup().
+def _size_class_entries():
+    families = (
+        ('copy_no', (
+            'copy_no_loop_sse2', 'copy_no_loop_avx2', 'jcc.copy_no_loop_avx2',
+            'copy_no_loop_evex', 'jcc.copy_no_loop_evex', 'copy_no_loop_evex512',
+            'copy_no_rep_sse2', 'copy_no_rep_avx2', 'jcc.copy_no_rep_avx2',
+            'copy_no_nt_sse2', 'copy_no_nt_avx2', 'jcc.copy_no_nt_avx2',
+            'copy_no_nt_evex', 'jcc.copy_no_nt_evex', 'copy_no_nt_evex512', 'jcc.copy_no_nt_evex512',
+            'copy_no_nt2_sse2', 'copy_no_nt2_avx2', 'jcc.copy_no_nt2_avx2',
+            'copy_no_nt2_evex', 'jcc.copy_no_nt2_evex', 'copy_no_nt2_evex512', 'jcc.copy_no_nt2_evex512',
+        )),
+        ('copy_of', (
+            'copy_of_loop_sse2', 'copy_of_loop_avx2', 'jcc.copy_of_loop_avx2',
+            'copy_of_loop_evex', 'jcc.copy_of_loop_evex', 'copy_of_loop_evex512',
+            'copy_of_rep_sse2', 'copy_of_rep_avx2', 'jcc.copy_of_rep_avx2',
+            'copy_of_rep_evex', 'jcc.copy_of_rep_evex', 'copy_of_rep_evex512',
+            'copy_of_nt_sse2', 'copy_of_nt_avx2', 'jcc.copy_of_nt_avx2',
+            'copy_of_nt_evex', 'jcc.copy_of_nt_evex', 'copy_of_nt_evex512', 'jcc.copy_of_nt_evex512',
+        )),
+        ('copy_ob', (
+            'copy_ob_loop_sse2', 'copy_ob_loop_avx2', 'jcc.copy_ob_loop_avx2',
+            'copy_ob_loop_evex', 'jcc.copy_ob_loop_evex', 'copy_ob_loop_evex512',
+            'copy_ob_nt_sse2', 'copy_ob_nt_avx2', 'jcc.copy_ob_nt_avx2',
+            'copy_ob_nt_evex', 'jcc.copy_ob_nt_evex', 'copy_ob_nt_evex512', 'jcc.copy_ob_nt_evex512',
+        )),
+        ('fill_large', (
+            'fill_loop_sse2', 'fill_loop_sse42', 'fill_loop_avx2', 'jcc.fill_loop_avx2',
+            'fill_loop_evex', 'jcc.fill_loop_evex', 'fill_loop_evex512',
+            'fill_rep', 'jcc.fill_rep',
+            'fill_nt_sse2', 'fill_nt_sse42', 'fill_nt_avx2', 'jcc.fill_nt_avx2',
+            'fill_nt_evex', 'jcc.fill_nt_evex', 'fill_nt_evex512', 'jcc.fill_nt_evex512',
+        )),
+        ('memcmp_large', (
+            'cmp_loop_sse2', 'cmp_loop_avx2', 'jcc.cmp_loop_avx2',
+            'cmp_loop_evex', 'jcc.cmp_loop_evex', 'cmp_loop_evex512', 'jcc.cmp_loop_evex512',
+        )),
+        ('memchr_large', (
+            'chr_loop_sse2', 'chr_loop_sse42', 'chr_loop_avx2', 'jcc.chr_loop_avx2',
+            'chr_loop_evex', 'jcc.chr_loop_evex', 'chr_loop_evex512', 'jcc.chr_loop_evex512',
+        )),
+    )
+    return tuple(('sc_' + sym.replace('.', '_'), sym, spec) for spec, syms in families for sym in syms)
+
+
+SIZE_CLASS = _size_class_entries()
+
 KERNEL_LO = {
     'copy_no_loop_sse2': 9,
     'copy_no_loop_avx2': 9,
@@ -140,8 +189,19 @@ SMOKE = (
     ('truffle_scan32_avx2_jcc', 'avx2_jcc.truffle_scan32_jcc', 'truffle_scan32', ('--induct', '--classes', '1')),
     ('copy_no_loop_sse2', 'copy_no_loop_sse2', 'copy_no', ('--induct', '--class-lo', '9', '--align', '0')),
     ('copy_no_loop_avx2', 'copy_no_loop_avx2', 'copy_no', ('--induct', '--class-lo', '9', '--align', '0')),
-    ('copy_ob_loop_evex', 'copy_ob_loop_evex', 'copy_ob', ('--max', '640', '--class-lo', '9', '--align', '0')),
+    ('copy_no_rep_sse2', 'copy_no_rep_sse2', 'copy_no', ('--induct', '--classes', '1')),
+    ('copy_no_rep_avx2', 'copy_no_rep_avx2', 'copy_no', ('--induct', '--classes', '1')),
+    ('copy_no_nt_avx2', 'copy_no_nt_avx2', 'copy_no', ('--induct', '--classes', '1')),
+    ('copy_no_nt2_avx2', 'copy_no_nt2_avx2', 'copy_no', ('--induct', '--classes', '1')),
+    ('copy_no_nt2_evex512', 'copy_no_nt2_evex512', 'copy_no', ('--induct', '--classes', '1')),
+    ('copy_of_loop_avx2', 'copy_of_loop_avx2', 'copy_of', ('--induct', '--classes', '1')),
+    ('copy_of_rep_sse2', 'copy_of_rep_sse2', 'copy_of', ('--induct', '--classes', '1')),
+    ('copy_of_nt_avx2', 'copy_of_nt_avx2', 'copy_of', ('--induct', '--classes', '1')),
+    ('copy_ob_loop_evex', 'copy_ob_loop_evex', 'copy_ob', ('--induct', '--classes', '1')),
+    ('copy_ob_nt_evex512', 'copy_ob_nt_evex512', 'copy_ob', ('--induct', '--classes', '1')),
     ('fill_loop_evex', 'fill_loop_evex', 'fill_large', ('--induct', '--class-lo', '9', '--align', '0')),
+    ('fill_rep', 'fill_rep', 'fill_large', ('--induct', '--classes', '1')),
+    ('fill_nt_avx2', 'fill_nt_avx2', 'fill_large', ('--induct', '--classes', '1')),
     ('derived_bcmp', 'str_bcmp', 'bcmp', ('--induct', '--classes', '1')),
     ('derived_mempcpy', 'str_mempcpy', 'mempcpy', ('--induct', '--classes', '1')),
     ('derived_strlcpy', 'str_strlcpy', 'strlcpy', ('--induct', '--classes', '1')),

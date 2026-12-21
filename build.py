@@ -441,6 +441,49 @@ proof_check_smt = command(
     color="light-magenta",
 )
 
+proof_check_x86 = command(
+    name="proof_check_x86",
+    deps=[proof_elf, libstr_wasm2o],
+    inputs=[
+        "$(B)/proof/libstr.elf", "$(B)/wasm2o/libstr.o",
+        "$(S)/dev/proof/check_x86.py", "$(S)/dev/x86.py", "$(S)/dev/elf.py",
+    ],
+    outputs=["$(B)/proof/check_x86.txt"],
+    cmd=[
+        "sh", "-c", 'python3 "$0" "$1" "$2" > "$3"',
+        "$(S)/dev/proof/check_x86.py", "$(B)/proof/libstr.elf", "$(B)/wasm2o/libstr.o", "$(B)/proof/check_x86.txt",
+    ],
+    descr="CK",
+    color="light-green",
+)
+
+proof_oracle_host = command(
+    name="proof_oracle_host",
+    deps=[libstr],
+    inputs=[
+        "$(B)/libstr.a", "$(S)/dev/proof/oracle.c",
+        "$(S)/dev/proof/oracle.py", "$(S)/dev/opt/mangle.py",
+    ],
+    outputs=["$(B)/proof/oracle_host"],
+    cmd=["python3", "$(S)/dev/proof/oracle.py", "--host", "--libstr", "$(B)/libstr.a", "--out", "$(B)/proof/oracle_host"],
+    descr="LD",
+    color="cyan",
+)
+
+proof_replay_host = command(
+    name="proof_replay_host",
+    local=True,
+    deps=[proof_elf, proof_oracle_host],
+    inputs=["$(B)/proof/libstr.elf", "$(B)/proof/oracle_host", "$(S)/dev/proof/replay.py", *PROOF_INPUTS],
+    outputs=["$(B)/proof/replay_host.txt"],
+    cmd=[
+        "sh", "-c", 'python3 "$0" --elf "$1" --oracle "$2" --host-suite --n 100 > "$3"',
+        "$(S)/dev/proof/replay.py", "$(B)/proof/libstr.elf", "$(B)/proof/oracle_host", "$(B)/proof/replay_host.txt",
+    ],
+    descr="PR",
+    color="light-magenta",
+)
+
 replay_commands = []
 for replay_spec, bundles in (
     ("strlen", ("avx2", "evex512")),
@@ -486,7 +529,7 @@ prove_asm_nodes = [
 ]
 
 # Symbolic execution does not require the target ISA or the lab sysroot.
-asm_symbolic = [proof_elf, proof_check_targets, proof_check_smt, *prove_asm_nodes]
+asm_symbolic = [proof_elf, proof_check_x86, proof_check_targets, proof_check_smt, *prove_asm_nodes]
 group("prove_symbolic", prove_ir, *asm_symbolic)
 asm_checks = [*asm_symbolic, proof_oracle, proof_replay]
 group("prove_asm", *asm_checks)
@@ -547,7 +590,11 @@ for spec in proof_targets.order():
         callees = [extended[d, config] for d in proof_targets.deps(spec, config)]
         extended[key] = prove_cases(proof_targets.name(*key), spec, proof_targets.FUNCS[spec][config], callees,
                                     proof_targets.SPLIT.get(key), proof_targets.SETMAX.get(key))
+size_class = {}
+for sname, sfunc, sspec in proof_targets.SIZE_CLASS:
+    size_class[sname] = prove_cases(sname, sspec, sfunc, [])
 for spec, func in proof_targets.DERIVED.items():
     callees = [extended[d, c] for d in proof_targets.DERIVED_DEPS[spec] for c in proof_targets.configs(d)]
     extended[spec, "all"] = prove_cases(spec, spec, func, callees, proof_targets.DERIVED_CASES.get(spec))
-group("proof", *extended.values())
+group("proof_size_class", *size_class.values())
+group("proof", *extended.values(), *size_class.values())

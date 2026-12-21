@@ -128,7 +128,6 @@ def two(op, pfx, mnemonic, ops, attrs=''):
 two(0x05, '*', 'syscall', [], 'nosuffix')
 two(0x0b, '*', 'ud2', [], 'nosuffix flow=Exception')
 two(0x1f, '*', 'nop', ['Ev'], 'acc=A')
-two(0x18, '*', 'prefetch', ['M'], 'acc=A nosuffix')
 two(0xa2, '*', 'cpuid', [], 'nosuffix regs=rax:RW,rcx:RW,rbx:W,rdx:W')
 two(0x31, '*', 'rdtsc', [], 'nosuffix regs=rax:W,rdx:W')
 FENCES = {0xe8: 'lfence', 0xf0: 'mfence', 0xf8: 'sfence'}
@@ -724,6 +723,11 @@ def lookup(c):
         if op == 0xae and c.pos < len(c.code) and c.code[c.pos] in FENCES:
             c.opcode = 0xae00 | c.byte()
             return FENCES[c.opcode & 0xff], [], 'nosuffix'
+        if op == 0x18:
+            mod, reg, rm = modrm_fields(c)
+            if mod != 3 and reg < 4:
+                return ('prefetchnta', 'prefetcht0', 'prefetcht1', 'prefetcht2')[reg], ['M'], 'acc=A nosuffix'
+            return 'nop', ['Ev'], 'acc=A'
         if op == 0x1e:
             if pfx == 'f3' and c.pos < len(c.code) and c.code[c.pos] in (0xfa, 0xfb):
                 c.rep = None
@@ -926,7 +930,7 @@ def finish(c, mnemonic, specs, attrs, ops):
 
 
 NOSUFFIX = {'cbtw', 'cwtl', 'cltq', 'cwtd', 'cltd', 'cqto', 'cpuid', 'xgetbv', 'rdtsc', 'rdpid', 'sfence', 'mfence', 'lfence', 'ret', 'leave', 'int3', 'ud2', 'hlt', 'syscall',
-            'endbr64', 'endbr32', 'movslq', 'prefetch', 'prefetcht0', 'nop', 'pause', 'vzeroupper',
+            'endbr64', 'endbr32', 'movslq', 'prefetch', 'prefetchnta', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'nop', 'pause', 'vzeroupper',
             'movsb', 'movsw', 'movsl', 'movsq', 'stosb', 'stosw', 'stosl', 'stosq'}
 
 
