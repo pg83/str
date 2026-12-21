@@ -1,4 +1,4 @@
-# A 4 KB Linear Model in `.rodata`: Tikhonov Dispatch Across 29 Microarchitectures
+# A 4 KB Linear Model in `.rodata`: Tikhonov Dispatch Across 38 Microarchitectures
 
 Writing fast SIMD kernels is only half the problem. Picking the **right** kernel on a given x86-64 CPU is where naive `if (has_avx512)` libraries quietly lose 20–50% of their performance:
 
@@ -7,7 +7,7 @@ Writing fast SIMD kernels is only half the problem. Picking the **right** kernel
 - **Non-temporal (`vmovntdq`) thresholds:** Switching to NT stores 1–2 power-of-two classes too early (while the working set still fits in L3) costs up to +40%; switching too late leaves +30% on the table.
 - **Virtualization (`HV=1`):** Cloud VMs (Azure, KVM) expose different L3 topology and memory-controller behavior than bare metal.
 
-Instead of maintaining a brittle tree of hand-tuned `if (family == 6 && model == 0x97)` special cases, `str` learns a **compact `i16` Tikhonov-regularized linear model** from our 46-CPU fleet, embeds **~3.4 KiB of integer weights in `.rodata`**, and solves the exact dispatch table at process startup in microseconds with zero floating-point arithmetic.
+Instead of maintaining a brittle tree of hand-tuned `if (family == 6 && model == 0x97)` special cases, `str` learns a **compact `i16` Tikhonov-regularized linear model** from our 61-CPU fleet, embeds **~3.4 KiB of integer weights in `.rodata`**, and solves the exact dispatch table at process startup in microseconds with zero floating-point arithmetic.
 
 ## Hardware Features and the Intel `CPUID.04` `l3_sharing` Bug
 
@@ -44,7 +44,7 @@ Capping `l3_sharing` via `CPUID.1F` / `CPUID.0B` (`intel_pkg_threads()` in [`dis
 For each of the 6 large-buffer families (`copy_no`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr`), the library maintains a **3-regime table** in `str_table`: three kernel pointers `fns[0..2]` and two byte-length cutoffs `cuts[0..1]` (`n <= cuts[0]`, `n <= cuts[1]`, `n > cuts[1]`).
 
 ### Training Time (`dev/rules.py`)
-1. From the 46-CPU fleet WLS estimates, we form relative log-time cost targets for every legal mode (`loop`, `rep`, `nt`, `nt2`) at every size class `k = 9..23`.
+1. From the 61-CPU fleet WLS estimates, we form relative log-time cost targets for every legal mode (`loop`, `rep`, `nt`, `nt2`) at every size class `k = 9..23`.
 2. We fit a **Tikhonov-regularized linear model** (`L2` ridge penalty `alpha_mode = 10.0`) over **103 engineered features** (hardware bits, size-class indicators `k`, cache-relative distances `k - l2_log2` / `k - l3_share_log2`, and pairwise interactions), plus a separate **11-feature EVEX 256b vs 512b width selector** (`alpha_evex = 0.5`).
 3. To avoid noisy thrashing between modes at adjacent size classes, each regime transition pays a complexity penalty `seg_pen`, **automatically chosen per family by leave-one-architecture-out cross-validation (LOAO-CV)** (`copy_no=4.0%`, `copy_of=1.0%`, `copy_ob=1.0%`, `fill=1.0%`, `cmp=4.0%`, `chr=4.0%`).
 4. Mode regressions are trained only on physically legal `(mode, k)` cells: non-temporal modes (`nt`, `nt2`) exclude `k <= l3_share_log2`, and `rep` excludes `k < 13` (`< 8 KiB`) when `FSRM` is absent.
@@ -97,35 +97,35 @@ inline is_ecore_now() -> bool:
 - **Lock-free & migration-safe:** `str_core_kind[256]` is a lazily populated byte cache (`0 = unknown`, `1 = P-core`, `2 = E-core`). `core_kind_slow()` re-checks `rdpid()` after `cpuid(0x1a)` so a thread migrated mid-probe never poisons another core's slot, and a benign concurrent store writes the exact same immutable hardware constant.
 - **Fast path:** **12 instructions, 0 `push`/`pop`**, amortized over `>= 4 KiB` buffers (~0.1% overhead).
 
-## Generalization Proof: Leave-One-Architecture-Out CV (46 CPUs / 29 Archs)
+## Generalization Proof: Leave-One-Architecture-Out CV (61 CPUs / 38 Archs)
 
 To prove the model is not memorizing our fleet, we hold out **every machine sharing the same `(vendor, family, model)` microarchitecture** from training, refit the entire Tikhonov model from scratch, and evaluate regret against the held-out machine's WLS oracle:
 
-**Overall LOAO-CV across 46 hosts / 29 microarchitectures:**
-- **Scalar slots (`<= 512B` + derived):** mean regret **`0.57%`**
-- **Large size classes (`k = 9..23`):** mean regret **`1.64%`** (`max = 4.90%` on `EPYC 9654` KVM when all `19/11` Zen 4 VMs are held out; `Gold 6148` dropped from `5.94%` to `3.32%` with the physical `nt`/`rep` guardrails)
+**Overall LOAO-CV across 61 hosts / 38 microarchitectures:**
+- **Scalar slots (`<= 512B` + derived):** mean regret **`0.69%`**
+- **Large size classes (`k = 9..23`):** mean regret **`1.56%`** (down from `1.79%` before physical `nt`/`rep` guardrails and fleet expansion; `EPYC 9654` KVM dropped from `4.90%` to `3.96%`, `Gold 6148` dropped from `5.94%` to `3.32%`)
 
 Selected unseen architectures held completely out of training:
 
 | Held-out Microarchitecture | Representative CPU | Scalar Regret | Class Regret |
 |---|---|---:|---:|
-| AMD Zen 3 VM (`19/1`) | EPYC 7763 | 0.03% | **0.04%** |
-| Intel Granite Rapids (`6/ad`) | Xeon 6975P-C | 0.22% | **0.17%** |
-| Intel Coffee Lake (`6/9e`) | Core i7-8700 | 0.55% | **0.21%** |
-| AMD Zen 2 (`17/71`) | Ryzen 5 3600 | 0.72% | **0.35%** |
-| Intel Raptor Lake P-core (`6/b7`) | Core i7-14700-p | 1.00% | **0.36%** |
-| Intel Haswell (`6/3c`) | Core i5-4590 | 0.16% | **0.44%** |
-| Intel Ice Lake VM (`6/6a`) | Xeon Platinum 8370C | 0.29% | **0.56%** |
-| Intel Alder Lake (`6/97`) | Core i5-12400F | 0.64% | **0.58%** |
-| Intel Arrow Lake E-core (`6/c6`) | Core Ultra 5 225F-e | 0.12% | **0.58%** |
-| Intel Sandy Bridge (`6/2a`) | Core i5-2400 | 0.32% | **0.65%** |
-| AMD K10 pure SSE2 (`10/a`) | Phenom II X6 1045T | 0.00% | **0.74%** |
-| Intel Ivy Bridge (`6/3a`) | Core i5-3470 | 0.01% | **0.79%** |
-| Intel Broadwell-EP (`6/4f`) | Xeon E5-2696 v4 | 0.74% | **0.95%** |
-| AMD Zen+ (`17/8`) | Ryzen 5 1600 | 1.50% | **1.38%** |
-| Intel Rocket Lake (`6/a7`) | Core i7-11700K | 1.55% | **1.39%** |
-| Intel Arrow Lake P-core (`6/c6`) | Core Ultra 5 225F-p | 0.14% | **1.77%** |
-| Intel Tiger Lake (`6/8d`) | Core i7-11800H | 1.90% | **1.82%** |
-| AMD Zen 5 desktop (`1a/44`) | Ryzen 7 9700X | 0.70% | **2.39%** |
+| Intel Granite Rapids VM (`6/ad`) | Xeon 6975P-C | 0.22% | **0.17%** |
+| Intel Skylake (`6/5e`) | Core i7-6700 | 0.55% | **0.26%** |
+| Intel Haswell-EP (`6/3f`) | Xeon E5-2673 v3 | 1.27% | **0.35%** |
+| Intel Emerald Rapids bare-metal (`6/cf`) | Xeon Platinum 8558 | 1.22% | **0.57%** |
+| Intel Sapphire Rapids (`6/8f`) | Xeon Gold 6430 | 1.01% | **0.58%** |
+| Intel Granite Rapids bare-metal (`6/ad`) | Xeon 6952P | 1.33% | **0.75%** |
+| AMD Zen 3 Threadripper (`19/08`) | Threadripper PRO 5975WX | 1.00% | **0.82%** |
+| AMD Zen 3 mobile (`19/50`) | Ryzen 7 5800H | 0.55% | **0.84%** |
+| AMD Zen 4 Genoa bare-metal (`19/11`) | EPYC 9354P | 1.21% | **1.13%** |
+| AMD Zen 4 Threadripper (`19/18`) | Threadripper 7980X | 0.51% | **1.43%** |
+| AMD Zen 4 3D V-Cache (`19/61`) | Ryzen 7 7800X3D | 1.40% | **1.76%** |
+| AMD Zen 5 Threadripper (`1a/08`) | Threadripper 9960X | 0.70% | **2.19%** |
+| AMD Zen 4 mobile (`19/75`) | Ryzen 9 8945H | 2.11% | **2.36%** |
+| AMD Zen 5 Turin bare-metal (`1a/02`) | EPYC 9115 | 0.77% | **2.98%** |
+| Intel Skylake-SP (`6/55`) | Xeon Gold 6148 | 0.59% | **3.32%** |
+| AMD Zen 5 3D V-Cache (`1a/44`) | Ryzen 9 9950X3D | 1.08% | **3.69%** |
+| AMD Zen 4 KVM (`19/11`) | EPYC 9654 | 0.43% | **3.96%** |
+| AMD Zen 4c Bergamo (`19/a0`) | EPYC 9754 | 1.15% | **4.86%** |
 
-Even 15-year-old pure-SSE2 K10 (`0.71%`), Sandy Bridge (`0.35%`), Ivy Bridge (`0.51%`), and recent Arrow Lake / Granite Rapids / Zen 5 generalize directly from hardware facts, without a single hardcoded CPU model check.
+Even 15-year-old pure-SSE2 K10, Sandy Bridge, Ivy Bridge, and recent Sapphire/Emerald/Granite Rapids, Arrow Lake, and Zen 4c/Zen 5 generalize directly from hardware facts, without a single hardcoded CPU model check.

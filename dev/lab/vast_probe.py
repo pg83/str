@@ -191,39 +191,111 @@ def upload_probe(host, port):
     if p_tar.returncode != 0 or p_ssh.returncode != 0:
         raise RuntimeError(f'upload failed: tar={p_tar.returncode} ssh={p_ssh.returncode} {err.decode(errors="replace")}')
 
+def _parse_cpu_list(spec):
+    out = []
+
+    for part in spec.strip().split(','):
+        part = part.strip()
+
+        if not part:
+            continue
+
+        if '-' in part:
+            lo, hi = part.split('-', 1)
+            out.extend(range(int(lo), int(hi) + 1))
+        else:
+            out.append(int(part))
+    return out
+
 def detect_topology(host, port):
     script = (
         'awk -F": *" \'/^model name/{print "MODEL=" $2; exit}\' /proc/cpuinfo; '
-        'for c in $(seq 0 255); do '
+        'awk \'/^Cpus_allowed_list:/{print "ALLOWED=" $2; exit}\' /proc/self/status; '
+        'cg=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo max); '
+        'echo "CGROUP=$cg"; '
+        'for c in $(seq 0 511); do '
         '  [ -d "/sys/devices/system/cpu/cpu$c" ] || continue; '
         '  ct=-1; [ -r "/sys/devices/system/cpu/cpu$c/topology/core_type" ] && '
         '    ct=$(cat "/sys/devices/system/cpu/cpu$c/topology/core_type"); '
         '  l2=-1; [ -r "/sys/devices/system/cpu/cpu$c/cache/index2/size" ] && '
         '    l2=$(cat "/sys/devices/system/cpu/cpu$c/cache/index2/size"); '
+        '  l3=-1; [ -r "/sys/devices/system/cpu/cpu$c/cache/index3/shared_cpu_list" ] && '
+        '    l3=$(cat "/sys/devices/system/cpu/cpu$c/cache/index3/shared_cpu_list"); '
         '  sib=$(cat "/sys/devices/system/cpu/cpu$c/topology/thread_siblings_list" 2>/dev/null || echo "$c"); '
-        '  echo "CPU=$c:$ct:$l2:$sib"; '
+        '  echo "CPU=$c:$ct:$l2:$sib:$l3"; '
         'done'
     )
     res = subprocess.run(ssh_base(host, port) + [script], capture_output=True, text=True, check=True, timeout=30)
     model = ''
+    cgroup_cpus = None
+    allowed_filter = None
     by_type = {}
     by_l2 = {}
     has_smt = {}
+    sib_of = {}
+    l3_of = {}
     allowed = []
 
     for line in res.stdout.splitlines():
 
         if line.startswith('MODEL='):
             model = line[6:].strip()
+        elif line.startswith('ALLOWED='):
+            allowed_filter = set(_parse_cpu_list(line[8:]))
+        elif line.startswith('CGROUP='):
+            parts = line[7:].strip().split()
+
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit() and int(parts[1]) > 0:
+                cgroup_cpus = int(parts[0]) / float(parts[1])
         elif line.startswith('CPU='):
-            c_s, ct_s, l2_s, sib_s = line[4:].split(':', 3)
+            c_s, ct_s, l2_s, sib_s, l3_s = line[4:].split(':', 4)
             c = int(c_s)
+
+            if allowed_filter is not None and c not in allowed_filter:
+                continue
             ct = int(ct_s, 0)
             allowed.append(c)
             by_type.setdefault(str(ct), []).append(c)
             by_l2.setdefault(l2_s.strip(), []).append(c)
-            has_smt[c] = (',' in sib_s or '-' in sib_s)
-    return {'model': model, 'allowed': allowed, 'by_type': by_type, 'by_l2': by_l2, 'has_smt': has_smt}
+            sibs = [s for s in _parse_cpu_list(sib_s) if allowed_filter is None or s in allowed_filter]
+            has_smt[c] = len(sibs) > 1
+            sib_of[c] = ','.join(map(str, sorted(sibs))) if sibs else str(c)
+            l3_of[c] = l3_s.strip()
+    return {
+        'model': model, 'allowed': allowed, 'by_type': by_type, 'by_l2': by_l2,
+        'has_smt': has_smt, 'sib_of': sib_of, 'l3_of': l3_of, 'cgroup_cpus': cgroup_cpus,
+    }
+
+def _cap_workers_for_cgroup(cpus, topo):
+    """Select a subset of physical cores whose total threads fit inside cgroup cpu.max."""
+    cg = topo.get('cgroup_cpus')
+
+    if cg is None or cg >= len(cpus) * 0.92:
+        return None
+    budget = max(2, int(cg * 0.88))
+    l3_of = topo.get('l3_of', {})
+    sib_of = topo.get('sib_of', {})
+    has_smt = topo.get('has_smt', {})
+    first_l3 = l3_of.get(cpus[0], '')
+    # Prefer physical cores sharing cpu0's L3 domain so cache contention stays realistic.
+    ordered = sorted(cpus, key=lambda c: (0 if l3_of.get(c, '') == first_l3 else 1, c))
+    seen_sib = set()
+    chosen = []
+    threads = 0
+
+    for c in ordered:
+        key = sib_of.get(c, str(c))
+
+        if key in seen_sib:
+            continue
+        need = 2 if has_smt.get(c) else 1
+
+        if chosen and threads + need > budget:
+            break
+        seen_sib.add(key)
+        chosen.append(c)
+        threads += need
+    return chosen
 
 def run_single(host, port, cpu_arg=None, workers_arg=None, timeout=1800):
     warg = workers_arg if workers_arg else 'auto'
@@ -273,7 +345,7 @@ def probe_offer(offer_id, tag, runs=2, image=DEFAULT_IMAGE, disk=10, hybrid_spli
         model = topo['model']
         by_type = topo['by_type']
         base_slug = slug_override or fleet.clean_slug(model)
-        print(f'[{iid}] model={model!r} slug={base_slug} allowed={len(topo["allowed"])} core_types={ {k: len(v) for k, v in by_type.items()} }', flush=True)
+        print(f'[{iid}] model={model!r} slug={base_slug} allowed={len(topo["allowed"])} cgroup={topo["cgroup_cpus"]} core_types={ {k: len(v) for k, v in by_type.items()} }', flush=True)
         upload_probe(host, port)
         print(f'[{iid}] uploaded bench + workload.bin in {time.time() - t0:.1f}s', flush=True)
 
@@ -283,17 +355,26 @@ def probe_offer(offer_id, tag, runs=2, image=DEFAULT_IMAGE, disk=10, hybrid_spli
 
         if hybrid_split and '64' in by_type and '32' in by_type:
             p_cpus, e_cpus = by_type['64'], by_type['32']
-            plans.append((f'{base_slug}-p-vast', p_cpus[0], ','.join(map(str, p_cpus)), 'P-core'))
-            plans.append((f'{base_slug}-e-vast', e_cpus[0], ','.join(map(str, e_cpus)), 'E-core'))
+            p_use = _cap_workers_for_cgroup(p_cpus, topo) or p_cpus
+            e_use = _cap_workers_for_cgroup(e_cpus, topo) or e_cpus
+            plans.append((f'{base_slug}-p-vast', p_use[0], ','.join(map(str, p_use)), 'P-core'))
+            plans.append((f'{base_slug}-e-vast', e_use[0], ','.join(map(str, e_use)), 'E-core'))
         elif hybrid_split and len(topo.get('by_l2', {})) == 2 and '-1' not in topo['by_l2']:
             groups = list(topo['by_l2'].values())
             # P-cores either have SMT or lower CPU IDs on Intel hybrid.
             groups.sort(key=lambda cs: (not any(topo['has_smt'].get(c) for c in cs), cs[0]))
             p_cpus, e_cpus = groups[0], groups[1]
-            plans.append((f'{base_slug}-p-vast', p_cpus[0], ','.join(map(str, p_cpus)), 'P-core'))
-            plans.append((f'{base_slug}-e-vast', e_cpus[0], ','.join(map(str, e_cpus)), 'E-core'))
+            p_use = _cap_workers_for_cgroup(p_cpus, topo) or p_cpus
+            e_use = _cap_workers_for_cgroup(e_cpus, topo) or e_cpus
+            plans.append((f'{base_slug}-p-vast', p_use[0], ','.join(map(str, p_use)), 'P-core'))
+            plans.append((f'{base_slug}-e-vast', e_use[0], ','.join(map(str, e_use)), 'E-core'))
         else:
-            plans.append((f'{base_slug}-vast', None, None, 'all'))
+            capped = _cap_workers_for_cgroup(topo['allowed'], topo)
+
+            if capped:
+                plans.append((f'{base_slug}-vast', capped[0], ','.join(map(str, capped)), 'all-capped'))
+            else:
+                plans.append((f'{base_slug}-vast', None, None, 'all'))
 
         for slug, cpu_arg, workers_arg, label in plans:
 

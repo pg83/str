@@ -11,12 +11,12 @@ Because SIMD edge cases and page boundaries are easy to get wrong, verification 
 
 ## Benchmarks vs. glibc 2.43
 
-Measured across **46 x86-64 CPUs (29 microarchitectures)** under active L3/SMT background load with mandatory read-after-write.
+Measured across **61 x86-64 CPUs (38 microarchitectures)** under active L3/SMT background load with mandatory read-after-write ([interactive fleet explorer](https://view.homelab.cam/view/351d547c08c63820f08c38b28d82ea2caddc960d1ec3e1669cb6aa457c4fbfe2/)).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-46cpu-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-46cpu-light.svg">
-  <img alt="str vs. glibc 2.43 across 46 x86-64 CPUs" src="doc/fleet-46cpu-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-61cpu-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-61cpu-light.svg">
+  <img alt="str vs. glibc 2.43 across 61 x86-64 CPUs" src="doc/fleet-61cpu-light.svg">
 </picture>
 
 ## Build and try
@@ -132,7 +132,7 @@ strlen_evex512:
 - [`doc/benchmarking.md`](doc/benchmarking.md): harness design and why idle benchmarks lie about L3 and stores.
 - [`doc/dispatch-ml.md`](doc/dispatch-ml.md): Tikhonov runtime dispatch, the Intel `CPUID.04` cache-sharing bug, hybrid P/E `rdpid` switching, and LOAO-CV.
 - [`dev/proof/README.md`](dev/proof/README.md): Bitwuzla IR proofs and Z3 symbolic execution of linked machine code.
-- [`dev/lab/README.md`](dev/lab/README.md): running the lab, retraining weights from the 46-CPU fleet, and chroot benchmarks.
+- [`dev/lab/README.md`](dev/lab/README.md): running the lab, retraining weights from the 61-CPU fleet, interactive HTML fleet explorer, and chroot benchmarks.
 
 ## Prior work
 
