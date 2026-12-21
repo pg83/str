@@ -22,9 +22,16 @@ ATTACHED_SK = re.compile(r'^\s*(?:#|@\w+)')
 CONT_CHAIN_SK = re.compile(r'^\s*else\b')
 
 
+SUPPORTED_SUFFIXES = frozenset({'.c', '.h', '.sk'})
+
+
 def tracked_sources(arguments):
     if arguments:
-        return [Path(a).resolve() for a in arguments]
+        paths = [Path(a).resolve() for a in arguments]
+        bad = [p for p in paths if p.suffix not in SUPPORTED_SUFFIXES]
+        if bad:
+            raise SystemExit('style.py only formats .c/.h/.sk files, got: ' + ', '.join(str(p) for p in bad))
+        return paths
     out = subprocess.check_output(
         ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.c', '*.h', '*.sk'],
         cwd=ROOT,

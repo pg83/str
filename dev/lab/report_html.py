@@ -527,10 +527,13 @@ function saveHash() {
       s[g] = Object.keys(sel[g]).filter(k => sel[g][k]);
   }
 
+  const enc = encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(s)))));
+
   try {
-    const enc = encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(s)))));
     history.replaceState(null, '', location.pathname + location.search + '#s=' + enc);
-  } catch (e) {}
+  } catch (e) {
+    try { location.hash = 's=' + enc; } catch (e2) {}
+  }
 }
 
 function loadHash() {
@@ -745,7 +748,11 @@ function render() {
       ml += Math.log(c[0]); mn++;
 
       if (c[2] < 0) {
-          mw++; else if (c[2] > 0) mls++; else mt++;
+          mw++;
+      } else if (c[2] > 0) {
+          mls++;
+      } else {
+          mt++;
       }
     }
 
@@ -902,7 +909,11 @@ function render() {
           lsum += Math.log(c[0]); n++;
 
           if (c[2] < 0) {
-              w++; else if (c[2] > 0) ls++; else t++;
+              w++;
+          } else if (c[2] > 0) {
+              ls++;
+          } else {
+              t++;
           }
         }
       }
@@ -974,7 +985,9 @@ function render() {
           lsum += Math.log(c[0]); n++;
 
           if (c[2] < 0) {
-              w++; else if (c[2] > 0) ls++;
+              w++;
+          } else if (c[2] > 0) {
+              ls++;
           }
         }
 
