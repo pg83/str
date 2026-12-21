@@ -11,20 +11,7 @@ Because SIMD edge cases and page boundaries are easy to get wrong, verification 
 
 ## Benchmarks vs. glibc 2.43
 
-Measured across **43 x86-64 CPUs (27 microarchitectures)** under active L3/SMT background load with mandatory read-after-write, against pinned glibc 2.43 (negative means `str` is faster):
-
-| Workload | Geomean vs glibc | Win / Tie / Loss | CPUs faster |
-|---|---:|---:|---:|
-| Mixed real-program trace (`<= 512 B`, 12 primitives) | **-0.43%** | 87 / 410 / 19 | 34 / 43 |
-| Long-string and rare-path blocks | **-2.51%** | 139 / 186 / 19 | 43 / 43 |
-| Large copy (`memcpy`, 513 B..16 MiB) | **-3.10%** | 203 / 413 / 29 | 38 / 43 |
-| Large overlapping move (`memmove`, 513 B..16 MiB) | **-2.88%** | 358 / 862 / 70 | 40 / 43 |
-| Large fill (`memset`, 513 B..16 MiB) | **-2.92%** | 130 / 492 / 23 | 32 / 43 |
-| Large compare (`memcmp`, 513 B..16 MiB) | **-4.82%** | 316 / 392 / 23 | 39 / 43 |
-| Large scan (`memchr`, 513 B..16 MiB) | **-4.93%** | 363 / 395 / 27 | 40 / 43 |
-| **Full corpus geomean** | **-3.25%** | **1,596 / 3,150 / 210** | **43 / 43** |
-
-Across 4,956 cells, 63.6% are statistical ties at `z = 2.0`; among significant deltas, wins outnumber losses **7.6:1** (`1,596W / 210L`).
+Measured across **43 x86-64 CPUs (27 microarchitectures)** under active L3/SMT background load with mandatory read-after-write.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-43cpu-dark.svg">
