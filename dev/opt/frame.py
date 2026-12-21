@@ -26,7 +26,7 @@ def frame(mf, align_call=True):
     total, align = layout_slots(mf)
     need_slot_align = align > 8 and mir.abi.stack_align > 8
     need_call_align = calls and align_call and mir.abi.stack_align > 8
-    rsp_mod16 = (8 + 8 * len(saved)) % 16 if (need_slot_align or need_call_align) else 0
+    rsp_mod16 = (8 - 8 * len(saved) - total) % 16 if (need_slot_align or need_call_align) else 0
     leaf = not calls and total + rsp_mod16 <= RED_ZONE
     if leaf:
         adjust = 0

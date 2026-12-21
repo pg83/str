@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 from lab import lab as lab_mod
+from opt import mangle
 
 
 def main():
@@ -36,7 +37,17 @@ def main():
     names = sorted({f[2] for f in (line.split() for line in out.splitlines()) if len(f) == 3 and f[1] in 'Tt'})
     table = ['#include <stddef.h>', 'struct oracle_fn { const char *name; void *fn; };']
     table += ['extern char f%d[] __asm__("%s");' % (i, n) for i, n in enumerate(names)]
-    table += ['const struct oracle_fn oracle_fns[] = {'] + ['    {"%s", f%d},' % (n, i) for i, n in enumerate(names)] + ['    {0, 0},', '};']
+    entries = []
+    seen = set()
+    for i, n in enumerate(names):
+        entries.append('    {"%s", f%d},' % (n, i))
+        seen.add(n)
+    for i, n in enumerate(names):
+        lname = mangle.logical_name(n)
+        if lname and lname not in seen:
+            entries.append('    {"%s", f%d},' % (lname, i))
+            seen.add(lname)
+    table += ['const struct oracle_fn oracle_fns[] = {'] + entries + ['    {0, 0},', '};']
     with tempfile.TemporaryDirectory(dir=out_path.parent) as d:
         gen = Path(d) / 'table.c'
         gen.write_text('\n'.join(table) + '\n')

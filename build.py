@@ -408,7 +408,7 @@ proof_oracle = command(
     deps=[libstr, lab_sysroot],
     inputs=[
         "$(B)/libstr.a", "$(B)/lab/sysroot", "$(S)/dev/proof/oracle.c",
-        "$(S)/dev/proof/oracle.py", "$(S)/dev/lab/stubs.c", "$(S)/dev/lab/lab.py",
+        "$(S)/dev/proof/oracle.py", "$(S)/dev/opt/mangle.py", "$(S)/dev/lab/stubs.c", "$(S)/dev/lab/lab.py",
     ],
     outputs=["$(B)/proof/oracle"],
     cmd=["python3", "$(S)/dev/proof/oracle.py", "--libstr", "$(B)/libstr.a", "--sysroot", "$(B)/lab/sysroot", "--out", "$(B)/proof/oracle"],
@@ -417,7 +417,7 @@ proof_oracle = command(
 )
 
 PROOF_INPUTS = [
-    "$(S)/dev/proof/prove.py", "$(S)/dev/proof/machine.py", "$(S)/dev/proof/smt.py",
+    "$(S)/dev/proof/prove.py", "$(S)/dev/proof/search.py", "$(S)/dev/proof/machine.py", "$(S)/dev/proof/smt.py",
     "$(S)/dev/proof/targets.py", "$(S)/dev/x86.py", "$(S)/dev/elf.py", *SK_SOURCES,
     *[f"$(S)/dev/opt/{name}.py" for name in ("__init__", "lang", "ctype", "ast", "builtins", "source")],
 ]
@@ -449,10 +449,10 @@ for replay_spec, bundles in (
     ("strcat", ("avx2", "evex", "evex512")),
     ("strcspn", ("avx2_jcc",)),
     ("strspn", ("base", "avx2", "evex512")),
-    ("memmem", ()),
-    ("strstr", ()),
+    ("memmem", ("str_memmem", "memmem_scan_sse2", "memmem_scan_avx2", "memmem_scan_evex", "memmem_scan_evex512")),
+    ("strstr", ("str_strstr", "strstr_scan_sse2", "strstr_scan_avx2", "strstr_scan_evex", "strstr_scan_evex512")),
 ):
-    funcs = ",".join(proof_targets.FUNCS[replay_spec][c] for c in bundles) if bundles else f"str_{replay_spec}"
+    funcs = ",".join(proof_targets.FUNCS[replay_spec][c] for c in bundles) if replay_spec in proof_targets.FUNCS else ",".join(bundles)
     replay_commands.append(f'python3 "$0" --elf "$1" --oracle "$2" --func {funcs} --spec {replay_spec} --n 200')
 
 proof_replay = command(

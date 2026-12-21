@@ -604,6 +604,14 @@ def not_(a):
         return TRUE
     if a.op == 'not_b':
         return a.args[0]
+    if a.op == 'ult':
+        return ule(a.args[1], a.args[0])
+    if a.op == 'ule':
+        return ult(a.args[1], a.args[0])
+    if a.op == 'slt':
+        return sle(a.args[1], a.args[0])
+    if a.op == 'sle':
+        return slt(a.args[1], a.args[0])
     return _mk('not_b', BOOL, (a,))
 
 

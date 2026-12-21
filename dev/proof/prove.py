@@ -2562,6 +2562,25 @@ def preserved_gprs(img, addr):
     return res
 
 
+def table_slot_preserved(img, slot):
+    """Caller-saved GPRs provably untouched by every runtime implementation of str_table.<slot>."""
+    cache = getattr(img, '_table_slot_preserved', None)
+    if cache is None:
+        cache = img._table_slot_preserved = {}
+    if slot in cache:
+        return cache[slot]
+    import node as proof_node
+    impls = list(proof_node.slot_implementations(img, slot))
+    if not impls:
+        res = frozenset()
+    else:
+        res = frozenset(CALLER_GPRS)
+        for impl in impls:
+            res &= preserved_gprs(img, img.symbols[impl])
+    cache[slot] = res
+    return res
+
+
 def contract_stops(spec, img, entry):
     x = SPECS[spec](0, True)
     return set(x.contracts(img, entry)) if hasattr(x, 'contracts') else set()
@@ -3359,6 +3378,7 @@ class Prover:
         self.lost = {}
         self.unroll = getattr(self.spec, 'unroll', 1)
         self.contracts = self.spec.contracts(self.mach.image, entry) if hasattr(self.spec, 'contracts') else {}
+        self.loop_specs = self.spec.loop_specs(self.mach.image, entry) if hasattr(self.spec, 'loop_specs') else {}
         st = X.fresh_state(entry, params, self.spec.regions, getattr(self.spec, 'aliases', ()))
         if hasattr(self.spec, 'memory'):
             st.mem = self.spec.memory(st.mem)
@@ -3371,6 +3391,58 @@ class Prover:
         self.explore(st)
         if self.pool is not None:
             self.pool.finish()
+
+    def check_loop_frame(self, st, hit):
+        """Machine-check that every register, vector, mask, stack pointer, and memory region
+        not havoced by an explicit Floyd-Hoare loop spec is genuinely preserved on back-edges."""
+        g, frame = hit['g'], hit['frame']
+        havoc_gprs = frame.get('gprs', frozenset())
+        havoc_vecs = frame.get('vecs', frozenset())
+        havoc_ks = frame.get('ks', frozenset())
+        havoc_regions = frame.get('regions', {})
+        if st.gpr['rsp'] is not g.gpr['rsp']:
+            if self.solver.check(*st.pc, S.not_(S.eq(st.gpr['rsp'], g.gpr['rsp']))) != 'unsat':
+                raise Failure('explicit loop at %#x changed rsp: %r vs %r' % (hit['head'], st.gpr['rsp'], g.gpr['rsp']))
+        for r, gv in g.gpr.items():
+            if r == 'rsp' or r in havoc_gprs:
+                continue
+            sv = st.gpr[r]
+            if sv is not gv and self.solver.check(*st.pc, S.not_(S.eq(sv, gv))) != 'unsat':
+                raise Failure('explicit loop at %#x modified un-havoced %s' % (hit['head'], r))
+        if havoc_vecs != 'all':
+            for n, glanes in g.vec.items():
+                if n in havoc_vecs:
+                    continue
+                slanes = X.read_vec(st, 'zmm%d' % n)
+                diffs = [S.not_(S.eq(a, b)) for a, b in zip(slanes, glanes) if a is not b]
+                if diffs and self.solver.check(*st.pc, S.or_(*diffs)) != 'unsat':
+                    raise Failure('explicit loop at %#x modified un-havoced zmm%d' % (hit['head'], n))
+        if havoc_ks != 'all':
+            for n, gv in g.k.items():
+                if n in havoc_ks:
+                    continue
+                sv = st.k.get(n)
+                if sv is not gv and (sv is None or self.solver.check(*st.pc, S.not_(S.eq(sv, gv))) != 'unsat'):
+                    raise Failure('explicit loop at %#x modified un-havoced %s' % (hit['head'], n))
+        for i, (_, garr) in enumerate(g.regions):
+            sarr = st.regions[i][1]
+            if sarr is garr:
+                continue
+            allowed = havoc_regions.get(i)
+            if allowed is True:
+                continue
+            if isinstance(allowed, (tuple, list)) and i == len(g.regions) - 1:
+                ranges = (allowed,) if len(allowed) == 2 and isinstance(allowed[0], int) else tuple(allowed)
+                m = sarr
+                while m is not garr and m.op == 'store':
+                    iv = S.interval(m.args[1])
+                    if iv is None or not any(lo <= iv[0] <= iv[1] < hi for lo, hi in ranges):
+                        raise Failure('explicit loop at %#x stored to stack outside %r' % (hit['head'], ranges))
+                    m = m.args[0]
+                if m is not garr:
+                    raise Failure('explicit loop at %#x modified stack outside %r' % (hit['head'], ranges))
+                continue
+            raise Failure('explicit loop at %#x modified un-havoced region %d' % (hit['head'], i))
 
     def _can_reach(self, head):
         got = self._reach_cache.get(head)
@@ -3473,12 +3545,16 @@ class Prover:
             except OSError:
                 pass
 
+    def _table_call(self, fn, prover, st, nxt, slot):
+        X.push64(st, const(64, nxt))
+        return fn(prover, st, slot=slot)
+
     def table_contract(self, st):
         slots = getattr(self.spec, 'table_slots', ())
         if not slots:
             return None
         j = self.mach.image.decode(st.rip)
-        if j['mnemonic'] != 'jmp' or not j['ops'] or j['ops'][0]['kind'] != 'Memory':
+        if j['mnemonic'] not in ('jmp', 'call') or not j['ops'] or j['ops'][0]['kind'] != 'Memory':
             return None
         tbase = self.mach.image.symbols.get('str_table')
         if tbase is None:
@@ -3495,9 +3571,16 @@ class Prover:
             lo_a, hi_a = self._table_ranges[s]
             in_slot = S.and_(S.ule(const(64, lo_a), addr), S.ult(addr, const(64, hi_a)), aligned8)
             if self.solver.check(*st.pc, S.not_(in_slot)) == 'unsat':
-                if s.startswith('copy_'):
-                    return lambda prover, st, s=s: self.spec.c_large(prover, st, s)
-                return self.spec.c_large
+                fn = getattr(self.spec, 'c_' + s, None)
+                if fn is not None:
+                    if j['mnemonic'] == 'call':
+                        nxt = j['offset'] + j['len']
+                        return lambda prover, st, fn=fn, nxt=nxt, s=s: self._table_call(fn, prover, st, nxt, s)
+                    return lambda prover, st, fn=fn, s=s: fn(prover, st, slot=s)
+                if j['mnemonic'] == 'jmp':
+                    if s.startswith('copy_'):
+                        return lambda prover, st, s=s: self.spec.c_large(prover, st, s)
+                    return self.spec.c_large
         return None
 
     def explore(self, st0):
@@ -3529,7 +3612,31 @@ class Prover:
                         closed = True
                         break
                     continue
-                if self.args.induct and st.rip in targets:
+                act = getattr(st, 'loop_stack', ())
+                while act and st.rip not in act[-1]['body']:
+                    act = act[:-1]
+                if act != getattr(st, 'loop_stack', ()):
+                    st.loop_stack = act
+                if self.args.induct and st.rip in self.loop_specs:
+                    lspec = self.loop_specs[st.rip]
+                    hit = next((e for e in reversed(act) if e['head'] == st.rip), None)
+                    if hit is not None and st.steps > hit['steps']:
+                        self.check_loop_frame(st, hit)
+                        lspec.check(self, st, hit, back=True)
+                        closed = True
+                        break
+                    if hit is None:
+                        ctx = lspec.check(self, st, None, back=False)
+                        g, frame = lspec.havoc(self, st, ctx)
+                        if g is None:
+                            closed = True
+                            break
+                        self.loops += 1
+                        g.loop_stack = act + ({'head': st.rip, 'body': lspec.body, 'ctx': ctx, 'g': g.copy(), 'frame': frame, 'steps': g.steps},)
+                        g.loads, g.aligned, g.stores, g.requires = [], [], [], []
+                        st = g
+                        continue
+                if self.args.induct and not getattr(self.spec, 'explicit_loops', False) and st.rip in targets:
                     g = st.gen
                     while g is not None and g['head'] != st.rip:
                         g = g['parent']
@@ -3675,6 +3782,7 @@ def main():
     for a in classes:
         spec = SPECS[args.spec](args.max, args.induct)
         spec.image = img
+        spec.entry = entry
         if isinstance(spec, StrCopyLong):
             spec.kernel = args.func
         if isinstance(spec, Span):
@@ -3706,6 +3814,9 @@ def main():
         args.func, args.spec, 'for every length (loops by induction)' if args.induct else 'for lengths up to %d' % args.max, len(classes),
         total[0], total[1], total[2], time.time() - t0))
 
+
+import search as _search
+SPECS.update(_search.register(sys.modules[__name__]))
 
 if __name__ == '__main__':
     main()

@@ -146,6 +146,14 @@ SMOKE = (
     ('derived_mempcpy', 'str_mempcpy', 'mempcpy', ('--induct', '--classes', '1')),
     ('derived_strlcpy', 'str_strlcpy', 'strlcpy', ('--induct', '--classes', '1')),
     ('derived_bzero', 'str_bzero', 'bzero', ('--induct', '--classes', '1')),
+    # Substring search (memmem/strstr): SIMD prefilters, page-bounded scanning,
+    # maximal_suffix, and two_way (with the Crochemore-Perrin CFT axiom).
+    ('strstr_chr', 'strstr_chr', 'strstr_chr', ('--induct', '--classes', '1')),
+    ('maximal_suffix', 'maximal_suffix', 'maximal_suffix', ('--induct', '--classes', '1')),
+    ('two_way_memmem', 'two_way', 'two_way_memmem', ('--induct', '--classes', '1')),
+    ('memmem_scan_sse2', 'memmem_scan_sse2', 'memmem_scan', ('--induct', '--classes', '1')),
+    ('strstr_long_avx2', '_SKN6strstr11strstr_longIA4avx2EEPKhPKh', 'strstr_long', ('--induct', '--classes', '1')),
+    ('strstr_scan_sse2', 'strstr_scan_sse2', 'strstr_scan', ('--induct', '--classes', '1')),
 )
 
 

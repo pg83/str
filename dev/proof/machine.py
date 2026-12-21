@@ -375,15 +375,16 @@ def load(m, st, addr, n, rip, conds=None):
     sec = m.image.section_at(addr.val) if S.is_const(addr) else None
     if sec is not None and not sec.flags & 1:
         return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
-    if sec is not None and 'str_table' in m.image.symbols:
-        tb = m.image.symbols['str_table']
-        if tb <= addr.val and addr.val + n <= tb + m.image.object_sizes.get('str_table', 0):
-            if st.cmem is not None:
-                return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
-            # str_table is populated at startup by str_choose() with runtime
-            # cut thresholds and pointers: model each byte as a read-only
-            # symbolic constant disjoint from caller buffers.
-            return [var('str_table_%x' % (addr.val + i - tb), 8) for i in range(n)]
+    if sec is not None:
+        for dsym in ('str_table', 'memmem_fn', 'strstr_fn'):
+            if dsym in m.image.symbols:
+                tb = m.image.symbols[dsym]
+                if tb <= addr.val and addr.val + n <= tb + m.image.object_sizes.get(dsym, 0):
+                    if st.cmem is not None:
+                        return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
+                    # Startup-populated dispatch table/pointers: model each byte as a
+                    # read-only symbolic constant disjoint from caller buffers.
+                    return [var('%s_%x' % (dsym, addr.val + i - tb), 8) for i in range(n)]
     if st.cmem is not None:
         base, buf = st.cmem
         if not S.is_const(addr) or not base <= addr.val <= addr.val + n <= base + len(buf):
@@ -596,11 +597,27 @@ def flag(st, name):
     return f
 
 
+def _unsigned_cmp(st):
+    cf, zf = flag(st, 'CF'), flag(st, 'ZF')
+    if cf.op == 'ult' and zf.op == 'eq' and (
+        (cf.args[0] is zf.args[0] and cf.args[1] is zf.args[1])
+        or (cf.args[0] is zf.args[1] and cf.args[1] is zf.args[0])
+    ):
+        return cf.args
+    return None
+
+
 def condition(st, cc):
     f = lambda n: flag(st, n)
+    if cc == 'be':
+        ab = _unsigned_cmp(st)
+        return S.ule(*ab) if ab is not None else S.or_(f('CF'), f('ZF'))
+    if cc == 'a':
+        ab = _unsigned_cmp(st)
+        return S.ult(ab[1], ab[0]) if ab is not None else S.and_(S.not_(f('CF')), S.not_(f('ZF')))
     return {
         'o': lambda: f('OF'), 'no': lambda: S.not_(f('OF')), 'b': lambda: f('CF'), 'ae': lambda: S.not_(f('CF')), 'e': lambda: f('ZF'),
-        'ne': lambda: S.not_(f('ZF')), 'be': lambda: S.or_(f('CF'), f('ZF')), 'a': lambda: S.and_(S.not_(f('CF')), S.not_(f('ZF'))),
+        'ne': lambda: S.not_(f('ZF')),
         's': lambda: f('SF'), 'ns': lambda: S.not_(f('SF')), 'l': lambda: S.not_(S.eq(S.bit(f('SF')), S.bit(f('OF')))),
         'ge': lambda: S.eq(S.bit(f('SF')), S.bit(f('OF'))),
         'le': lambda: S.or_(f('ZF'), S.not_(S.eq(S.bit(f('SF')), S.bit(f('OF'))))),
@@ -1393,6 +1410,14 @@ class Machine:
         a = list(read_vec(st, ops[1]['reg'])[:32])
         b = vec_operand(self, st, j, ops[2], 16)
         h = ops[3]['imm'] & 1
+        a[16 * h:16 * h + 16] = b
+        write_vec(st, ops[0]['reg'], a)
+
+    def i_vinserti32x4(self, st, j, ops):
+        n = self._width(ops[:1])
+        a = list(read_vec(st, ops[1]['reg'])[:n])
+        b = vec_operand(self, st, j, ops[2], 16)
+        h = ops[3]['imm'] & ((n // 16) - 1)
         a[16 * h:16 * h + 16] = b
         write_vec(st, ops[0]['reg'], a)
 

@@ -2284,6 +2284,26 @@ fn blk_tup(x: u32, y: u32) -> u32:
             # Compact hot loops (<= 128B) are 64B-aligned so <=64B loops stay in one L1I cache line.
             self.assertEqual(hot[0]['offset'] % 64, 0, f'{unit}[{isa}] {fn_pat} loop not 64B-aligned: {hot[0]["offset"]:#x}')
 
+    def test_frame_call_align_with_odd_8b_slots(self):
+        from opt import frame as opt_frame, mir
+
+        for n_saved in (0, 1, 2, 3, 5, 6):
+            mf = mir.MFunction('f_%d' % n_saved, 'sse2')
+            b = mf.block('entry')
+            mf.entry = b
+            # 256B align-1 buffer + 8B align-8 spill slot => total = 264 (8 mod 16).
+            mf.slot(256, 1)
+            mf.slot(8, 8)
+            b.ins.append(mir.Ins('call', [mir.Sym('callee')], '', kind='call'))
+            b.ins.append(mir.Ins('ret', [], '', kind='ret'))
+            mf.used = set(mir.abi.callee_saved[:n_saved])
+            opt_frame.frame(mf, align_call=True)
+            self.assertEqual(
+                (8 + 8 * len(mf.saved) + mf.frame_size) % 16,
+                0,
+                f'n_saved={n_saved}, frame_size={mf.frame_size}',
+            )
+
 
 class SandboxProbeTest(unittest.TestCase):
     def test_epyc_memory_request_accounts_for_visible_workers(self):
@@ -2550,6 +2570,79 @@ int main(void) {
                                  'glibc %s shifted by %+#x when bench.c grew' % (name, grown[name][0] - orig[name][0]))
             self.assertEqual(grown['str_memcpy'][0] % 4096, 0)
             self.assertEqual(grown['str_table'][0] % 64, 0)
+
+
+class CriticalFactorizationAxiomTest(unittest.TestCase):
+    """Exhaustively validate the Crochemore-Perrin (1991) CFT axiom used by dev/proof/search.py."""
+
+    @staticmethod
+    def maximal_suffix(n, rev):
+        l = len(n)
+        a, b, k, p = 0, 1, 1, 1
+        while b + k <= l:
+            x, y = n[a + k - 1], n[b + k - 1]
+            if x == y:
+                if k == p:
+                    b += p
+                    k = 1
+                else:
+                    k += 1
+            elif (rev and x < y) or (not rev and x > y):
+                b += k
+                k = 1
+                p = b - a
+            else:
+                a = b
+                b = a + 1
+                k = 1
+                p = 1
+        return a, p
+
+    def check_string(self, n):
+        l = len(n)
+        ms1, p1 = self.maximal_suffix(n, False)
+        ms2, p2 = self.maximal_suffix(n, True)
+        ms, p_orig = (ms2, p2) if ms2 > ms1 else (ms1, p1)
+        # Property 1: bounds & right-half periodicity (also machine-proved by MaximalSuffix).
+        self.assertTrue(0 <= ms < l and 1 <= p_orig and ms + p_orig <= l, (n, ms, p_orig))
+        for j in range(ms, l - p_orig):
+            self.assertEqual(n[j], n[j + p_orig], (n, ms, p_orig, j))
+        # Property 2: CFT right-half mismatch shift (_cft_right_axiom).
+        for k in range(ms, l):
+            for d in range(1, k - ms + 1):
+                if n[k - d] != n[k]:
+                    self.assertTrue(any(n[tc - d] != n[tc] for tc in range(max(ms, d), k)),
+                                    ('CFT-right failed', n, ms, p_orig, k, d))
+        # Property 3 & 4: CFT left-half mismatch shift (_cft_left_axiom, periodic & non-periodic).
+        periodic = n[:ms] == n[p_orig:p_orig + ms]
+        if periodic:
+            self.assertLessEqual(ms, p_orig, ('periodic ms <= p_orig failed', n, ms, p_orig))
+            for j in range(l - p_orig):
+                self.assertEqual(n[j], n[j + p_orig], ('global period failed', n, ms, p_orig, j))
+            hi = p_orig
+        else:
+            hi = ms if ms > l - ms else l - ms + 1
+        for d in range(1, hi):
+            self.assertTrue(any(n[tc - d] != n[tc] for tc in range(max(ms, d), l)),
+                            ('CFT-left failed', n, ms, p_orig, periodic, d))
+
+    def test_cft_exhaustive_small_alphabets_and_random(self):
+        import itertools
+        import random
+
+        # All binary strings up to length 12, ternary up to 8, quaternary up to 6.
+        for alpha, max_len in (((0, 1), 12), ((0, 1, 2), 8), ((0, 1, 2, 3), 6)):
+            for length in range(1, max_len + 1):
+                for s in itertools.product(alpha, repeat=length):
+                    self.check_string(s)
+        # Edge case that distinguishes non-periodic ms > l - ms (hi = ms, not ms + 1).
+        self.check_string(tuple(b'abcab'))
+        # Random longer strings across varying alphabet sizes.
+        rng = random.Random(2026)
+        for _ in range(1500):
+            alpha = rng.choice((2, 3, 4, 8, 256))
+            length = rng.randint(2, 48)
+            self.check_string(tuple(rng.randrange(alpha) for _ in range(length)))
 
 
 if __name__ == '__main__':

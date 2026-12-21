@@ -1006,11 +1006,18 @@ def verify_codegen(compiled_placed, table_slots=None, slot_targets=None, icf_ali
 def build_object(modules, functions, api, abi='sysv', variants=None, table_slots=None, slot_targets=None):
     obj = Object()
     for unit, m in modules.items():
+        dup_secs = set()
         for name, section in m.data.sections.items():
             if name in obj.sections:
+                prev = obj.sections[name]
+                if (name.startswith('.rodata.') and prev.type == section.type and prev.flags == section.flags
+                        and not prev.relocs and not section.relocs and prev.data == section.data):
+                    prev.align = max(prev.align, section.align)
+                    dup_secs.add(name)
+                    continue
                 raise ValueError('%s: data section %s in two units' % (unit, name))
             obj.sections[name] = section
-        obj.symbols += m.data.symbols
+        obj.symbols += [s for s in m.data.symbols if s.section not in dup_secs]
     data_names = {x.name for x in obj.symbols if x.type == 'STT_OBJECT'}
     text = bytearray()
     placed = {}

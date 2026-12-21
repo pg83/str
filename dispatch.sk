@@ -736,6 +736,19 @@ fn str_dispatch():
     else:
         str_build_table(&chosen_cfg.table, &f, b)
 
+    if (f.bits & u32(STR_AVX512 | STR_ZMM)) == u32(STR_AVX512 | STR_ZMM):
+        memmem_fn = memmem_scan_evex512
+        strstr_fn = strstr_scan_evex512
+    else if (f.bits & u32(STR_AVX512)) != 0:
+        memmem_fn = memmem_scan_evex
+        strstr_fn = strstr_scan_evex
+    else if (f.bits & u32(STR_AVX2)) != 0:
+        memmem_fn = memmem_scan_avx2
+        strstr_fn = strstr_scan_avx2
+    else:
+        memmem_fn = memmem_scan_sse2
+        strstr_fn = strstr_scan_sse2
+
     str_table = chosen_cfg.table
     chosen_ready = 1
 
