@@ -232,13 +232,13 @@ else:
         store(d + (a - s), x)
         a += 64
 
-        block last:
+        m = block last:
             until aligned(a, 256) step a += 64:
                 x = load_aligned<v64>(a)
-                m = x.zero_mask()
+                m0 = x.zero_mask()
 
-                if m:
-                    break last
+                if m0:
+                    break last m0
 
                 store(d + (a - s), x)
 
@@ -249,16 +249,15 @@ else:
                     o = d + (a - s)
 
                     unroll for j in 0..3:
-                        m = p4[j].zero_mask()
+                        mj = p4[j].zero_mask()
 
-                        if m:
-                            break last
+                        if mj:
+                            break last mj
 
                         store(o + j * 64, p4[j])
                         a += 64
 
-                    m = p4[3].zero_mask()
-                    break last
+                    break last p4[3].zero_mask()
 
                 store(d + (a - s), p4)
                 a += 256

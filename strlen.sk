@@ -67,8 +67,8 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
     n = min(n_in, PTRDIFF_MAX)
     end = s + n
 
-    a = when isa < evex512:
-        align_down(from + 32, W)
+    a = block when isa < evex512:
+        break align_down(from + 32, W)
     else:
         start = align_down(from + 32, 32)
         a0 = align_down(start, 64)
@@ -82,9 +82,9 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
             if a1 >= end:
                 return n
 
-            a1
-        else:
-            a0
+            break a1
+
+        break a0
 
     while (usize(a) & (4 * W - 1)) != 0 and end - a >= W step a += W:
         if i = first(load_aligned(a) == 0):

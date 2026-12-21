@@ -315,6 +315,7 @@ class CapabilityChecker:
         self.w = active_w
         self.strict = strict
         self._block_exits = {}
+        self._where_stack = []
 
     def check(self):
         if self.fn.body is None or self.fn.attrs.get('spec'):
@@ -1326,9 +1327,14 @@ class CapabilityChecker:
                 self._apply_cap_fact(env, s.value)
         elif k == 'where':
             pre_stmts, body = s.args
+            outer_snap = env.copy()
             inner_env = env.copy()
-            self._check_stmt(pre_stmts, inner_env)
-            self._check_stmt(body, inner_env)
+            self._where_stack.append((outer_snap, body))
+            try:
+                self._check_stmt(pre_stmts, inner_env)
+                self._check_stmt(body, inner_env)
+            finally:
+                self._where_stack.pop()
             if not inner_env.reachable:
                 env.reachable = False
             else:
@@ -1433,7 +1439,7 @@ class CapabilityChecker:
         elif k == 'named_block':
             name = s.value[0]
             exits = []
-            self._block_exits[name] = exits
+            self._block_exits[name] = (exits, len(self._where_stack))
             try:
                 self._check_stmt(s.args[0], env)
             finally:
@@ -1461,7 +1467,16 @@ class CapabilityChecker:
                 env.reachable = merged.reachable
         elif k == 'break':
             if s.value is not None and s.value in self._block_exits:
-                self._block_exits[s.value].append(env.copy())
+                exits, target_depth = self._block_exits[s.value]
+                if len(self._where_stack) > target_depth:
+                    rolled = self._where_stack[target_depth][0].copy()
+                    modified = set()
+                    for _, wbody in self._where_stack[target_depth:]:
+                        modified |= self._assigned_vars(wbody)
+                    self._invalidate_modified(rolled, modified, inner_env=env)
+                    exits.append(rolled)
+                else:
+                    exits.append(env.copy())
             env.reachable = False
         elif k == 'continue':
             env.reachable = False

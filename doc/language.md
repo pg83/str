@@ -66,7 +66,7 @@ Every construct in those 40 lines exists specifically for SIMD string code:
 - **Bidirectional Hindley-Milner inference (`dev/opt/infer.py`):** `load(s) == 0` has no `<v16>`/`<v32>`/`<v64>` annotation; its vector width flows backward from the `mask` return type and forward from `W`.
 - **Orthogonal `step` clauses:** `loop step p += 4 * W:` and `unroll for _ in 0..3 step a += W:` keep induction-variable increments separate from exit paths. That makes the code easier to read and hands the compiler frozen induction variables for strength reduction and SMT loop proofs.
 - **Hard `tail` calls:** `tail str_table.strlen_tail(a, s)` is a compile-time contract, not an optional hint (`dev/opt/isel.py`). If a `tail` cannot lower to a zero-frame jump, compilation fails.
-- **Expression-oriented control flow (`if`/`when`/`where` on the RHS):** Binding values directly from branches (for example `s = if p = src: p else if p = *last: p else: return null` in [`strtok.sk`](../strtok.sk)) acts as an explicit, type-checked SSA merge, making it impossible to leave a variable uninitialized or forget a null check.
+- **Value-yielding `block` + `break`:** Computing a binding across branches uses an explicit `block` and `break` (for example `s = block:` with `if p = src: break p` / `if p = *last: break p` / `return null` in [`strtok.sk`](../strtok.sk), or chained `m = block when isa.EVEX: break ... else: break ...`). Every path must `break` with a value or diverge, giving an explicit, type-checked SSA merge without implicit tail expressions; multi-level exits across loops take a label (`e = block copy:` … `break copy val`).
 - **Co-located `spec` definitions:** The compiler's own `--prove` pass proves IR equivalence directly against the `spec` function sitting five lines above the SIMD kernel (`141 Q.E.D.` with Bitwuzla).
 
 ## Static Pointer Capability & Refinement Checking (`dev/opt/caps.py`)
@@ -123,7 +123,7 @@ Writing a small, focused compiler (~20k lines of Python including full x86-64 ta
 | Compile-time guard | `when isa < evex512:` / `when is_chr:` | Lexically pruned; supports chained headers (`when ... fn ...:`) |
 | Orthogonal loop step | `while end - a >= 4 * W step a += 4 * W:` | Step executes on every back-edge, never on early `return` |
 | Unrolled loop | `unroll for _ in 0..3 step a += W:` | Compile-time unroll with explicit step |
-| Named block exit | `block done:` … `break done` | Structured multi-level exit without `goto` |
+| Value / named block exit | `x = block:` … `break val` / `block done:` … `break done` | Explicit SSA value merge and structured multi-level exit without `goto` |
 | Guaranteed tail call | `tail str_table.strlen_tail(a, s)` | Compile error if not lowered to a jump |
 | Branchless select | `select(i < n, (*mut void)(s + i), null)` | Lowers to `cmov` / masked select |
 | Register pin | `pin(x)` | Prevents rematerialization or sinking across loops |

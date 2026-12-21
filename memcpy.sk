@@ -31,10 +31,10 @@ fn copy_no_rep(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     if n >= 2048:
         h = load<pack<4, v16>>(s)
 
-        skew = unlikely if not ((usize(d) - usize(s)) & 0xe00):
-            64 - (usize(s) & 63)
+        skew = block unlikely if not ((usize(d) - usize(s)) & 0xe00):
+            break 64 - (usize(s) & 63)
         else:
-            64 - (usize(d) & 63)
+            break 64 - (usize(d) & 63)
 
         rep_movsb(d + skew, s + skew, n - skew)
         store(d, h)

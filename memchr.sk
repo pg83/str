@@ -74,29 +74,30 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
         else:
             tail str_table.strnlen_large(s, s, n)
     else:
-        a = likely if left >= W:
-            m = scan_eq<is_chr>(load(s), v)
+        a = block:
+            likely if left >= W:
+                m = scan_eq<is_chr>(load(s), v)
 
-            when is_chr:
-                likely if n <= W:
-                    bm = m.keep_low(n)
-                    hit = s + usize(tzcnt(bm.bits()))
-                    return select(bm.any(), (*mut void)(hit), null)
+                when is_chr:
+                    likely if n <= W:
+                        bm = m.keep_low(n)
+                        hit = s + usize(tzcnt(bm.bits()))
+                        return select(bm.any(), (*mut void)(hit), null)
 
-                if i = first(m):
-                    return (*mut void)(s + i)
-            else:
-                if n < W:
-                    return usize(tzcnt(u64(m.bits()) | (1 << n)))
+                    if i = first(m):
+                        return (*mut void)(s + i)
+                else:
+                    if n < W:
+                        return usize(tzcnt(u64(m.bits()) | (1 << n)))
 
-                likely if i = first(m):
-                    return i
+                    likely if i = first(m):
+                        return i
 
-                if n == W:
-                    return W
+                    if n == W:
+                        return W
 
-            align_down(s, W) + W
-        else:
+                break align_down(s, W) + W
+
             if i = first(scan_eq<is_chr>(load_aligned(align_down(s, W)), v).after(usize(s) & (W - 1))):
                 return scan_hit<R, is_chr>(s, i, n)
 
@@ -109,7 +110,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
             if n <= left + W:
                 return scan_miss<R, is_chr>(n)
 
-            s + left + W
+            break s + left + W
 
         when is_chr:
             rem = n - (a - s)

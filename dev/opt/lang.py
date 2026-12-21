@@ -256,6 +256,7 @@ class SKParser:
         self.func = None
         self.loops = 0
         self.named_blocks = {}
+        self.anon_blocks = []
         self.frozen_step_vars = set()
         self.hm = None
         self.hm_ret = None
@@ -1480,7 +1481,7 @@ class SKParser:
             decl.token.error('recursive inline function %s requires explicit -> return type' % decl.name)
         self._eager_stack.add(decl)
         saved = (
-            self.current_file, self.tokens, self.i, self.func, self.named_blocks,
+            self.current_file, self.tokens, self.i, self.func, self.named_blocks, self.anon_blocks,
             self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
             self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
         )
@@ -1512,7 +1513,7 @@ class SKParser:
                 else:
                     self.types[k] = old
             (
-                self.current_file, self.tokens, self.i, self.func, self.named_blocks,
+                self.current_file, self.tokens, self.i, self.func, self.named_blocks, self.anon_blocks,
                 self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
                 self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
             ) = saved
@@ -1520,7 +1521,7 @@ class SKParser:
 
     def _parse_fn_body(self, d):
         params = d.params
-        self.func, self.named_blocks = d, {}
+        self.func, self.named_blocks, self.anon_blocks = d, {}, []
         self.frozen_step_vars = set()
         self.scopes.append({})
         for p in params:
@@ -1586,6 +1587,7 @@ class SKParser:
         self.i = body_start
         self._tmp_id = saved_tmp
         self.named_blocks = {}
+        self.anon_blocks = []
         self.frozen_step_vars = set()
         self.scopes.pop()
         self.scopes.append({})
@@ -2054,8 +2056,7 @@ class SKParser:
         return Stmt('block', tok, tuple(body)), None, None
 
     def _is_block_expr_at(self, offset=0):
-        t = self.peek(offset)
-        return t.text in ('if', 'when', 'where', 'block') or (t.text in ('likely', 'unlikely') and self.peek(offset + 1).text == 'if')
+        return self.peek(offset).text == 'block'
 
     def _is_block_expr_start(self):
         return self._is_block_expr_at(0)
@@ -2082,42 +2083,56 @@ class SKParser:
         return Stmt('where', t, (Stmt('block', t, tuple(stmts)), body), value=tuple(preds))
 
     def _parse_named_block_stmt(self, t, sink=None):
-        ltok = self.ident()
-        name = ltok.text
-        if name in self.named_blocks:
-            ltok.error('duplicate active block label %r' % name)
+        if self.token.text == ':' or self._is_chain_stmt():
+            if sink is None:
+                t.error('statement block requires a label (e.g. block done:)')
+            label = None
+            name = self._fresh('block')
+        else:
+            ltok = self.ident()
+            label = ltok.text
+            name = label
+            if label in self.named_blocks:
+                ltok.error('duplicate active block label %r' % label)
         had_break = [False]
-        self.named_blocks[name] = (sink, had_break)
+        if label is not None:
+            self.named_blocks[label] = (sink, had_break)
+        else:
+            self.anon_blocks.append((name, sink, had_break, self.loops))
         try:
             body = self.block(new_scope=True)
         finally:
-            self.named_blocks.pop(name, None)
-        if sink is not None and not self._is_diverging_stmt(body):
-            body = self._emit_into_sink(body, sink, t)
+            if label is not None:
+                self.named_blocks.pop(label, None)
+            else:
+                self.anon_blocks.pop()
+        if sink is not None:
+            if not self._is_diverging_stmt(body):
+                t.error('block expression must exit via break or diverge on all paths')
+            if not had_break[0]:
+                t.error('block expression must break with a value on at least one path')
         diverges = self._is_diverging_stmt(body) and not had_break[0]
         return Stmt('named_block', t, (body,), value=(name, diverges))
 
-    def _parse_block_expr_stmt(self, sink=None):
-        t = self.token
-        if self.take('block'):
-            return self._parse_named_block_stmt(t, sink=sink)
-        if self.take('when'):
-            return self._parse_when_stmt(t)
-        if self.take('where'):
-            return self._parse_where_stmt(t)
-        hint = None
-        if t.text in ('likely', 'unlikely') and self.peek().text == 'if':
-            hint = t.text
-            self.i += 1
-            t = self.token
-        if self.take('if'):
-            if self._is_pattern_if():
-                return self._parse_pattern_if(t, hint)
-            cond = self.parse_cond()
-            yes = self.block()
-            no = self._parse_else_chain()
-            return Stmt('if', t, (cond, yes, no), value=hint)
-        t.error('expected if, when, where, or block expression')
+    def _has_loop_break(self, s):
+        if isinstance(s, list):
+            return any(self._has_loop_break(x) for x in s)
+        if s is None:
+            return False
+        k = s.kind
+        if k == 'break':
+            return s.value is None
+        if k in ('while', 'for', 'do'):
+            return False
+        if k == 'block':
+            return any(self._has_loop_break(c) for c in s.args)
+        if k == 'if':
+            return self._has_loop_break(s.args[1]) or self._has_loop_break(s.args[2])
+        if k == 'where':
+            return self._has_loop_break(s.args[1])
+        if k == 'named_block':
+            return self._has_loop_break(s.args[0])
+        return False
 
     def _is_diverging_stmt(self, s):
         if isinstance(s, list):
@@ -2132,9 +2147,9 @@ class SKParser:
         if k == 'expr' and s.value is not None:
             return True
         if k == 'while' and s.args[0] is None:
-            return True
+            return not self._has_loop_break(s.args[1])
         if k == 'for' and s.args[1] is None:
-            return True
+            return not self._has_loop_break(s.args[3])
         if k == 'where':
             return self._is_diverging_stmt(s.args[1])
         if k == 'if':
@@ -2171,16 +2186,6 @@ class SKParser:
             rhs = self._coerce_for_target(e, decl.type, e.token)
             lhs = Expr('var', decl.type, e.token, value=decl)
             return Stmt('expr', e.token, (Expr('assign', decl.type.plain, e.token, (lhs, rhs)),))
-        if skind == 'return':
-            ret_ty = sink[1]
-            if self.hm is not None:
-                self._hm_saw_ret_val = True
-                self.hm.constrain_assign(self.hm_ret, infer.decay_ty(e.type), e.token)
-                return Stmt('return', e.token, (e,))
-            if ret_ty.kind == 'void':
-                e.token.error('cannot return a value from void function')
-            val = self._coerce_for_target(e, ret_ty, e.token)
-            return Stmt('return', e.token, (val,))
         if skind == 'tuple':
             _, decls, is_new = sink
             if self.hm is not None:
@@ -2248,41 +2253,6 @@ class SKParser:
                     stmts.append(Stmt('expr', e.token, (Expr('assign', d.type.plain, e.token, (lhs, rhs)),)))
             return Stmt('block', e.token, tuple(stmts))
         tok.error('internal error: unknown expression sink %r' % (skind,))
-
-    def _emit_into_sink(self, s, sink, tok):
-        if isinstance(s, list):
-            if not s:
-                tok.error('expression block cannot be empty')
-            return [*s[:-1], self._emit_into_sink(s[-1], sink, tok)]
-        if s is None or s.kind == 'empty':
-            tok.error('expression block must have an active branch yielding a value')
-        if self._is_diverging_stmt(s):
-            return s
-        if s.kind == 'expr':
-            return self._emit_expr_into_sink(s.args[0], sink, tok)
-        if s.kind == 'if':
-            cond, yes, no = s.args
-            if no is None:
-                s.token.error('if expression requires an else branch')
-            yes2 = self._emit_into_sink(yes, sink, s.token)
-            no2 = self._emit_into_sink(no, sink, s.token)
-            return Stmt('if', s.token, (cond, yes2, no2), value=s.value)
-        if s.kind == 'where':
-            pre_stmts, body = s.args
-            body2 = self._emit_into_sink(body, sink, s.token)
-            return Stmt('where', s.token, (pre_stmts, body2), value=s.value)
-        if s.kind == 'named_block':
-            return s
-        if s.kind == 'block':
-            idx = len(s.args) - 1
-            while idx >= 0 and s.args[idx].kind == 'empty':
-                idx -= 1
-            if idx < 0:
-                s.token.error('expression branch cannot be empty')
-            last = self._emit_into_sink(s.args[idx], sink, s.token)
-            new_args = (*s.args[:idx], last, *s.args[idx + 1:])
-            return Stmt('block', s.token, new_args, value=s.value)
-        s.token.error('expression branch must yield a value or diverge')
 
     def stmt(self):
         self.skip_newlines()
@@ -2382,11 +2352,6 @@ class SKParser:
         if self.take('return'):
             if self.func is None:
                 t.error('return outside a function')
-            if self._is_block_expr_start():
-                ret_ty = self.hm_ret if self.hm is not None else self.func.type.base
-                sink = ('return', ret_ty)
-                blk = self._parse_block_expr_stmt(sink)
-                return self._emit_into_sink(blk, sink, t)
             if self.hm is not None:
                 if self.token.kind in ('newline', 'dedent', 'eof'):
                     val = None
@@ -2434,25 +2399,34 @@ class SKParser:
                     t.error('break outside a loop')
                 self.expect_eol()
                 return Stmt('break', t)
-            ltok = self.ident()
-            name = ltok.text
-            if name not in self.named_blocks:
-                ltok.error('unknown block label %r' % name)
-            sink, had_break = self.named_blocks[name]
-            had_break[0] = True
-            if sink is None:
-                if self.token.kind not in ('newline', 'dedent', 'eof'):
-                    self.token.error('break %s cannot carry a value inside a statement block' % name)
+            if self.token.kind == 'ident' and self.token.text in self.named_blocks:
+                ltok = self.ident()
+                name = ltok.text
+                sink, had_break = self.named_blocks[name]
+                had_break[0] = True
+                if sink is None:
+                    if self.token.kind not in ('newline', 'dedent', 'eof'):
+                        self.token.error('break %s cannot carry a value inside a statement block' % name)
+                    self.expect_eol()
+                    return Stmt('break', t, value=name)
+                if self.token.kind in ('newline', 'dedent', 'eof'):
+                    t.error('break %s requires a value inside an expression block' % name)
+                val = self.expr()
                 self.expect_eol()
-                return Stmt('break', t, value=name)
-            if self.token.kind in ('newline', 'dedent', 'eof'):
-                t.error('break %s requires a value inside an expression block' % name)
-            val = self.expr()
-            self.expect_eol()
-            assign = self._emit_expr_into_sink(val, sink, t)
-            if sink[0] == 'return':
-                return assign
-            return Stmt('block', t, (assign, Stmt('break', t, value=name)))
+                assign = self._emit_expr_into_sink(val, sink, t)
+                return Stmt('block', t, (assign, Stmt('break', t, value=name)))
+            if self.anon_blocks:
+                name, sink, had_break, block_loops = self.anon_blocks[-1]
+                if self.loops > block_loops:
+                    t.error('unlabeled break with value inside a loop is ambiguous; label the enclosing block')
+                val = self.expr()
+                self.expect_eol()
+                had_break[0] = True
+                assign = self._emit_expr_into_sink(val, sink, t)
+                return Stmt('block', t, (assign, Stmt('break', t, value=name)))
+            if self.token.kind == 'ident' and self.peek().kind in ('newline', 'dedent', 'eof'):
+                self.token.error('unknown block label %r' % self.token.text)
+            t.error('break with a value requires an enclosing block expression')
         if t.text == 'pin' and self.peek().text == '(':
             save = self.i
             self.i += 2
@@ -2508,11 +2482,9 @@ class SKParser:
                 if self._is_block_expr_start():
                     d = Decl(name.text, ty, name, frozenset(), attrs, cap=cap)
                     sink = ('single', d)
-                    blk = self._parse_block_expr_stmt(sink)
-                    blk = self._emit_into_sink(blk, sink, name)
+                    blk = self._parse_named_block_stmt(self.expect('block'), sink=sink)
                     self.bind(d)
-                    blk_list = blk if isinstance(blk, list) else [blk]
-                    return [Stmt('decl', t, value=[d]), *blk_list]
+                    return [Stmt('decl', t, value=[d]), blk]
                 init = self.initializer()
             else:
                 init = None
@@ -2554,11 +2526,9 @@ class SKParser:
                         ty = self.hm_solved[key].plain
                         d = Decl(name.text, ty, name, frozenset(), attrs)
                     sink = ('single', d)
-                    blk = self._parse_block_expr_stmt(sink)
-                    blk = self._emit_into_sink(blk, sink, name)
+                    blk = self._parse_named_block_stmt(self.expect('block'), sink=sink)
                     self.bind(d)
-                    blk_list = blk if isinstance(blk, list) else [blk]
-                    return [Stmt('decl', t, value=[d]), *blk_list]
+                    return [Stmt('decl', t, value=[d]), blk]
                 rhs = self.expr()
                 if self.hm is not None:
                     tv = self.hm.fresh_any(name, 'variable %r' % name.text)
@@ -2584,8 +2554,7 @@ class SKParser:
                 if 'const' in target.type.qualifiers:
                     name.error('cannot assign to const variable %r' % name.text)
                 sink = ('single', target)
-                blk = self._parse_block_expr_stmt(sink)
-                return self._emit_into_sink(blk, sink, name)
+                return self._parse_named_block_stmt(self.expect('block'), sink=sink)
 
         e = self.expr()
         self.expect_eol()
@@ -2635,8 +2604,7 @@ class SKParser:
                         nt.error('cannot assign to const variable %r' % nt.text)
                     decls.append(d)
                 sink = ('tuple', decls, False)
-                blk = self._parse_block_expr_stmt(sink)
-                return self._emit_into_sink(blk, sink, t)
+                return self._parse_named_block_stmt(self.expect('block'), sink=sink)
             decls = []
             for ntok in names:
                 if ntok.text == '_':
@@ -2650,14 +2618,12 @@ class SKParser:
                     ty = self.hm_solved[self._hm_key(ntok)].plain
                     decls.append(Decl(ntok.text, ty, ntok, frozenset(), attrs))
             sink = ('tuple', decls, True)
-            blk = self._parse_block_expr_stmt(sink)
-            blk = self._emit_into_sink(blk, sink, t)
+            blk = self._parse_named_block_stmt(self.expect('block'), sink=sink)
             for d in decls:
                 if d is not None:
                     self.bind(d)
             real_decls = [d for d in decls if d is not None]
-            blk_list = blk if isinstance(blk, list) else [blk]
-            return ([Stmt('decl', t, value=real_decls), *blk_list] if real_decls else blk)
+            return ([Stmt('decl', t, value=real_decls), blk] if real_decls else blk)
         rhs = self.expr()
         if self.hm is not None:
             rty = self.hm.resolve(rhs.type)
@@ -3865,6 +3831,8 @@ class SKParser:
                 lhs = Expr('int', self.hm.fresh_null(t), t, value=0)
             else:
                 lhs = Expr('int', ty, t, value=val)
+        elif t.text in ('if', 'when', 'where', 'block', 'likely', 'unlikely'):
+            t.error('%r cannot be used as an expression; use block: ... break value' % t.text)
         elif t.kind == 'ident':
             ct = self.lookup_comptime(t.text)
             if ct is not None:

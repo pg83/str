@@ -1927,10 +1927,9 @@ fn hm_shift64(m: u64, k: usize) -> u64:
         from opt import lang as opt_lang, module as opt_module, pipeline, source as opt_source
 
         src = """inline abs_diff(a, b):
-    return if a >= b:
-        a - b
-    else:
-        b - a
+    if a >= b:
+        return a - b
+    return b - a
 
 inline make_pair(p: *u8) -> (v16, usize):
     where in_page(p, 16):
@@ -1939,84 +1938,85 @@ inline make_pair(p: *u8) -> (v16, usize):
 @export_c(blk_hm_if)
 fn blk_hm_if(p: *u8, flag: bool) -> u32:
     where in_page(p, 16):
-        x = if flag:
-            zero()
-        else:
-            load<v16>(p)
+        x = block:
+            if flag:
+                break zero()
+            break load<v16>(p)
         return x.movemask()
 
 @export_c(blk_pat_diverge)
 fn blk_pat_diverge(src: ?*mut u8, last: *mut ?*mut u8) -> u8:
-    s = if p = src:
-        p
-    else if p = *last:
-        p
-    else:
+    s = block:
+        if p = src:
+            break p
+        if p = *last:
+            break p
         return 0
     return *s
 
 @export_c(blk_when_and_tuple)
 fn blk_when_and_tuple(a: *u8, b: *u8, flag: bool) -> usize:
     where in_page(a, 64), in_page(b, 64):
-        m = when isa.EVEX:
-            load(a) != load(b)
+        m = block when isa.EVEX:
+            break load(a) != load(b)
         else:
-            (load(a) == load(b)).clear()
-        v, tag = when isa.EVEX:
-            (zero<v16>(), 1)
+            break (load(a) == load(b)).clear()
+        v, tag = block when isa.EVEX:
+            break (zero<v16>(), 1)
         else:
-            (splat<v16>(1), 0)
+            break (splat<v16>(1), 0)
         x = usize(tag)
-        y: usize = if flag:
-            10
+        y: usize = block if flag:
+            break 10
         else:
-            20
-        x, y = if flag:
-            (y, x)
+            break 20
+        x, y = block:
+            if flag:
+                break (y, x)
+            break (x, y)
+        v2, _ = block:
+            if flag:
+                break make_pair(a)
+            break (v, 0)
+        x = block if flag:
+            break x + 1
         else:
-            (x, y)
-        v2, _ = if flag:
-            make_pair(a)
-        else:
-            (v, 0)
-        x = if flag:
-            x + 1
-        else:
-            x + 2
+            break x + 2
         return usize(m.any()) + x + y + usize(v2.movemask()) + abs_diff(x, y)
 
 @export_c(blk_where_expr)
 fn blk_where_expr(p: *u8, q: *u8) -> u32:
-    v = where span(p, 16):
-        load<v16>(p)
-    m = where in_page(p, 16), in_page(q, 16):
-        (load<v16>(p).eq(load<v16>(q))).movemask()
+    v = block where span(p, 16):
+        break load<v16>(p)
+    m = block where in_page(p, 16), in_page(q, 16):
+        break (load<v16>(p).eq(load<v16>(q))).movemask()
     return v.movemask() ^ m
 
-@export_c(blk_ret_opt)
-fn blk_ret_opt(x: u32, flag: bool) -> ?u32:
-    return if flag:
-        x
-    else:
-        none
+@export_c(blk_opt)
+fn blk_opt(x: u32, flag: bool) -> ?u32:
+    r: ?u32 = block:
+        if flag:
+            break x
+        break none
+    return r
 
-@export_c(blk_ret_opt2)
-fn blk_ret_opt2(x: u32, flag: bool) -> ?u32:
-    return if flag:
-        none
-    else:
-        some(x)
+@export_c(blk_opt2)
+fn blk_opt2(x: u32, flag: bool) -> ?u32:
+    r: ?u32 = block:
+        if flag:
+            break none
+        break some(x)
+    return r
 
 @export_c(blk_nested)
 fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
-    v = if a:
-        if b:
-            where span(p, 16):
-                load<v16>(p)
-        else:
-            zero()
-    else:
-        splat<v16>(1)
+    v = block:
+        if a:
+            if b:
+                where span(p, 16):
+                    break load<v16>(p)
+            break zero()
+        break splat<v16>(1)
     return v.movemask()
 """
         for isa in ('avx2', 'evex512'):
@@ -2033,15 +2033,23 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
                 self.assertEqual(n_loads, [128])
 
         neg_blk = [
-            ('missing_else', 'fn f(c: bool) -> i32:\n    x = if c:\n        1\n    return x\n', 'if expression requires an else branch'),
-            ('nested_missing_else', 'fn f(a: bool, b: bool) -> i32:\n    x = if a:\n        if b:\n            return 1\n    else:\n        2\n    return x\n', 'if expression requires an else branch'),
-            ('empty_when', 'fn f() -> i32:\n    x = when isa == sse2:\n        1\n    return x\n', 'active branch'),
-            ('void_branch', 'fn g():\n    return\nfn f(c: bool) -> i32:\n    x = if c:\n        g()\n    else:\n        1\n    return x\n', 'yield a value'),
-            ('decl_tail', 'fn f(c: bool) -> i32:\n    x = if c:\n        y = 1\n    else:\n        2\n    return x\n', 'yield a value or diverge'),
-            ('assign_tail', 'fn f(c: bool) -> i32:\n    y = 0\n    x = if c:\n        y = 1\n    else:\n        2\n    return x\n', 'cannot end with an assignment'),
-            ('branch_type_mismatch', 'fn f(p: *u8, c: bool) -> u32:\n    where in_page(p, 32):\n        x = if c:\n            load<v16>(p)\n        else:\n            load<v32>(p)\n        return x.movemask()\n', 'cannot unify v128 with v256'),
-            ('where_no_leak', 'fn f(q: *u8) -> u32:\n    p = where in_page(q, 32):\n        q\n    return load<v32>(p).movemask()\n', 'page|span|aligned|unaligned|bounds'),
-            ('step_frozen_reassign', 'fn f(n: usize) -> usize:\n    i = 0\n    while i < n step i += 1:\n        i = if n > 1:\n            2\n        else:\n            3\n    return i\n', 'step variable.*cannot be modified'),
+            ('if_expr_removed', 'fn f(c: bool) -> i32:\n    x = if c:\n        1\n    else:\n        2\n    return x\n', 'cannot be used as an expression'),
+            ('when_expr_removed', 'fn f() -> i32:\n    x = when isa.EVEX:\n        1\n    else:\n        2\n    return x\n', 'cannot be used as an expression'),
+            ('where_expr_removed', 'fn f(p: *u8) -> u32:\n    v = where in_page(p, 16):\n        load<v16>(p)\n    return v.movemask()\n', 'cannot be used as an expression'),
+            ('return_if_removed', 'fn f(c: bool) -> i32:\n    return if c:\n        1\n    else:\n        2\n', 'cannot be used as an expression'),
+            ('return_block_removed', 'fn f() -> i32:\n    return block:\n        break 1\n', 'cannot be used as an expression'),
+            ('stmt_block_needs_label', 'fn f() -> i32:\n    block:\n        return 1\n', 'statement block requires a label'),
+            ('missing_break_fallthrough', 'fn f(c: bool) -> i32:\n    x = block:\n        if c:\n            break 1\n    return x\n', 'must exit via break or diverge'),
+            ('implicit_tail_rejected', 'fn f(c: bool) -> i32:\n    x = block:\n        if c:\n            break 1\n        2\n    return x\n', 'must exit via break or diverge'),
+            ('empty_when_block', 'fn f() -> i32:\n    x = block when isa == sse2:\n        break 1\n    return x\n', 'must exit via break or diverge'),
+            ('no_break_all_return', 'fn f() -> i32:\n    x = block:\n        return 1\n    return x\n', 'must break with a value on at least one path'),
+            ('loop_bare_break_not_diverging', 'fn f(c: bool) -> i32:\n    x = block:\n        loop:\n            if c:\n                break\n    return x\n', 'must exit via break or diverge'),
+            ('unlabeled_break_in_loop', 'fn f(c: bool) -> i32:\n    x = block:\n        while c:\n            break 1\n        break 0\n    return x\n', 'unlabeled break with value inside a loop'),
+            ('void_break', 'fn g():\n    return\nfn f() -> i32:\n    x = block:\n        break g()\n    return x\n', 'yield a value'),
+            ('assign_break', 'fn f() -> i32:\n    y = 0\n    x = block:\n        break y = 1\n    return x\n', 'cannot end with an assignment'),
+            ('branch_type_mismatch', 'fn f(p: *u8, c: bool) -> u32:\n    where in_page(p, 32):\n        x = block:\n            if c:\n                break load<v16>(p)\n            break load<v32>(p)\n        return x.movemask()\n', 'cannot unify v128 with v256'),
+            ('where_no_leak', 'fn f(q: *u8) -> u32:\n    p = block where in_page(q, 32):\n        break q\n    return load<v32>(p).movemask()\n', 'page|span|aligned|unaligned|bounds'),
+            ('step_frozen_reassign', 'fn f(n: usize) -> usize:\n    i = 0\n    while i < n step i += 1:\n        i = block if n > 1:\n            break 2\n        else:\n            break 3\n    return i\n', 'step variable.*cannot be modified'),
             ('elif_removed', 'fn f(x: i32) -> i32:\n    if x == 1:\n        return 1\n    elif x == 2:\n        return 2\n    return 0\n', 'undeclared identifier elif'),
             ('no_single_line_colon', 'fn f(x: i32) -> i32:\n    if x == 1: return 1\n    return 0\n', 'expected newline'),
             ('no_single_line_return', 'fn f(x: i32) -> i32:\n    if x == 1 return 1\n    return 0\n', "expected ':' or chained block"),
@@ -2184,7 +2192,7 @@ fn blk_tup(x: u32, y: u32) -> u32:
     a, b = block pair:
         if x > y:
             break pair (x, y)
-        (y, x)
+        break pair (y, x)
     return a - b
 """
         with tempfile.TemporaryDirectory() as tmp:

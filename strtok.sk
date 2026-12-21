@@ -15,11 +15,13 @@ inline split_token(s: *mut u8, sep: cstr, save: *mut ?*mut u8) -> *mut u8:
 
 @export_c(str_strtok_r)
 fn str_strtok_r(src: ?*mut u8, sep: cstr, last: *mut ?*mut u8) -> ?*mut u8:
-    s = if p = src:
-        p
-    else if p = *last:
-        p
-    else:
+    s = block:
+        if p = src:
+            break p
+
+        if p = *last:
+            break p
+
         return null
 
     s += str_strspn(s, sep)

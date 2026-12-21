@@ -65,10 +65,10 @@ when isa <= sse42:
     inline table_scan<const is_cspn: bool>(s: *u8, set_in: *u8) -> usize:
         table: [256]u8
 
-        init, mark = when is_cspn:
-            (zero<v16>(), 1)
+        init, mark = block when is_cspn:
+            break (zero<v16>(), 1)
         else:
-            (splat<v16>(1), 0)
+            break (splat<v16>(1), 0)
 
         i = 0
 
@@ -128,9 +128,10 @@ when isa >= sse42:
 
 
     inline load_set16(set: *u8) -> ?v16:
-        v = if page_left(set) >= 16:
-            load(set)
-        else:
+        v = block:
+            if page_left(set) >= 16:
+                break load(set)
+
             v0, valid = load16_from(set)
 
             if not (zero_mask16(v0) & ((1 << valid) - 1)):
@@ -138,9 +139,9 @@ when isa >= sse42:
                 idx = iota - splat(i8(valid))
 
                 where aligned(set + valid, 16):
-                    v0 | load_aligned(set + valid).shuffle(idx)
-            else:
-                v0
+                    break v0 | load_aligned(set + valid).shuffle(idx)
+
+            break v0
 
         if zero_mask16(v) or not set[16]:
             return some(v)
@@ -313,10 +314,10 @@ inline set_scan<const is_cspn: bool>(s: *u8, set: *u8) -> usize:
         if set1 = load_set16(set):
             x_head, valid = load_head16(s)
 
-            idx = when is_cspn:
-                cspn_index(set1, x_head)
+            idx = block when is_cspn:
+                break cspn_index(set1, x_head)
             else:
-                set1.cmpistri(x_head, SPN_MODE)
+                break set1.cmpistri(x_head, SPN_MODE)
 
             z = zero_mask16(set1)
 
@@ -338,10 +339,10 @@ inline set_scan<const is_cspn: bool>(s: *u8, set: *u8) -> usize:
                     loop step from += 16:
                         x = load_aligned<v16>(from)
 
-                        idx = when is_cspn:
-                            cspn_index(set1, x)
+                        idx = block when is_cspn:
+                            break cspn_index(set1, x)
                         else:
-                            set1.cmpistri(x, SPN_MODE)
+                            break set1.cmpistri(x, SPN_MODE)
 
                         if idx < 16:
                             return (from - s) + usize(idx)
@@ -361,8 +362,8 @@ inline set_scan<const is_cspn: bool>(s: *u8, set: *u8) -> usize:
                     tail truffle_scan32(from, s, set1, zero(), cnt, is_cspn)
 
         if set2 = load_set16(set + 16):
-            set1 = where span(set, 16):
-                load(set)
+            set1 = block where span(set, 16):
+                break load(set)
 
             x_head, valid = load_head16(s)
             idx = pair_index<is_cspn>(set1, set2, x_head)
