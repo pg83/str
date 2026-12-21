@@ -129,6 +129,12 @@ class Ins:
         self.mask, self.zero, self.kind, self.rep, self.call_key = mask, zero, kind, rep, call_key
 
     def uses(self):
+        # Self-zeroing (xor/pxor/vpxor r, r) and all-ones (pcmpeqd/vpcmpeqd r, r)
+        # idioms break data dependencies and do not read any prior register value.
+        if self.kind in ('zero', 'ones') and self.ops and all(isinstance(o, Reg) and o.r == self.ops[0].r for o in self.ops):
+            out = [self.mask] if self.mask is not None else []
+            out.extend(self.imp_use)
+            return out
         out = []
         for o, a in zip(self.ops, self.acc):
             if isinstance(o, Reg):

@@ -2325,6 +2325,41 @@ fn blk_loops_and_bits(s: *u8, m32: u32, m64: u64) -> usize:
             # Compact hot loops (<= 128B) are 64B-aligned so <=64B loops stay in one L1I cache line.
             self.assertEqual(hot[0]['offset'] % 64, 0, f'{unit}[{isa}] {fn_pat} loop not 64B-aligned: {hot[0]["offset"]:#x}')
 
+    def test_mir_zero_ones_no_spurious_use(self):
+        from opt import mir, regalloc
+
+        # Self-zeroing and all-ones idioms must not report the destination reg as a use,
+        # otherwise liveness leaks the live range backwards across calls and entry blocks.
+        mf = mir.MFunction('zero_after_call', 'avx2')
+        b = mf.block('entry')
+        mf.entry = b
+        v_gpr = mf.vreg('gpr')
+        v_zero = mf.vreg('vec')
+        v_ones = mf.vreg('vec')
+        z_gpr = mir.Ins('xor', [mir.Reg(v_gpr, 32), mir.Reg(v_gpr, 32)], 'w r', kind='zero')
+        z_vec = mir.Ins('vpxor', [mir.Reg(v_zero, 128), mir.Reg(v_zero, 128), mir.Reg(v_zero, 128)], 'w r r', kind='zero')
+        o_vec = mir.Ins('vpcmpeqd', [mir.Reg(v_ones, 256), mir.Reg(v_ones, 256), mir.Reg(v_ones, 256)], 'w r r', kind='ones')
+        self.assertEqual(z_gpr.uses(), [])
+        self.assertEqual(z_vec.uses(), [])
+        self.assertEqual(o_vec.uses(), [])
+        b.ins.extend([
+            mir.Ins('call', [mir.Sym('callee')], '', imp_def=set(mir.abi.caller_saved) | set(mir.VEC), kind='call'),
+            z_gpr,
+            z_vec,
+            o_vec,
+            mir.Ins('vpand', [mir.Reg(v_zero, 256), mir.Reg(v_zero, 256), mir.Reg(v_ones, 256)], 'w r r'),
+            mir.Ins('vpmovmskb', [mir.Reg('rax', 32), mir.Reg(v_zero, 256)], 'w r'),
+            mir.Ins('add', [mir.Reg('rax', 32), mir.Reg(v_gpr, 32)], 'rw r'),
+            mir.Ins('ret', [], '', imp_use={'rax'}, kind='ret'),
+        ])
+        live_in, _ = regalloc.liveness(mf)
+        self.assertNotIn(v_gpr, live_in[b])
+        self.assertNotIn(v_zero, live_in[b])
+        self.assertNotIn(v_ones, live_in[b])
+        regalloc.allocate(mf)
+        self.assertEqual(mf.slots, [], 'zero/ones idioms after a call must not force spills')
+        self.assertFalse(mf.used & set(mir.abi.callee_saved), 'zero/ones idioms after a call must not force callee-saved GPRs')
+
     def test_frame_call_align_with_odd_8b_slots(self):
         from opt import frame as opt_frame, mir
 
