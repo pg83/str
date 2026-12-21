@@ -128,9 +128,8 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
             off = a - s
 
             likely if n - off > 4 * W:
-                unroll for _ in 0..4 step a += W:
-                    if i = first(load_aligned(a) == 0):
-                        return (a - s) + i
+                unroll for _ in 0..4 step a += W if i = first(load_aligned(a) == 0):
+                    return (a - s) + i
 
                 tail str_table.strnlen_large(s, a - 32, n)
 
@@ -163,13 +162,11 @@ when isa < avx2:
 
         a = align_down(a0 + 64, 64)
 
-        while a < end step a += 64:
-            if load_aligned<pack4>(a).eq(v).or_reduce().movemask():
-                unroll for j in 0..3:
-                    if i = first(load_aligned(a + j * 16) == v):
-                        return simd_found_before(a + j * 16 + i, end)
+        while a < end step a += 64 if load_aligned<pack4>(a).eq(v).or_reduce().movemask():
+            unroll for j in 0..3 if i = first(load_aligned(a + j * 16) == v):
+                return simd_found_before(a + j * 16 + i, end)
 
-                return simd_found_before(a + 48 + usize(ctz((load_aligned(a + 48) == v).bits())), end)
+            return simd_found_before(a + 48 + usize(ctz((load_aligned(a + 48) == v).bits())), end)
 
         return null
 else:
@@ -193,18 +190,17 @@ else:
 
             a = align_down(a0 + 128, 128)
 
-            when isa == avx2:
-                while a < end step a += 128:
-                    e = load_aligned<pack4>(a).eq(v)
+            when isa == avx2 while a < end step a += 128:
+                e = load_aligned<pack4>(a).eq(v)
 
-                    if e.or_reduce().movemask():
-                        unroll for j in 0..3:
-                            mj = e[j].movemask()
+                if e.or_reduce().movemask():
+                    unroll for j in 0..3:
+                        mj = e[j].movemask()
 
-                            if mj:
-                                return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
+                        if mj:
+                            return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
 
-                        return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
+                    return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
             else:
                 if (usize(a) & 255) != 0 and a < end:
                     x = load_aligned<pack4>(a) ^ v

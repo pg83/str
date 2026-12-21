@@ -33,9 +33,8 @@ inline memcmp_le16(a: *u8[n], b: *u8[n], n: usize) -> i32:
     if both_in_page(a, b, 16):
         return memcmp_answer(a, b, u64(ne_mask16(load(a), load(b))), n)
 
-    for i in 0..n:
-        if a[i] != b[i]:
-            return byte_diff(a, b, i)
+    for i in 0..n if a[i] != b[i]:
+        return byte_diff(a, b, i)
 
     return 0
 
@@ -125,9 +124,8 @@ when isa < avx2 inline cmp_pack4_sse2<const aligned: bool>(a: *u8, b: *u8, pa: *
     if m:
         base = pa - a
 
-        unroll for j in 0..3:
-            if diff = cmp_vec(a, b, base + j * 16):
-                return some(diff)
+        unroll for j in 0..3 if diff = cmp_vec(a, b, base + j * 16):
+            return some(diff)
 
         return some(byte_diff(a, b, base + 48 + usize(ctz(ne_mask16(load(pa + 48), load(pb + 48))))))
 
@@ -143,9 +141,8 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
         end = a + n - 64
 
         @iv(separate)
-        while pa < end step pa += 64, pb += 64:
-            if diff = cmp_pack4_sse2<true>(a, b, pa, pb):
-                return diff
+        while pa < end step pa += 64, pb += 64 if diff = cmp_pack4_sse2<true>(a, b, pa, pb):
+            return diff
 
         if diff = cmp_pack4_sse2<false>(a, b, a + n - 64, b + n - 64):
             return diff
@@ -174,16 +171,14 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
             end = a + n - 4 * W
 
             @iv(separate)
-            while pa < end step pa += 4 * W, pb += 4 * W:
-                if diff = cmp_pack4_ptrs<true>(a, b, pa, pb):
-                    return diff
+            while pa < end step pa += 4 * W, pb += 4 * W if diff = cmp_pack4_ptrs<true>(a, b, pa, pb):
+                return diff
         else:
             i = 64 - (usize(a) & (W - 1))
             lim = n - 4 * W
 
-            while i < lim step i += 4 * W:
-                if diff = cmp_pack4<true>(a, b, i):
-                    return diff
+            while i < lim step i += 4 * W if diff = cmp_pack4<true>(a, b, i):
+                return diff
 
         if diff = cmp_pack4<false>(a, b, n - 4 * W):
             return diff

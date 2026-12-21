@@ -27,9 +27,8 @@ kernel strlen_tail(a: cstr, s: cstr) -> usize where a >= s:
 
     p = start + W
 
-    until aligned(p, 4 * W) step p += W:
-        if i = first(load_aligned(p) == 0):
-            return (p - s) + i
+    until aligned(p, 4 * W) step p += W if i = first(load_aligned(p) == 0):
+        return (p - s) + i
 
     loop step p += 4 * W:
         g = load_aligned<pack4>(p)
@@ -51,9 +50,8 @@ kernel strlen(s: cstr) -> usize:
 
     a = align_down(s, W) + W
 
-    unroll for _ in 0..3 step a += W:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
+    unroll for _ in 0..3 step a += W if i = first(load_aligned(a) == 0):
+        return (a - s) + i
 
     tail str_table.strlen_tail(a, s)
 
@@ -86,9 +84,8 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
 
         break a0
 
-    while not aligned(a, 4 * W) and end - a >= W step a += W:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
+    while not aligned(a, 4 * W) and end - a >= W step a += W if i = first(load_aligned(a) == 0):
+        return (a - s) + i
 
     while end - a >= 4 * W step a += 4 * W:
         g = load_aligned<pack4>(a)
@@ -96,9 +93,8 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
         if i = first(g == 0):
             return (a - s) + i
 
-    while end - a >= W step a += W:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
+    while end - a >= W step a += W if i = first(load_aligned(a) == 0):
+        return (a - s) + i
 
     if a < end:
         when isa < evex512 where in_page(end - W, W):

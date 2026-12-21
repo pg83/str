@@ -109,14 +109,13 @@ else:
         d = dst
         s = src
 
-        likely if both_in_page(d, s, W):
-            likely if i = first(load(d) == 0):
-                v = load(s)
-                ms = v == 0
+        likely if both_in_page(d, s, W) likely if i = first(load(d) == 0):
+            v = load(s)
+            ms = v == 0
 
-                likely if ms.any():
-                    store_cstr_head(dst + i, s, v, ms)
-                    return dst
+            likely if ms.any():
+                store_cstr_head(dst + i, s, v, ms)
+                return dst
 
         tail simd_strcat_long(dst, src)
 

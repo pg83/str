@@ -25,9 +25,8 @@ inline scan_small<const k: i32, const is_cspn: bool>(from: *u8, s: *u8, c0: u8, 
 
     a += W
 
-    loop step a += W:
-        if i = first(mask_small<k, is_cspn>(load_aligned(a), n0, n1)):
-            return (a - s) + i
+    loop step a += W if i = first(mask_small<k, is_cspn>(load_aligned(a), n0, n1)):
+        return (a - s) + i
 
 
 kernel strcspn_1(from: *u8, s: *u8, c: u8) -> usize where from >= s:
@@ -83,9 +82,8 @@ when isa <= sse42:
         when is_cspn:
             table[0] = 1
 
-        unroll for j in 0..4:
-            if table[s[j]]:
-                return j
+        unroll for j in 0..4 if table[s[j]]:
+            return j
 
         p = align_down(s, 4)
         c0 = 0

@@ -159,26 +159,25 @@ else when W == 32:
                         off += 32
 
                     break last m0
-                else:
-                    loop:
-                        p4 = load_aligned<pack4>(a)
+                else loop:
+                    p4 = load_aligned<pack4>(a)
 
-                        if p4.any_zero():
-                            unroll for j in 0..3:
-                                mj = p4[j].zero_mask()
+                    if p4.any_zero():
+                        unroll for j in 0..3:
+                            mj = p4[j].zero_mask()
 
-                                if mj:
-                                    break last mj
+                            if mj:
+                                break last mj
 
-                                store(d + off, p4[j])
-                                a += 32
-                                off += 32
+                            store(d + off, p4[j])
+                            a += 32
+                            off += 32
 
-                            break last p4[3].zero_mask()
+                        break last p4[3].zero_mask()
 
-                        store(d + off, p4)
-                        a += 128
-                        off += 128
+                    store(d + off, p4)
+                    a += 128
+                    off += 128
 
             nul = a + ctz(m)
 
@@ -404,14 +403,13 @@ else:
 
             tail str_table.strcpy_long(d, s, a)
 
-        when W == 32:
-            if left >= 16:
-                v = load<v16>(s)
-                m = u32(v.zero_mask())
+        when W == 32 if left >= 16:
+            v = load<v16>(s)
+            m = u32(v.zero_mask())
 
-                if m:
-                    copy_cstr_mask<false>(d, s, v, m)
-                    return dst
+            if m:
+                copy_cstr_mask<false>(d, s, v, m)
+                return dst
 
         tail simd_strcpy_long_tail(d, s)
 

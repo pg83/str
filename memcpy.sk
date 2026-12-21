@@ -192,12 +192,11 @@ inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> 
         return dst
 
     when isa < avx2:
-        when is_move:
-            if overlap_back(d, s, n):
-                if n <= 512:
-                    return copy_backward(d, s, n)
+        when is_move if overlap_back(d, s, n):
+            if n <= 512:
+                return copy_backward(d, s, n)
 
-                return call_copy(str_table.copy_ob, str_table.copy_ob_cut, d, s, n)
+            return call_copy(str_table.copy_ob, str_table.copy_ob_cut, d, s, n)
 
         if n <= 512:
             return copy_fwd<vec, false, false>(d, s, n)
@@ -210,13 +209,11 @@ inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> 
             copy_pair<H256>(d, s, n)
             return dst
 
-        when is_move:
-            if overlap_back(d, s, n):
-                return call_copy(str_table.copy_ob, str_table.copy_ob_cut, d, s, n)
+        when is_move if overlap_back(d, s, n):
+            return call_copy(str_table.copy_ob, str_table.copy_ob_cut, d, s, n)
 
-    when is_move:
-        if overlap_forth(d, s, n):
-            return call_copy(str_table.copy_of, str_table.copy_of_cut, d, s, n)
+    when is_move if overlap_forth(d, s, n):
+        return call_copy(str_table.copy_of, str_table.copy_of_cut, d, s, n)
 
     return call_copy(str_table.copy_no, str_table.copy_no_cut, d, s, n)
 

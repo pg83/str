@@ -316,10 +316,8 @@ fn str_host_of(c: *str_cpuid) -> u32:
     if intel and bit(c.edx7, 15) and ((c.eax1a >> 24) & 0xff) == 0x20:
         have |= u32(STR_ECORE)
 
-    if intel:
-        for i in 0..len(jcc_erratum):
-            if (c.eax1 & 0xfff0fff) == jcc_erratum[i]:
-                have |= u32(STR_JCC)
+    if intel for i in 0..len(jcc_erratum) if (c.eax1 & 0xfff0fff) == jcc_erratum[i]:
+        have |= u32(STR_JCC)
 
     if not (bit(ecx1, 0) and bit(ecx1, 9) and bit(ecx1, 19) and bit(ecx1, 20) and bit(ecx1, 23) and bit(ecx1, 13) and bit(ecx81, 0)):
         return have
@@ -558,30 +556,29 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
             c0 = 1 << (gen_lo + i)
             c1 = SIZE_MAX
 
-    if n >= 2:
-        for i in 1..(n - 1):
-            ma, ca = tikhonov_best_seg(p, n_modes, legal_mask, 0, i)
+    if n >= 2 for i in 1..(n - 1):
+        ma, ca = tikhonov_best_seg(p, n_modes, legal_mask, 0, i)
 
-            for j in (i + 1)..n block next:
-                mb, cb = tikhonov_best_seg(p, n_modes, legal_mask, i, j)
+        for j in (i + 1)..n block next:
+            mb, cb = tikhonov_best_seg(p, n_modes, legal_mask, i, j)
 
-                if mb == ma:
-                    break next
+            if mb == ma:
+                break next
 
-                mc, cc = tikhonov_best_seg(p, n_modes, legal_mask, j, n)
+            mc, cc = tikhonov_best_seg(p, n_modes, legal_mask, j, n)
 
-                if mc == mb:
-                    break next
+            if mc == mb:
+                break next
 
-                tot = ca + cb + cc + 2 * seg_pen
+            tot = ca + cb + cc + 2 * seg_pen
 
-                if tot < best_tot:
-                    best_tot = tot
-                    m0 = ma
-                    m1 = mb
-                    m2 = mc
-                    c0 = 1 << (gen_lo + i)
-                    c1 = 1 << (gen_lo + j)
+            if tot < best_tot:
+                best_tot = tot
+                m0 = ma
+                m1 = mb
+                m2 = mc
+                c0 = 1 << (gen_lo + i)
+                c1 = 1 << (gen_lo + j)
 
     out_modes[0] = m0
     out_modes[1] = m1

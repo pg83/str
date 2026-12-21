@@ -54,9 +54,8 @@ kernel strlen(s: cstr) -> usize:
 
     a = align_down(s, W) + W
 
-    unroll for _ in 0..3 step a += W:
-        if i = first(load_aligned(a) == 0):
-            return (a - s) + i
+    unroll for _ in 0..3 step a += W if i = first(load_aligned(a) == 0):
+        return (a - s) + i
 
     # Hard zero-frame tail-call contract (compile error if not lowered to jmp).
     tail str_table.strlen_tail(a, s)
