@@ -45,7 +45,7 @@ The packed trace is checked into the repo at [`dev/lab/real_calls.bin.xz`](../de
 - Because all 26 functions run interleaved in one replay, branch history sees neighboring calls, store buffers interact across calls, and any AVX-512 frequency transition triggered by one function slows the next.
 
 ### 2. Targeted Stress Blocks (`81` blocks, `2,776,671` calls)
-A rare path that fires 12 times in the mixed trace cannot be tuned reliably there — for example, a 300-byte overlapping `memmove`, a `memcmp` whose first 128 bytes match, a `memchr` whose match lies beyond the 192-byte entry prologue, a 1-byte `strspn` skipping hundreds of bytes, or a `strlen` longer than 128 bytes.
+A rare path that fires 12 times in the mixed trace cannot be tuned reliably there: for example, a 300-byte overlapping `memmove`, a `memcmp` whose first 128 bytes match, a `memchr` whose match lies beyond the 192-byte entry prologue, a 1-byte `strspn` skipping hundreds of bytes, or a `strlen` longer than 128 bytes.
 
 For each such slot, `workload.py` emits a dedicated block (~34k calls per block) **called through the public entry point** over a 512 KiB working pool (large enough to spill L1d), exercising that exact path with realistic match/mismatch/delimiter offsets.
 
@@ -58,7 +58,7 @@ Six memory-bandwidth families (`copy_no`, `copy_of`, `copy_ob`, `fill`, `cmp`, `
 
 ## Why `workload.py` Validates Every Single Call Record
 
-Early in development, a struct-field mismatch between `workload.py` and `bench.c` put the first object's pool offset in the field `bench.c` read as `n` (limit). As a result, **55% of all calls** — every `strlen`, `strcmp`, `memcmp`, `memchr`, `strspn`, and `strcspn` — silently operated on offset 0 of the pool instead of their own objects. Because both `libstr` and `glibc` computed the exact same answer on those wrong inputs, the output-digest validation passed with zero errors.
+Early in development, a struct-field mismatch between `workload.py` and `bench.c` put the first object's pool offset in the field `bench.c` read as `n` (limit). As a result, **55% of all calls** (every `strlen`, `strcmp`, `memcmp`, `memchr`, `strspn`, and `strcspn`) silently operated on offset 0 of the pool instead of their own objects. Because both `libstr` and `glibc` computed the exact same answer on those wrong inputs, the output-digest validation passed with zero errors.
 
 To make that class of bug impossible, `workload.py` now validates every generated record call-by-call against its primitive's semantic contract before writing `workload.bin` (verifying string NUL termination at the recorded length, buffer containment inside source/destination pools, `strspn` span parity, `strsep` writable targets, and overlap invariants).
 
@@ -74,4 +74,4 @@ Synthetic and trace-replay harnesses can still hide dynamic-linking artifacts (`
 - `join` (180k-row TSV relational join, 9.5 MB output)
 - `pipeline` (multi-process `sort | zstd | zstd -d | brotli | brotli -d | tail` exercising `fork` + `exec` + `LD_PRELOAD` inheritance)
 
-Every workload matches glibc 2.43 bit-for-bit (`sha256 OK`). On full end-to-end wall time, `real_bench.py` on Ryzen AI 9 HX 370 measures **parity within measurement noise** (`+0.14%` mean across the 8 timed apps, all `p > 0.17`), which is what you expect when libc string calls represent ~5–15% of total application wall time alongside parsing, syscalls, and allocation — and confirms zero `LD_PRELOAD` or dispatch regression in real software.
+Every workload matches glibc 2.43 bit-for-bit (`sha256 OK`). On full end-to-end wall time, `real_bench.py` on Ryzen AI 9 HX 370 measures **parity within measurement noise** (`+0.14%` mean across the 8 timed apps, all `p > 0.17`), which is what you expect when libc string calls represent ~5–15% of total application wall time alongside parsing, syscalls, and allocation. It confirms zero `LD_PRELOAD` or dispatch regression in real software.

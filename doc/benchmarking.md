@@ -1,6 +1,6 @@
 # The Harness: Measuring Nanoseconds Without Fooling Yourself
 
-Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 43 CPUs — including laptops, dual-socket Xeons, hybrid P/E desktops, and cloud VMs — is harder than writing the SIMD loops themselves. Almost every classic microbenchmarking mistake actively **favors the wrong kernel**.
+Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 43 CPUs (laptops, dual-socket Xeons, hybrid P/E desktops, and cloud VMs) is harder than writing the SIMD loops themselves. Almost every classic microbenchmarking mistake actively **favors the wrong kernel**.
 
 [`dev/lab/bench.c`](../dev/lab/bench.c) and [`dev/lab/objective.py`](../dev/lab/objective.py) were built to systematically close each of those traps.
 
@@ -27,10 +27,10 @@ Any remote probe with `mean_stolen > 0.30` is automatically rejected before it c
 
 ## Trap 2: Store-Buffer Cheating on `memset` / `memcpy`
 
-A naive benchmark timing `memset(dst, c, n)` in a loop measures how fast the core can stuff writes into the store buffer / line-fill buffers — not when the bytes actually become visible in L2/L3/DRAM. On modern Intel and AMD cores, `rep stosb` and non-temporal stores can look 20–40% faster than they really are if nobody ever reads the written buffer back.
+A naive benchmark timing `memset(dst, c, n)` in a loop measures how fast the core can stuff writes into the store buffer / line-fill buffers, not when the bytes actually become visible in L2/L3/DRAM. On modern Intel and AMD cores, `rep stosb` and non-temporal stores can look 20–40% faster than they really are if nobody ever reads the written buffer back.
 
 **How `bench.c` fixes it:**
-After writing to `dst`, the harness performs a **mandatory read-after-write consumption pass** over the destination lines (with a data dependency into an unoptimized sink) and subtracts the exact measured stand/overhead cost (`stand_ns` — the identical loop running a `noop` stub) when computing net ratios for small calls.
+After writing to `dst`, the harness performs a **mandatory read-after-write consumption pass** over the destination lines (with a data dependency into an unoptimized sink) and subtracts the exact measured stand/overhead cost (`stand_ns`, the identical loop running a `noop` stub) when computing net ratios for small calls.
 
 ## Trap 3: Comparing Against the Wrong Baseline or Stale Binaries
 
@@ -39,7 +39,7 @@ When you collect measurements across 43 heterogeneous machines over weeks, it is
 **How `str` fixes it:**
 
 1. **Pinned glibc 2.43 everywhere:** The probe binary (`.build/lab_probe/bench`) is statically linked against a **single pinned Arch Linux glibc 2.43 sysroot** ([`dev/lab/arch.py`](../dev/lab/arch.py)). Whether the probe runs on a 2010 Phenom II, an Ubuntu 22.04 GHA runner, or a bare-metal Xeon, glibc's own IFUNC startup runs on that CPU and dispatches the exact glibc 2.43 kernel for that silicon.
-2. **Machine-code SHA-256 signatures (`dev/lab/sigs.py`):** Every probe binary embeds SHA-256 hashes of the actual emitted x86-64 machine bytes of **all 286 of our kernels, 3 CPUID/dispatch functions, and all 75 glibc IFUNC targets** extracted from `libstr.a` and `libc.a` (`ours_sig`, `glibc_sig`, `code_sig`), plus `workload_sig`. `dev/rules.py` refuses to train on any file whose `ours_sig` or `workload_sig` does not match the current build.
+2. **Machine-code SHA-256 signatures (`dev/lab/sigs.py`):** Every probe binary embeds SHA-256 hashes of the actual emitted x86-64 machine bytes of every kernel, CPUID/dispatch function, and glibc IFUNC target extracted from `libstr.a` and `libc.a` (`K` lines per measured kernel plus aggregate `ours_sig`, `glibc_sig`, `code_sig`), along with `workload_sig`. `dev/rules.py` refuses to train on any file whose per-kernel `K`-line hashes, `glibc_sig`, or `workload_sig` do not match the current build.
 3. **Zero-tolerance correctness gate (`--validate`):** Before any timing runs, the probe executes every candidate kernel the host CPU can run across the entire validation suite and compares the full output digest against glibc (`V done bad=0`). Any nonzero `bad` aborts the run.
 
 ## Trap 4: False Positives Across 120+ Slots
@@ -55,16 +55,16 @@ Testing 5–12 candidate kernels across ~120 slots on 43 machines means **thousa
 
 ## The 43-CPU Fleet (`dev/lab/fleet.json`)
 
-To train a dispatch model that generalizes to CPUs it has never seen, we collected **136 validated runs across 43 logical hosts and 27 distinct x86-64 microarchitectures** spanning 15 years of silicon and **all 7 ISA bundles** (including pure SSE2 `base`):
+To train a dispatch model that generalizes to CPUs it has never seen, we collected **110 validated runs across 43 logical hosts and 27 distinct x86-64 microarchitectures** spanning 15 years of silicon and **all 7 ISA bundles** (including pure SSE2 `base`):
 
 | Era / Family | Representative Fleet CPUs | ISA Bundle |
 |---|---|---|
 | 2010–2011 Pre-AVX / Pre-ERMS | AMD Phenom II X6 1045T (`base`), AMD FX-6100 (`sse42`), Intel Xeon E5645, Core i5-2400, Xeon E5-2660 | `base`, `sse42` |
 | 2012–2016 Ivy Bridge / Haswell / Broadwell | Xeon E5-2650 v2, E5-2667 v2, Core i5-4590, Xeon E5-2660 v4, E5-2696 v4 | `sse42`, `avx2` |
 | 2017–2020 Skylake / Coffee / Comet / Cascade | Core i7-8700, i3-10100, Pentium Gold G6400, Xeon Gold 6148, Gold 6230, W-2223, Silver 4214 | `sse42`, `avx2_jcc`, `evex_jcc` |
-| 2021–2025 Ice / Tiger / Alder / Raptor / Arrow / Emerald / Granite | Core i7-11800H, i5-12400F, **i5-12600K (P+E)**, **i7-14700K (P+E)**, **Core Ultra 5 225F (P+E)**, Xeon Gold 6338, Platinum 8370C, Gold 6526Y, Platinum 8573C (`fsrs=0/1`), Xeon 6973P-C, 6975P-C | `avx2`, `evex512` |
-| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 2600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), EPYC 7713 & 7763 (Zen 3), Ryzen 7 7700X & EPYC 9654 / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 9 9900X & EPYC 9V45 (Zen 5) | `avx2`, `evex512` |
+| 2021–2025 Ice / Tiger / Alder / Raptor / Arrow / Emerald / Granite | Core i7-11800H, i5-12400F, **i5-12600K (P+E)**, **i7-14700K (P+E)**, **Core Ultra 5 225F (P+E)**, Xeon Gold 6338, Platinum 8370C, Platinum 8573C (`fsrs=0/1`), Xeon 6973P-C, 6975P-C | `avx2`, `evex512` |
+| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 2600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), EPYC 7713 & 7763 (Zen 3), Ryzen 7 7700 & EPYC 9654 (VM + bare metal) / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 9 9900X & EPYC 9V45 (Zen 5) | `avx2`, `evex512` |
 
-Every hybrid Intel chip (`i5-12600K`, `i7-14700K`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts** — once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`) — because their optimal kernels diverge drastically on the exact same die.
+Every hybrid Intel chip (`i5-12600K`, `i7-14700K`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
 
-See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 3.4 KiB linear model turns these 136 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally.
+See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 3.4 KiB linear model turns these 110 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally.

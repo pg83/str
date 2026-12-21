@@ -3,13 +3,13 @@
 Every C library eventually faces the same choice for `memcpy`, `strlen`, `memchr`, and `strspn`:
 
 1. Write C with `<immintrin.h>` and fight the compiler every time it inserts a `vzeroupper`, spills a mask register, widens a stack frame, breaks macro-fusion, or splits a 48-byte hot loop across two 64-byte cache lines.
-2. Drop into thousands of lines of hand-maintained `.S` assembly glued together with C preprocessor macros — one copy each for SSE2, SSE4.2, AVX2, EVEX-256, EVEX-512, plus JCC-erratum padded twins.
+2. Drop into thousands of lines of hand-maintained `.S` assembly glued together with C preprocessor macros: one copy each for SSE2, SSE4.2, AVX2, EVEX-256, EVEX-512, plus JCC-erratum padded twins.
 
-`str` takes a third path: **3,686 lines of a domain-specific kernel language (`.sk`) compiled directly to a single 125 KiB x86-64 ELF object by a self-contained Python compiler** (`dev/strcc.py` + `dev/opt/`). There is no `cc`, no `as`, no `ld`, and no LLVM in the library build path.
+`str` takes a third path: **3,724 lines of a domain-specific kernel language (`.sk`) compiled directly to a single 172 KiB x86-64 ELF object (116 KiB `.text`) by a self-contained Python compiler** (`dev/strcc.py` + `dev/opt/`). There is no `cc`, no `as`, no `ld`, and no LLVM in the library build path.
 
 ## One Implementation, Five ISAs, Two Formal Specs
 
-Here is the core of [`strlen.sk`](../strlen.sk) — 120 lines total for `strlen`, `strnlen`, `strlen_tail`, `strnlen_large`, and both formal `@spec` reference definitions across SSE2, AVX2, EVEX-256, and EVEX-512 (plus JCC-padded twins):
+Here is the core of [`strlen.sk`](../strlen.sk) (120 lines total for `strlen`, `strnlen`, `strlen_tail`, `strnlen_large`, and both formal `@spec` reference definitions across SSE2, AVX2, EVEX-256, and EVEX-512, plus JCC-padded twins):
 
 ```mojo
 spec strlen(s: *u8) -> usize:
@@ -62,11 +62,11 @@ kernel strlen_tail(a: cstr, s: cstr) -> usize where a >= s:
 
 Every construct in those 40 lines exists specifically for SIMD string code:
 
-- **ISA-polymorphic `vec`, `W`, `mask`, and `pack4`:** `kernel` functions are instantiated across `sse2` (`W = 16`), `sse42`, `avx2` (`W = 32`), `evex` (`W = 32` with `k`-masks), and `evex512` (`W = 64`). `first(g == 0)` lowers to `vpminub` + `vpcmpeqb` + `vpmovmskb` + `tzcnt` on AVX2, and to `vpminub` + `vpcmpeqb %k0` + `kortest` / `kmov` + `tzcnt` on EVEX — without `#ifdef` soup or losing instruction-level control.
+- **ISA-polymorphic `vec`, `W`, `mask`, and `pack4`:** `kernel` functions are instantiated across `sse2` (`W = 16`), `sse42`, `avx2` (`W = 32`), `evex` (`W = 32` with `k`-masks), and `evex512` (`W = 64`). `first(g == 0)` lowers to `vpminub` + `vpcmpeqb` + `vpmovmskb` + `tzcnt` on AVX2, and to `vpminub` + `vpcmpeqb %k0` + `kortest` / `kmov` + `tzcnt` on EVEX, without `#ifdef` soup or losing instruction-level control.
 - **Bidirectional Hindley-Milner inference (`dev/opt/infer.py`):** `load(s) == 0` has no `<v16>`/`<v32>`/`<v64>` annotation; its vector width flows backward from the `mask` return type and forward from `W`.
 - **Orthogonal `step` clauses:** `loop step p += 4 * W:` and `unroll for _ in 0..3 step a += W:` keep induction-variable increments separate from exit paths. That makes the code easier to read and hands the compiler frozen induction variables for strength reduction and SMT loop proofs.
 - **Hard `tail` calls:** `tail str_table.strlen_tail(a, s)` is a compile-time contract, not an optional hint (`dev/opt/isel.py`). If a `tail` cannot lower to a zero-frame jump, compilation fails.
-- **Expression-oriented control flow (`if`/`when`/`where` on the RHS):** Binding values directly from branches (for example `s = if p = src: p else if p = *last: p else: return null` in [`strtok.sk`](../strtok.sk)) acts as an explicit, type-checked SSA merge — impossible to leave uninitialized or forget a null check.
+- **Expression-oriented control flow (`if`/`when`/`where` on the RHS):** Binding values directly from branches (for example `s = if p = src: p else if p = *last: p else: return null` in [`strtok.sk`](../strtok.sk)) acts as an explicit, type-checked SSA merge, making it impossible to leave a variable uninitialized or forget a null check.
 - **Co-located `spec` definitions:** The compiler's own `--prove` pass proves IR equivalence directly against the `spec` function sitting five lines above the SIMD kernel (`141 Q.E.D.` with Bitwuzla).
 
 ## Static Pointer Capability & Refinement Checking (`dev/opt/caps.py`)
@@ -81,23 +81,23 @@ String kernels walk right up to unmapped page boundaries (`4096B`). A single una
 | `?*u8`, `?*mut u8` | Nullable pointer; refined to non-null inside `if p = src:` |
 | `cstr`, `cstr[..n]` | NUL-terminated string (or bounded by `n`) |
 | `*u8[n]` | Pointer valid for at least `n` bytes |
-| `in_page(p, W)` | `(usize(p) & 4095) <= 4096 - W` — safe to execute an unaligned `W`-byte vector load without crossing a page boundary |
-| `aligned(p, N)` | `(usize(p) & (N - 1)) == 0` — enables `load_aligned` and aligned-load promotion |
+| `in_page(p, W)` | `(usize(p) & 4095) <= 4096 - W`: safe to execute an unaligned `W`-byte vector load without crossing a page boundary |
+| `aligned(p, N)` | `(usize(p) & (N - 1)) == 0`: enables `load_aligned` and aligned-load promotion |
 
 In `page_zero` above, `load(s)` is only accepted inside the `if in_page(s, W):` branch; the fallback aligns down to a `W`-byte boundary (which can never cross a 4 KiB page) and masks off leading bytes with `.after(usize(s) & (W - 1))`. Beyond the static checker, the IR prover formally verifies **28 page-safety obligations** in QF_ABV SMT across every vector load.
 
 ## What the Compiler Knows About x86-64 Silicon
 
-Writing a small, focused compiler (~21.8k lines of Python including full x86-64 tables and ELF emission) lets us enforce microarchitectural invariants that general-purpose C compilers either refuse to guarantee or silently undo across versions:
+Writing a small, focused compiler (~20k lines of Python including full x86-64 tables and ELF emission) lets us enforce microarchitectural invariants that general-purpose C compilers either refuse to guarantee or silently undo across versions:
 
 1. **Zero `vzeroupper` in EVEX/AVX-512 code (`dev/opt/regalloc.py`):**
-   On EVEX-256 and EVEX-512 units, the register allocator forbids the lower 16 vector registers (`ymm0..15` / `zmm0..15`) and allocates exclusively from `ymm16..31` / `zmm16..31`. Because Intel's SSE-AVX transition penalty only applies to upper halves of `ymm0..15`, EVEX kernels execute with **zero `vzeroupper` instructions** — verified after encoding by the post-linter.
+   On EVEX-256 and EVEX-512 units, the register allocator forbids the lower 16 vector registers (`ymm0..15` / `zmm0..15`) and allocates exclusively from `ymm16..31` / `zmm16..31`. Because Intel's SSE-AVX transition penalty only applies to upper halves of `ymm0..15`, EVEX kernels execute with **zero `vzeroupper` instructions** (verified after encoding by the post-linter).
 2. **Automatic `vpternlogd` synthesis (`dev/opt/isel.py`):**
    Arbitrary 3-input bitwise vector DAGs (common in `strspn`/`strcspn` and byte-class filters) are matched and lowered to a single `vpternlogd` instruction with the exact permuted 8-bit truth table.
 3. **Cross-ISA ICF & bundle devirtualization (`dev/opt/library.py`):**
    Instantiating all 20 `.sk` files across 5 ISAs creates duplicates (e.g., an EVEX kernel that compiles to identical instructions as AVX2, or identical byte sequences across bundles). Fixed-point ISA-level and byte-level Identical Code Folding currently prunes **31 redundant higher-ISA duplicates** and folds **29 identical functions** (saving 5,756 bytes of `.text`). Inside each of the 7 CPU bundles, calls through `str_table` whose targets are fixed for that bundle are devirtualized to direct RIP-relative jumps.
 4. **Tarjan SCC interprocedural clobber & stack-alignment narrowing (`dev/opt/library.py`):**
-   Standard System V ABI assumes every call clobbers all caller-saved registers and requires 16-byte stack alignment. Because the entire library compiles as one closed module, the compiler computes exact physical register clobber sets and stack-alignment requirements over the call graph's strongly connected components. In the current release build, **54 of 95 internal calls** have narrowed clobber sets and **55 need no 16-byte stack alignment** — letting hot entry points avoid `push`/`pop` prologues altogether.
+   Standard System V ABI assumes every call clobbers all caller-saved registers and requires 16-byte stack alignment. Because the entire library compiles as one closed module, the compiler computes exact physical register clobber sets and stack-alignment requirements over the call graph's strongly connected components. In the current release build, **54 of 95 internal calls** have narrowed clobber sets and **55 need no 16-byte stack alignment**, letting hot entry points avoid `push`/`pop` prologues altogether.
 5. **Layout, entry phase, 64B hot-loop alignment, and JCC erratum padding (`dev/opt/asm.py`):**
    - Each bundle's 12 hot entry points are packed contiguously into **1–2 4 KiB pages** (`3.9–7.5 KiB` per bundle).
    - Compact hot loops (`<= 128B`) are aligned to **64-byte L1I cache-line boundaries** (`chr_loop_avx2` is 48B / 11 fused uops in a single 64B cache line; `chr_loop_sse2` is 64B in a single line).
