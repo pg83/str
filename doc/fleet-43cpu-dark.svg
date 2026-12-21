@@ -152,11 +152,11 @@
 <rect x="248.0" y="427.2" width="164.0" height="10" rx="2.5" fill="#34d399"/>
 <text x="418.0" y="435.8" class="val">-2.83%</text>
 <text x="856" y="435.8" text-anchor="end" class="wtl">56 /  58 /  2</text>
-<text x="236" y="452.3" text-anchor="end" class="cpu">AMD EPYC 9654 (VM)</text>
+<text x="236" y="452.3" text-anchor="end" class="cpu">AMD EPYC 9654 (16 vCPU)</text>
 <rect x="248.0" y="443.7" width="159.9" height="10" rx="2.5" fill="#34d399"/>
 <text x="413.9" y="452.3" class="val">-2.76%</text>
 <text x="856" y="452.3" text-anchor="end" class="wtl">54 /  60 /  2</text>
-<text x="236" y="468.8" text-anchor="end" class="cpu">AMD EPYC 9654 (bare metal)</text>
+<text x="236" y="468.8" text-anchor="end" class="cpu">AMD EPYC 9654 (48 vCPU)</text>
 <rect x="248.0" y="460.2" width="153.3" height="10" rx="2.5" fill="#34d399"/>
 <text x="407.3" y="468.8" class="val">-2.64%</text>
 <text x="856" y="468.8" text-anchor="end" class="wtl">38 /  75 /  3</text>

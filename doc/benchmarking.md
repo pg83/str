@@ -63,7 +63,7 @@ To train a dispatch model that generalizes to CPUs it has never seen, we collect
 | 2012–2016 Ivy Bridge / Haswell / Broadwell | Xeon E5-2650 v2, E5-2667 v2, Core i5-4590, Xeon E5-2660 v4, E5-2696 v4 | `sse42`, `avx2` |
 | 2017–2020 Skylake / Coffee / Comet / Cascade | Core i7-8700, i3-10100, Pentium Gold G6400, Xeon Gold 6148, Gold 6230, W-2223, Silver 4214 | `sse42`, `avx2_jcc`, `evex_jcc` |
 | 2021–2025 Ice / Tiger / Alder / Raptor / Arrow / Emerald / Granite | Core i7-11800H, i5-12400F, **i5-12600K (P+E)**, **i7-14700K (P+E)**, **Core Ultra 5 225F (P+E)**, Xeon Gold 6338, Platinum 8370C, Platinum 8573C (`fsrs=0/1`), Xeon 6973P-C, 6975P-C | `avx2`, `evex512` |
-| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 2600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), EPYC 7713 & 7763 (Zen 3), Ryzen 7 7700 & EPYC 9654 (VM + bare metal) / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 9 9900X & EPYC 9V45 (Zen 5) | `avx2`, `evex512` |
+| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 2600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), EPYC 7713 & 7763 (Zen 3), Ryzen 7 7700 & EPYC 9654 (16/48 vCPU) / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 9 9900X & EPYC 9V45 (Zen 5) | `avx2`, `evex512` |
 
 Every hybrid Intel chip (`i5-12600K`, `i7-14700K`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
 
