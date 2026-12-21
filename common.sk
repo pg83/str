@@ -25,7 +25,7 @@ else:
 type copy_fn = fn(d: *mut u8, s: *u8, n: usize) -> *mut void
 type fill_fn = fn(d: *mut u8, c: i32, n: usize) -> *mut void
 type cmp_fn = fn(a: *u8, b: *u8, n: usize) -> i32
-type chr_fn = fn(s: *u8, c: u8, n: usize) -> *mut void
+type chr_fn = fn(s: *u8, c: u8, n: usize) -> ?*mut void
 
 
 struct str_table:
@@ -39,7 +39,7 @@ struct str_table:
     strcmp: fn(*u8, *u8) -> i32
     strspn: fn(*u8, *u8) -> usize
     strcspn: fn(*u8, *u8) -> usize
-    memchr: fn(*void, i32, usize) -> *mut void
+    memchr: fn(*void, i32, usize) -> ?*mut void
     strnlen: fn(*u8, usize) -> usize
     strlen_tail: fn(a: *u8, s: *u8) -> usize
     strcmp_tail: fn(a: *u8, b: *u8) -> i32

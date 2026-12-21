@@ -77,9 +77,8 @@ when isa <= sse42:
 
         set = set_in
 
-        while *set:
+        while *set step set += 1:
             table[*set] = mark
-            set += 1
 
         when is_cspn:
             table[0] = 1
@@ -210,10 +209,9 @@ when isa >= avx2:
 
         p = set
 
-        while *p:
+        while *p step p += 1:
             b = u32(*p)
             t[((b >> 7) << 1) | ((b >> 3) & 1)] |= (1 << ((b >> 4) & 7)) << (8 * (b & 7))
-            p += 1
 
         return (v16.from_u64(t[0], t[1]), v16.from_u64(t[2], t[3]))
 

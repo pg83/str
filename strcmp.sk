@@ -178,7 +178,7 @@ else when isa == avx2:
             if left >= 128:
                 groups = left / 128
 
-                do:
+                do step a += 128, b += 128, groups -= 1:
                     where both_in_page(a, b, 128):
                         xa = load<pack4>(a)
                         s = xa & xa.eq(load(b))
@@ -192,10 +192,6 @@ else when isa == avx2:
                                     return byte_diff(a, b, j * 32 + usize(ctz(mj)))
 
                             return byte_diff(a, b, 96 + usize(ctz(m)))
-
-                    a += 128
-                    b += 128
-                    groups -= 1
                 while groups
             else if page_left(a) >= 32 and page_left(b) >= 32:
                 if i = first(stop_vec<v32>(a, b)):
@@ -220,7 +216,7 @@ else:
                 a += adv
                 b += adv
 
-        loop:
+        loop block iter:
             if (usize(a) & (W - 1)) == 0:
                 left = min(page_left(a), page_left(b))
 
@@ -228,7 +224,7 @@ else:
                     groups = left / (4 * W)
 
                     @iv(separate)
-                    do:
+                    do step a += 4 * W, b += 4 * W, groups -= 1:
                         where aligned(a, W), in_page(b, 4 * W):
                             x = load_aligned<pack4>(a)
                             y = load<pack4>(b)
@@ -245,13 +241,9 @@ else:
                                         return byte_diff(a, b, j * W + usize(ctz(m)))
 
                                 return byte_diff(a, b, 3 * W + usize(ctz(dp[3].zero_mask(x[3].nonzero_mask()) + 1)))
-
-                        a += 4 * W
-                        b += 4 * W
-                        groups -= 1
                     while groups
 
-                    continue
+                    break iter
 
             n = min(W - (usize(a) & (W - 1)), page_left(b))
 

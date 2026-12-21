@@ -86,7 +86,7 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
 
         break a0
 
-    while (usize(a) & (4 * W - 1)) != 0 and end - a >= W step a += W:
+    while not aligned(a, 4 * W) and end - a >= W step a += W:
         if i = first(load_aligned(a) == 0):
             return (a - s) + i
 

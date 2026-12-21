@@ -1466,7 +1466,7 @@ class CapabilityChecker:
                 env.expr_aligns = merged.expr_aligns
                 env.reachable = merged.reachable
         elif k == 'break':
-            if s.value is not None and s.value in self._block_exits:
+            if s.value in self._block_exits:
                 exits, target_depth = self._block_exits[s.value]
                 if len(self._where_stack) > target_depth:
                     rolled = self._where_stack[target_depth][0].copy()
@@ -1477,8 +1477,6 @@ class CapabilityChecker:
                     exits.append(rolled)
                 else:
                     exits.append(env.copy())
-            env.reachable = False
-        elif k == 'continue':
             env.reachable = False
 
     @staticmethod

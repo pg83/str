@@ -24,12 +24,6 @@ const BUDGET: usize = 256
 const RARE_THRESHOLD: usize = 256
 
 
-when W == 64:
-    type umask = u64
-else:
-    type umask = u32
-
-
 inline pick_rare_pair(n: *u8, nl: usize) -> (usize, usize):
     lim = min(nl, 255)
     i1 = usize(0)
@@ -40,15 +34,9 @@ inline pick_rare_pair(n: *u8, nl: usize) -> (usize, usize):
     r2 = BYTE_RANK[usize(b2)]
 
     if r2 < r1:
-        ti = i1
-        tb = b1
-        tr = r1
-        i1 = i2
-        b1 = b2
-        r1 = r2
-        i2 = ti
-        b2 = tb
-        r2 = tr
+        i1, i2 = (i2, i1)
+        b1, b2 = (b2, b1)
+        r1, r2 = (r2, r1)
 
     for i in 1..(lim - 1):
         b = n[i]
@@ -56,9 +44,7 @@ inline pick_rare_pair(n: *u8, nl: usize) -> (usize, usize):
 
         if r < r1:
             if b != b1:
-                i2 = i1
-                b2 = b1
-                r2 = r1
+                i2, b2, r2 = (i1, b1, r1)
 
             i1 = i
             b1 = b
@@ -150,14 +136,12 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
     skipped = usize(0)
     mem = 0
 
-    loop:
+    loop block iter:
         while (end - h) < l:
             if not grow:
                 return null
 
-            z: ?*u8 = str_table.memchr(end, 0, l | 63)
-
-            if pz = z:
+            if pz = str_table.memchr(end, 0, l | 63):
                 end = pz
                 grow = false
             else:
@@ -165,10 +149,9 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
 
         if pre_on and not mem:
             avail = usize(end - h) - (l - 1)
-            hit: ?*u8 = str_table.memchr(h + ri, i32(rb), avail)
 
-            if pf = hit:
-                adv = usize(pf - (h + ri))
+            if pf = str_table.memchr(h + ri, i32(rb), avail):
+                adv = usize((*u8)(pf) - (h + ri))
                 h += adv
                 skips += 1
                 skipped += adv
@@ -183,7 +166,7 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
         if k:
             h += k
             mem = 0
-            continue
+            break iter
 
         k = max(ms, mem)
 
@@ -193,7 +176,7 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
         if k < l:
             h += k - ms + 1
             mem = 0
-            continue
+            break iter
 
         k = ms
 
@@ -252,108 +235,60 @@ inline memmem_scalar_scan(h_in: *u8, last: *u8, n: *u8, nl: usize) -> ?*u8:
     return null
 
 
-inline memmem_pair_two16(h: *u8, last: *u8, n: *u8, nl: usize) -> ?*u8:
-    off = nl - 1
-    f16 = splat<v16>(i8(n[0]))
-    l16 = splat<v16>(i8(n[off]))
+inline memmem_pair_mask<T>(p: *u8, off: usize, fv: T, lv: T) -> mask<T.BYTES> where in_page(p, T.BYTES), in_page(p + off, T.BYTES):
+    when isa.EVEX:
+        return ((load<T>(p) ^ fv) | (load<T>(p + off) ^ lv)) == 0
+    else:
+        return (load<T>(p) == fv) & (load<T>(p + off) == lv)
 
-    m1 = block where in_page(h, 16), in_page(h + off, 16):
-        when isa.EVEX:
-            break u32((((load<v16>(h) ^ f16) | (load<v16>(h + off) ^ l16)) == 0).bits())
-        else:
-            break u32(((load<v16>(h) == f16) & (load<v16>(h + off) == l16)).bits())
+
+inline memmem_pair_two<T>(h: *u8, last: *u8, n: *u8, nl: usize) -> ?*u8:
+    off = nl - 1
+    fv = splat<T>(i8(n[0]))
+    lv = splat<T>(i8(n[off]))
+
+    m1 = block where in_page(h, T.BYTES), in_page(h + off, T.BYTES):
+        break memmem_pair_mask<T>(h, off, fv, lv)
 
     if nl == 2:
-        if m1:
-            return h + usize(ctz(m1))
+        if i = first(m1):
+            return h + i
 
-        t = last - 15
+        t = last - (T.BYTES - 1)
 
-        m2 = block where in_page(t, 16), in_page(t + 1, 16):
-            when isa.EVEX:
-                break u32((((load<v16>(t) ^ f16) | (load<v16>(t + 1) ^ l16)) == 0).bits())
-            else:
-                break u32(((load<v16>(t) == f16) & (load<v16>(t + 1) == l16)).bits())
+        m2 = block where in_page(t, T.BYTES), in_page(t + 1, T.BYTES):
+            break memmem_pair_mask<T>(t, 1, fv, lv)
 
-        if m2:
-            return t + usize(ctz(m2))
+        if i = first(m2):
+            return t + i
 
         return null
 
-    while m1:
-        p = h + usize(ctz(m1))
+    for i in bits(m1):
+        if memmem_eq(h + i, n, nl):
+            return h + i
 
-        if memmem_eq(p, n, nl):
-            return p
+    t = last - (T.BYTES - 1)
+    overlap = usize((h + T.BYTES) - t)
 
-        m1 &= m1 - 1
+    m2 = block where in_page(t, T.BYTES), in_page(t + off, T.BYTES):
+        break memmem_pair_mask<T>(t, off, fv, lv).clear_low(overlap)
 
-    t = last - 15
-    overlap = usize((h + 16) - t)
-
-    m2 = block where in_page(t, 16), in_page(t + off, 16):
-        when isa.EVEX:
-            break u32((((load<v16>(t) ^ f16) | (load<v16>(t + off) ^ l16)) == 0).clear_low(overlap).bits())
-        else:
-            break u32(((load<v16>(t) == f16) & (load<v16>(t + off) == l16)).clear_low(overlap).bits())
-
-    while m2:
-        p = t + usize(ctz(m2))
-
-        if memmem_eq(p, n, nl):
-            return p
-
-        m2 &= m2 - 1
+    for i in bits(m2):
+        if memmem_eq(t + i, n, nl):
+            return t + i
 
     return null
 
 
-when W == 64:
-    inline memmem_pair_two32(h: *u8, last: *u8, n: *u8, nl: usize) -> ?*u8:
-        off = nl - 1
-        f32 = splat<v32>(i8(n[0]))
-        l32 = splat<v32>(i8(n[off]))
+inline memmem_drain(h: *u8, n: *u8, nl: usize, m: mask, work: *mut usize) -> ?*u8:
+    for i in bits(m):
+        if memmem_eq(h + i, n, nl):
+            return h + i
 
-        m1 = block where in_page(h, 32), in_page(h + off, 32):
-            break (((load<v32>(h) ^ f32) | (load<v32>(h + off) ^ l32)) == 0).bits()
+        *work += CANDIDATE + nl
 
-        if nl == 2:
-            if m1:
-                return h + usize(ctz(m1))
-
-            t = last - 31
-
-            m2 = block where in_page(t, 32), in_page(t + 1, 32):
-                break (((load<v32>(t) ^ f32) | (load<v32>(t + 1) ^ l32)) == 0).bits()
-
-            if m2:
-                return t + usize(ctz(m2))
-
-            return null
-
-        while m1:
-            p = h + usize(ctz(m1))
-
-            if memmem_eq(p, n, nl):
-                return p
-
-            m1 &= m1 - 1
-
-        t = last - 31
-        overlap = usize((h + 32) - t)
-
-        m2 = block where in_page(t, 32), in_page(t + off, 32):
-            break (((load<v32>(t) ^ f32) | (load<v32>(t + off) ^ l32)) == 0).clear_low(overlap).bits()
-
-        while m2:
-            p = t + usize(ctz(m2))
-
-            if memmem_eq(p, n, nl):
-                return p
-
-            m2 &= m2 - 1
-
-        return null
+    return null
 
 
 @noinline
@@ -379,103 +314,63 @@ fn memmem_long(h_in: *u8, hl: usize, n: *u8, nl: usize) -> ?*mut void:
     if span >= 2 * W - 1:
         p1_lim2 = last - (2 * W - 1) + i1
 
-        while p1 <= p1_lim2 step p1 += 2 * W, p2 += 2 * W where in_page(p1, W), in_page(p2, W), in_page(p1 + W, W), in_page(p2 + W, W):
-            when isa.EVEX:
-                d0 = (load(p1) ^ v1) | (load(p2) ^ v2)
-                d1 = (load(p1 + W) ^ v1) | (load(p2 + W) ^ v2)
+        while p1 <= p1_lim2 step p1 += 2 * W, p2 += 2 * W where in_page(p1, W), in_page(p2, W), in_page(p1 + W, W), in_page(p2 + W, W) block iter:
+            m0, m1 = block:
+                when isa.EVEX:
+                    d0 = (load(p1) ^ v1) | (load(p2) ^ v2)
+                    d1 = (load(p1 + W) ^ v1) | (load(p2 + W) ^ v2)
 
-                unlikely if (d0.min_u8(d1) == 0).any():
-                    h_cur = p1 - i1
-                    b0 = umask((d0 == 0).bits())
+                    likely if not (d0.min_u8(d1) == 0).any():
+                        break iter
 
-                    while b0:
-                        p = h_cur + usize(ctz(b0))
+                    break (d0 == 0, d1 == 0)
+                else:
+                    a0 = (load(p1) == v1) & (load(p2) == v2)
+                    a1 = (load(p1 + W) == v1) & (load(p2 + W) == v2)
 
-                        if memmem_eq(p, n, nl):
-                            return (*mut void)(p)
+                    likely if not (a0 | a1).any():
+                        break iter
 
-                        work += CANDIDATE + nl
-                        b0 &= b0 - 1
+                    break (a0, a1)
 
-                    b1 = umask((d1 == 0).bits())
+            h_cur = p1 - i1
 
-                    while b1:
-                        p = h_cur + W + usize(ctz(b1))
+            if fp = memmem_drain(h_cur, n, nl, m0, &work):
+                return (*mut void)(fp)
 
-                        if memmem_eq(p, n, nl):
-                            return (*mut void)(p)
+            if fp = memmem_drain(h_cur + W, n, nl, m1, &work):
+                return (*mut void)(fp)
 
-                        work += CANDIDATE + nl
-                        b1 &= b1 - 1
-
-                    if work > usize((p1 + 2 * W) - start) + BUDGET:
-                        tail (*mut void)(two_way(h_cur + 2 * W, last + nl, n, nl, false))
-            else:
-                m0 = (load(p1) == v1) & (load(p2) == v2)
-                m1 = (load(p1 + W) == v1) & (load(p2 + W) == v2)
-
-                unlikely if (m0 | m1).any():
-                    h_cur = p1 - i1
-                    b0 = umask(m0.bits())
-
-                    while b0:
-                        p = h_cur + usize(ctz(b0))
-
-                        if memmem_eq(p, n, nl):
-                            return (*mut void)(p)
-
-                        work += CANDIDATE + nl
-                        b0 &= b0 - 1
-
-                    b1 = umask(m1.bits())
-
-                    while b1:
-                        p = h_cur + W + usize(ctz(b1))
-
-                        if memmem_eq(p, n, nl):
-                            return (*mut void)(p)
-
-                        work += CANDIDATE + nl
-                        b1 &= b1 - 1
-
-                    if work > usize((p1 + 2 * W) - start) + BUDGET:
-                        tail (*mut void)(two_way(h_cur + 2 * W, last + nl, n, nl, false))
+            if work > usize((p1 + 2 * W) - start) + BUDGET:
+                tail (*mut void)(two_way(h_cur + 2 * W, last + nl, n, nl, false))
 
     h = p1 - i1
 
     if h <= limit:
-        b = block where in_page(p1, W), in_page(p2, W):
+        m = block where in_page(p1, W), in_page(p2, W):
             when isa.EVEX:
-                break umask((((load(p1) ^ v1) | (load(p2) ^ v2)) == 0).bits())
+                break ((load(p1) ^ v1) | (load(p2) ^ v2)) == 0
             else:
-                break umask(((load(p1) == v1) & (load(p2) == v2)).bits())
+                break (load(p1) == v1) & (load(p2) == v2)
 
-        while b:
-            p = h + usize(ctz(b))
-
-            if memmem_eq(p, n, nl):
-                return (*mut void)(p)
-
-            b &= b - 1
+        for i in bits(m):
+            if memmem_eq(h + i, n, nl):
+                return (*mut void)(h + i)
 
         h += W
 
     if h <= last:
         overlap = usize(h - limit)
 
-        b = block where in_page(limit + i1, W), in_page(limit + i2, W):
+        m = block where in_page(limit + i1, W), in_page(limit + i2, W):
             when isa.EVEX:
-                break umask((((load(limit + i1) ^ v1) | (load(limit + i2) ^ v2)) == 0).clear_low(overlap).bits())
+                break (((load(limit + i1) ^ v1) | (load(limit + i2) ^ v2)) == 0).clear_low(overlap)
             else:
-                break umask(((load(limit + i1) == v1) & (load(limit + i2) == v2)).clear_low(overlap).bits())
+                break ((load(limit + i1) == v1) & (load(limit + i2) == v2)).clear_low(overlap)
 
-        while b:
-            p = limit + usize(ctz(b))
-
-            if memmem_eq(p, n, nl):
-                return (*mut void)(p)
-
-            b &= b - 1
+        for i in bits(m):
+            if memmem_eq(limit + i, n, nl):
+                return (*mut void)(limit + i)
 
     return null
 
@@ -501,13 +396,13 @@ kernel memmem_scan(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut voi
 
     when W == 32:
         if span < 31:
-            return (*mut void)(memmem_pair_two16(h, last, n, nl))
+            return (*mut void)(memmem_pair_two<v16>(h, last, n, nl))
     else when W == 64:
         if span < 63:
             if span < 31:
-                return (*mut void)(memmem_pair_two16(h, last, n, nl))
+                return (*mut void)(memmem_pair_two<v16>(h, last, n, nl))
 
-            return (*mut void)(memmem_pair_two32(h, last, n, nl))
+            return (*mut void)(memmem_pair_two<v32>(h, last, n, nl))
 
     if nl != 2:
         tail memmem_long(h, hl, n, nl)
@@ -597,10 +492,8 @@ inline strstr_match_tail(p: *u8, n: *u8, work: *mut usize) -> i32:
 
 
 inline strstr_drain_head(h: *u8, n: *u8, m_in: mask, work: *mut usize) -> (bool, ?*u8):
-    b = umask(m_in.bits())
-
-    while b:
-        p = h + usize(ctz(b))
+    for i in bits(m_in):
+        p = h + i
 
         if not *p:
             return (true, null)
@@ -610,16 +503,12 @@ inline strstr_drain_head(h: *u8, n: *u8, m_in: mask, work: *mut usize) -> (bool,
         if r:
             return (true, select(r > 0, p, null))
 
-        b &= b - 1
-
     return (false, null)
 
 
 inline strstr_drain_rare(h: *u8, n: *u8, nl: usize, m_in: mask, work: *mut usize) -> (bool, ?*u8):
-    b = umask(m_in.bits())
-
-    while b:
-        p = h + usize(ctz(b))
+    for i in bits(m_in):
+        p = h + i
 
         if not *p:
             return (true, null)
@@ -628,7 +517,6 @@ inline strstr_drain_rare(h: *u8, n: *u8, nl: usize, m_in: mask, work: *mut usize
             return (true, p)
 
         *work += CANDIDATE + nl
-        b &= b - 1
 
     return (false, null)
 
@@ -658,55 +546,45 @@ fn strstr_page_scan(h_in: *u8, n: *u8, nl: usize, pair: usize, slack: usize) -> 
     lim1 = page_end - (nl + W)
     work = usize(0)
 
-    while h <= lim2 step h += 2 * W, p1 += 2 * W, p2 += 2 * W:
+    while h <= lim2 step h += 2 * W, p1 += 2 * W, p2 += 2 * W block iter:
         h1 = h + W
 
         where in_page(h, W), in_page(h1, W), in_page(p1, W), in_page(p2, W), in_page(p1 + W, W), in_page(p2 + W, W):
             hv0 = load(h)
             hv1 = load(h1)
 
-            when isa.EVEX:
-                d0 = hv0.min_u8((load(p1) ^ rv1) | (load(p2) ^ rv2))
-                d1 = hv1.min_u8((load(p1 + W) ^ rv1) | (load(p2 + W) ^ rv2))
+            m0, m1 = block:
+                when isa.EVEX:
+                    d0 = hv0.min_u8((load(p1) ^ rv1) | (load(p2) ^ rv2))
+                    d1 = hv1.min_u8((load(p1 + W) ^ rv1) | (load(p2 + W) ^ rv2))
 
-                unlikely if (d0.min_u8(d1) == 0).any():
-                    m0 = d0 == 0
+                    likely if not (d0.min_u8(d1) == 0).any():
+                        break iter
 
-                    if m0.any():
-                        done, found = strstr_drain_rare(h, n, nl, m0, &work)
+                    break (d0 == 0, d1 == 0)
+                else:
+                    a0 = ((load(p1) == rv1) & (load(p2) == rv2)) | (hv0 == 0)
+                    a1 = ((load(p1 + W) == rv1) & (load(p2 + W) == rv2)) | (hv1 == 0)
 
-                        if done:
-                            return (0, found)
+                    likely if not (a0 | a1).any():
+                        break iter
 
-                    m1 = d1 == 0
+                    break (a0, a1)
 
-                    if m1.any():
-                        done, found = strstr_drain_rare(h1, n, nl, m1, &work)
+            if m0.any():
+                done, found = strstr_drain_rare(h, n, nl, m0, &work)
 
-                        if done:
-                            return (0, found)
+                if done:
+                    return (0, found)
 
-                    if work > slack + usize((h + 2 * W) - h_in):
-                        return (1, h + 2 * W)
-            else:
-                m0 = ((load(p1) == rv1) & (load(p2) == rv2)) | (hv0 == 0)
-                m1 = ((load(p1 + W) == rv1) & (load(p2 + W) == rv2)) | (hv1 == 0)
+            if m1.any():
+                done, found = strstr_drain_rare(h1, n, nl, m1, &work)
 
-                unlikely if (m0 | m1).any():
-                    if m0.any():
-                        done, found = strstr_drain_rare(h, n, nl, m0, &work)
+                if done:
+                    return (0, found)
 
-                        if done:
-                            return (0, found)
-
-                    if m1.any():
-                        done, found = strstr_drain_rare(h1, n, nl, m1, &work)
-
-                        if done:
-                            return (0, found)
-
-                    if work > slack + usize((h + 2 * W) - h_in):
-                        return (1, h + 2 * W)
+            if work > slack + usize((h + 2 * W) - h_in):
+                return (1, h + 2 * W)
 
     while h <= lim1 step h += W, p1 += W, p2 += W where in_page(h, W), in_page(p1, W), in_page(p2, W):
         hv = load(h)
@@ -764,9 +642,7 @@ fn strstr_long(h_in: *u8, n: *u8) -> ?*mut u8:
         seg = str_table.strnlen(h, want)
 
         if seg >= nl:
-            found: ?*mut void = memmem_scan(h, seg, n, nl)
-
-            if fp = found:
+            if fp = memmem_scan(h, seg, n, nl):
                 return (*mut u8)(fp)
 
         if seg < want:

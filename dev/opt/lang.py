@@ -61,7 +61,7 @@ ISA_RANK = {name: idx for idx, name in enumerate(ISA_UNITS)}
 _KEYWORDS = {
     'fn', 'inline', 'kernel', 'spec', 'export', 'struct', 'enum', 'type', 'const', 'var', 'extern',
     'if', 'else', 'likely', 'unlikely', 'when', 'unroll', 'for', 'in', 'while', 'until',
-    'loop', 'do', 'step', 'return', 'tail', 'break', 'continue', 'block', 'where',
+    'loop', 'do', 'step', 'return', 'tail', 'break', 'block', 'where',
     'and', 'or', 'not', 'mut', 'noalias', 'cstr', 'some', 'none', 'true', 'false', 'null',
     'sizeof', 'comptime',
 }
@@ -254,7 +254,6 @@ class SKParser:
         self.parsed_bodies = set()
         self.work_bodies = []
         self.func = None
-        self.loops = 0
         self.named_blocks = {}
         self.anon_blocks = []
         self.frozen_step_vars = set()
@@ -1483,7 +1482,7 @@ class SKParser:
         saved = (
             self.current_file, self.tokens, self.i, self.func, self.named_blocks, self.anon_blocks,
             self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
-            self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
+            self._hm_saw_ret_val, self.frozen_step_vars,
         )
         saved_types = {}
         try:
@@ -1493,7 +1492,6 @@ class SKParser:
             self._hm_iter_stack = []
             self._hm_saw_ret_val = False
             self.frozen_step_vars = set()
-            self.loops = 0
             if ct_types:
                 for k, v in ct_types.items():
                     saved_types[k] = self.types.get(k)
@@ -1515,7 +1513,7 @@ class SKParser:
             (
                 self.current_file, self.tokens, self.i, self.func, self.named_blocks, self.anon_blocks,
                 self.scopes, self.hm, self.hm_ret, self.hm_solved, self._hm_iter_stack,
-                self._hm_saw_ret_val, self.frozen_step_vars, self.loops,
+                self._hm_saw_ret_val, self.frozen_step_vars,
             ) = saved
             self._eager_stack.discard(decl)
 
@@ -1859,12 +1857,6 @@ class SKParser:
             e.token.error('condition must be scalar')
         return e
 
-    def loop_body(self):
-        self.loops += 1
-        s = self.block()
-        self.loops -= 1
-        return s
-
     def _is_pattern_if(self):
         """Check for `if name = expr:` (not `==`)."""
         return self.token.kind == 'ident' and self.peek().text == '='
@@ -1988,39 +1980,31 @@ class SKParser:
             comb = Expr('binary', se.type, tok, (comb, se), ',')
         return comb
 
-    def _parse_step_block(self, in_loop):
+    def _parse_step_block(self):
         steps, step_exprs = self._parse_step_clause()
         step_names = {d.name for d, _, _, _ in steps}
         saved_frozen = set(self.frozen_step_vars)
         self.frozen_step_vars |= step_names
-        if in_loop:
-            self.loops += 1
         try:
             body = self.block(new_scope=True)
         finally:
-            if in_loop:
-                self.loops -= 1
             self.frozen_step_vars = saved_frozen
         step_meta = [(d, op_tok.text, delta) for d, _, op_tok, delta in steps]
         return body, step_meta, step_exprs
 
-    def _parse_loop_body(self, in_loop=True):
+    def _parse_loop_body(self):
         """Parse a loop body, optionally containing or chained with a sole `step ...:` block.
 
         Returns (body_stmt, step_meta_or_None, step_exprs_or_None).
         """
         if self.take('step'):
-            return self._parse_step_block(in_loop)
+            return self._parse_step_block()
         if self._is_chain_stmt():
             tok = self.token
             self.scopes.append({})
-            if in_loop:
-                self.loops += 1
             try:
                 s = self.stmt()
             finally:
-                if in_loop:
-                    self.loops -= 1
                 self.scopes.pop()
             stmts = tuple(s) if isinstance(s, list) else (s,)
             return Stmt('block', tok, stmts), None, None
@@ -2029,14 +2013,12 @@ class SKParser:
         self.expect_kind('indent')
         self.skip_newlines()
         if self.take('step'):
-            body, step_meta, step_exprs = self._parse_step_block(in_loop)
+            body, step_meta, step_exprs = self._parse_step_block()
             self.skip_newlines()
             if not self.take_kind('dedent'):
                 self.token.error('step must be the sole block of a loop (no sibling statements allowed)')
             return body, step_meta, step_exprs
         self.scopes.append({})
-        if in_loop:
-            self.loops += 1
         body = []
         try:
             while not self.take_kind('dedent'):
@@ -2050,8 +2032,6 @@ class SKParser:
                 else:
                     body.append(s)
         finally:
-            if in_loop:
-                self.loops -= 1
             self.scopes.pop()
         return Stmt('block', tok, tuple(body)), None, None
 
@@ -2098,7 +2078,7 @@ class SKParser:
         if label is not None:
             self.named_blocks[label] = (sink, had_break)
         else:
-            self.anon_blocks.append((name, sink, had_break, self.loops))
+            self.anon_blocks.append((name, sink, had_break))
         try:
             body = self.block(new_scope=True)
         finally:
@@ -2114,42 +2094,22 @@ class SKParser:
         diverges = self._is_diverging_stmt(body) and not had_break[0]
         return Stmt('named_block', t, (body,), value=(name, diverges))
 
-    def _has_loop_break(self, s):
-        if isinstance(s, list):
-            return any(self._has_loop_break(x) for x in s)
-        if s is None:
-            return False
-        k = s.kind
-        if k == 'break':
-            return s.value is None
-        if k in ('while', 'for', 'do'):
-            return False
-        if k == 'block':
-            return any(self._has_loop_break(c) for c in s.args)
-        if k == 'if':
-            return self._has_loop_break(s.args[1]) or self._has_loop_break(s.args[2])
-        if k == 'where':
-            return self._has_loop_break(s.args[1])
-        if k == 'named_block':
-            return self._has_loop_break(s.args[0])
-        return False
-
     def _is_diverging_stmt(self, s):
         if isinstance(s, list):
             return bool(s) and self._is_diverging_stmt(s[-1])
         if s is None:
             return False
         k = s.kind
-        if k in ('return', 'break', 'continue'):
+        if k in ('return', 'break'):
             return True
         if k == 'named_block':
             return bool(s.value[1])
         if k == 'expr' and s.value is not None:
             return True
         if k == 'while' and s.args[0] is None:
-            return not self._has_loop_break(s.args[1])
+            return True
         if k == 'for' and s.args[1] is None:
-            return not self._has_loop_break(s.args[3])
+            return True
         if k == 'where':
             return self._is_diverging_stmt(s.args[1])
         if k == 'if':
@@ -2388,17 +2348,9 @@ class SKParser:
             return self._parse_where_stmt(t)
         if self.take('block'):
             return self._parse_named_block_stmt(t)
-        if self.take('continue'):
-            if not self.loops:
-                t.error('continue outside a loop')
-            self.expect_eol()
-            return Stmt('continue', t)
         if self.take('break'):
             if self.token.kind in ('newline', 'dedent', 'eof'):
-                if not self.loops:
-                    t.error('break outside a loop')
-                self.expect_eol()
-                return Stmt('break', t)
+                t.error('break requires a block label or value')
             if self.token.kind == 'ident' and self.token.text in self.named_blocks:
                 ltok = self.ident()
                 name = ltok.text
@@ -2416,9 +2368,7 @@ class SKParser:
                 assign = self._emit_expr_into_sink(val, sink, t)
                 return Stmt('block', t, (assign, Stmt('break', t, value=name)))
             if self.anon_blocks:
-                name, sink, had_break, block_loops = self.anon_blocks[-1]
-                if self.loops > block_loops:
-                    t.error('unlabeled break with value inside a loop is ambiguous; label the enclosing block')
+                name, sink, had_break = self.anon_blocks[-1]
                 val = self.expr()
                 self.expect_eol()
                 had_break[0] = True
@@ -2581,6 +2531,17 @@ class SKParser:
             k += 1
         return k < len(self.tokens) and self.tokens[k].text == '='
 
+    def _lookup_mut_target(self, name):
+        local = self.lookup_local(name)
+        if local is not None:
+            return local, True
+        g = self.scopes[0].get(name)
+        if (g is not None and g.type.kind not in ('function',)
+                and 'const_val' not in g.storage and 'enum' not in g.storage
+                and 'const' not in g.type.qualifiers):
+            return g, False
+        return None, False
+
     def _parse_tuple_destructure(self, attrs):
         t = self.token
         paren = bool(self.take('('))
@@ -2592,14 +2553,14 @@ class SKParser:
         if paren:
             self.expect(')')
         self.expect('=')
+        targets = [self._lookup_mut_target(nt.text) if nt.text != '_' else (None, False) for nt in names]
+        all_existing = all(nt.text != '_' and d is not None for nt, (d, _) in zip(names, targets))
         if self._is_block_expr_start():
-            all_existing = all(nt.text != '_' and self.lookup_local(nt.text) is not None for nt in names)
             if all_existing:
                 decls = []
-                for nt in names:
-                    if nt.text in self.frozen_step_vars:
+                for nt, (d, is_local) in zip(names, targets):
+                    if is_local and nt.text in self.frozen_step_vars:
                         nt.error('step variable %r cannot be modified inside step body' % nt.text)
-                    d = self.lookup_local(nt.text)
                     if 'const' in d.type.qualifiers:
                         nt.error('cannot assign to const variable %r' % nt.text)
                     decls.append(d)
@@ -2634,9 +2595,8 @@ class SKParser:
                 ftys = list(rty.params)
             else:
                 t.error('cannot destructure %s into %d bindings' % (rty, len(names)))
-            if all(nt.text != '_' and self.lookup_local(nt.text) is not None for nt in names):
-                for nt, fty in zip(names, ftys):
-                    d = self.lookup_local(nt.text)
+            if all_existing:
+                for nt, (d, _), fty in zip(names, targets, ftys):
                     self.hm.constrain_assign(d.type, fty, nt)
                 self.expect_eol()
                 return Stmt('empty', t)
@@ -2653,13 +2613,12 @@ class SKParser:
             return Stmt('tuple_decl', t, (rhs,), value=decls)
         if rhs.type.kind != 'tuple' or len(rhs.type.params) != len(names):
             t.error('cannot destructure %s into %d bindings' % (rhs.type, len(names)))
-        # If all non-'_' bindings already exist locally, emit tuple_assign; otherwise bind new ones.
-        if all(nt.text != '_' and self.lookup_local(nt.text) is not None for nt in names):
+        # If all non-'_' bindings already exist (local or mutable global), emit tuple_assign; otherwise bind new ones.
+        if all_existing:
             lhs_items = []
-            for nt in names:
-                if nt.text in self.frozen_step_vars:
+            for nt, (d, is_local) in zip(names, targets):
+                if is_local and nt.text in self.frozen_step_vars:
                     nt.error('step variable %r cannot be modified inside step body' % nt.text)
-                d = self.lookup_local(nt.text)
                 lhs_items.append(Expr('var', d.type, nt, value=d))
             lhs_tup = Expr('tuple', T.tuple_type([x.type for x in lhs_items]), t, tuple(lhs_items))
             self.expect_eol()
@@ -2765,7 +2724,7 @@ class SKParser:
             self.comptime_env.append(env)
             self._hm_iter_stack.append(iter_idx)
             try:
-                blk, step_meta, step_exprs = self._parse_loop_body(in_loop=False)
+                blk, step_meta, step_exprs = self._parse_loop_body()
             finally:
                 self._hm_iter_stack.pop()
                 self.comptime_env.pop()
@@ -2904,10 +2863,50 @@ class SKParser:
             self.expect(',')
         return args
 
+    def _parse_for_bits(self, t, vtok):
+        btok = self.ident()
+        self.expect('(')
+        src = self.expr()
+        self.expect(')')
+        if self.hm is not None:
+            d = self.bind(Decl(vtok.text, T.ULONG, vtok))
+            body, _, _ = self._parse_loop_body()
+            self.scopes.pop()
+            return Stmt('for', t, (Stmt('decl', vtok, value=[d]), None, None, body))
+        if src.type.plain.kind == 'mask':
+            rty = src.type.plain.mask_repr
+            bty = T.ULLONG if rty.bits > 32 else T.UINT
+            b_init = cast(self.mask_bits_expr(src, btok), bty, explicit=True)
+        elif src.type.plain.kind == 'int':
+            is_64 = (src.type.plain.bits > 32 and not src.untyped) or (src.untyped and (const(src) or 0) > 0xffffffff)
+            bty = T.ULLONG if is_64 else T.UINT
+            b_init = cast(coerce_untyped(src, bty), bty, explicit=True)
+        else:
+            btok.error('bits() expects a mask or integer, got %s' % src.type)
+        b_decl = Decl(self._fresh('bits'), bty, btok, init=Init(btok, expr=b_init))
+        b_ref = Expr('var', bty, btok, value=b_decl)
+        ctz_fn = '__builtin_ctzll' if bty.bits == 64 else '__builtin_ctz'
+        i_init = cast(builtin_expr(ctz_fn, vtok, [b_ref]), T.ULONG, explicit=True)
+        d = self.bind(Decl(vtok.text, T.ULONG, vtok, init=Init(vtok, expr=i_init)))
+        init = Stmt('decl', btok, value=[b_decl])
+        cond = Expr('binary', T.BOOL, btok, (b_ref, Expr('int', bty, btok, value=0)), '!=')
+        one = Expr('int', bty, btok, value=1)
+        b_next = Expr('binary', bty, btok, (b_ref, Expr('binary', bty, btok, (b_ref, one), '-')), '&')
+        step = Expr('assign', bty, btok, (b_ref, b_next))
+        body, step_meta, step_exprs = self._parse_loop_body()
+        self.scopes.pop()
+        full_body = Stmt('block', vtok, (Stmt('decl', vtok, value=[d]), *body.args))
+        if step_meta is not None:
+            comb = self._combine_step_exprs(vtok, [step, *step_exprs])
+            return Stmt('for', t, (init, cond, comb, full_body), value={'step_vars': step_meta})
+        return Stmt('for', t, (init, cond, step, full_body))
+
     def parse_for(self, t):
         self.scopes.append({})
         vtok = self.ident()
         self.expect('in')
+        if self.token.text == 'bits' and self.peek().text == '(':
+            return self._parse_for_bits(t, vtok)
         lo = self.expr()
         self.expect('..')
         hi = self.expr()

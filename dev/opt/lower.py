@@ -51,7 +51,7 @@ class Lower:
         self.fn = Function(decl.name, param_ir_tys, fn_ret_ty, attrs)
         self.tuple_outs = self.fn.params[len(decl.params):] if self.tuple_ret else []
         self.block = self.fn.entry
-        self.locals, self.multi_locals, self.named_blocks, self.loops, self.saved = {}, {}, {}, [], {}
+        self.locals, self.multi_locals, self.named_blocks, self.saved = {}, {}, {}, {}
         self.no_unroll = False
         self.separate_ivs = False
         for idx, (p, v) in enumerate(zip(decl.params, self.fn.params)):
@@ -842,10 +842,7 @@ class Lower:
                 self.named_blocks.pop(name, None)
             self.block = done
         elif k == 'break':
-            target = self.named_blocks[s.value] if s.value is not None else self.loops[-1][0]
-            self.jump(target)
-        elif k == 'continue':
-            self.jump(self.loops[-1][1])
+            self.jump(self.named_blocks[s.value])
         elif k == 'asm':
             self.asm(s)
         elif k == 'pragma':
@@ -883,11 +880,9 @@ class Lower:
                 self.cond(c, loop_body, done)
             else:
                 self.jump(loop_body)
-        self.loops.append((done, latch))
         self.block = loop_body
         self.stmt(body)
         self.jump(latch)
-        self.loops.pop()
         self.block = latch
         if k == 'do':
             self.expr(step)

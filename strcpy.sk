@@ -50,16 +50,16 @@ when isa < avx2:
 
         off = a - s
 
-        loop:
+        m = block loop:
             blk = next
             a += 16
             next = load_aligned<v16>(a)
-            m = zero_mask16(next)
+            m0 = zero_mask16(next)
             store(d + off, blk)
             off += 16
 
-            if m:
-                break
+            if m0:
+                break m0
 
         nul = a + ctz(m)
 
@@ -112,38 +112,38 @@ else when W == 32:
 
             off = a - s
 
-            block last:
-                loop:
+            m = block last:
+                block aligned128 loop:
                     store(d + off, x)
                     a += 32
                     off += 32
 
                     if (usize(a) & 127) == 0:
-                        break
+                        break aligned128
 
                     x = load_aligned<v32>(a)
-                    m = zmask32(x)
+                    m0 = zmask32(x)
 
-                    if m:
-                        break last
+                    if m0:
+                        break last m0
 
                 when isa == avx2:
                     px = load_aligned<pack4>(a)
-                    m = px.min_reduce().eq(0).movemask()
+                    m0 = px.min_reduce().eq(0).movemask()
 
-                    while not m:
+                    block found while not m0:
                         py = load_aligned<pack4>(a + 128)
-                        m = py.min_reduce().eq(0).movemask()
+                        m0 = py.min_reduce().eq(0).movemask()
                         store(d + off, px)
                         a += 128
                         off += 128
 
-                        if m:
+                        if m0:
                             px = py
-                            break
+                            break found
 
                         px = load_aligned<pack4>(a + 128)
-                        m = px.min_reduce().eq(0).movemask()
+                        m0 = px.min_reduce().eq(0).movemask()
                         store(d + off, py)
                         a += 128
                         off += 128
@@ -152,29 +152,29 @@ else when W == 32:
                         mj = px[j].eq(0).movemask()
 
                         if mj:
-                            m = mj
-                            break last
+                            break last mj
 
                         store(d + off, px[j])
                         a += 32
                         off += 32
+
+                    break last m0
                 else:
                     loop:
                         p4 = load_aligned<pack4>(a)
 
                         if p4.any_zero():
                             unroll for j in 0..3:
-                                m = p4[j].zero_mask()
+                                mj = p4[j].zero_mask()
 
-                                if m:
-                                    break last
+                                if mj:
+                                    break last mj
 
                                 store(d + off, p4[j])
                                 a += 32
                                 off += 32
 
-                            m = p4[3].zero_mask()
-                            break last
+                            break last p4[3].zero_mask()
 
                         store(d + off, p4)
                         a += 128

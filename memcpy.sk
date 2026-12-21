@@ -73,7 +73,7 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
                     j = page_step
 
                     @unroll(1)
-                    do:
+                    do step sp += pack4.BYTES, dp += pack4.BYTES, j -= 1:
                         prefetcht0(sp + 256)
                         prefetcht0(sp + 4352)
 
@@ -92,10 +92,6 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
                             p1 = load<pack4>(sp + 4096)
                             stream(dp, p0)
                             stream(dp + 4096, p1)
-
-                        sp += pack4.BYTES
-                        dp += pack4.BYTES
-                        j -= 1
                     while j
 
                     sp += 4096

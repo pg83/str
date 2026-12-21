@@ -67,7 +67,7 @@ struct str_bundle:
     strcmp: fn(*u8, *u8) -> i32
     strspn: fn(*u8, *u8) -> usize
     strcspn: fn(*u8, *u8) -> usize
-    memchr: fn(*void, i32, usize) -> *mut void
+    memchr: fn(*void, i32, usize) -> ?*mut void
     strnlen: fn(*u8, usize) -> usize
     strlen_tail: fn(a: *u8, s: *u8) -> usize
     strcmp_tail: fn(a: *u8, b: *u8) -> i32
@@ -105,12 +105,12 @@ inline bit(word: u32, i: u32) -> bool:
 fn read_caches(c: *mut str_cpuid, leaf: u32):
     r: [4]u32
 
-    for sub in 0..16:
+    block done for sub in 0..16:
         cpuid(leaf, sub, r)
         ctype = r[0] & 0x1f
 
         if not ctype:
-            break
+            break done
 
         level = (r[0] >> 5) & 7
         sharing = ((r[0] >> 14) & 0xfff) + 1
@@ -137,31 +137,30 @@ fn read_caches(c: *mut str_cpuid, leaf: u32):
 
 
 fn intel_pkg_threads(max_leaf: u32) -> u32:
-    leaf = u32(0)
     r: [4]u32
 
-    if max_leaf >= 0x1f:
-        cpuid(0x1f, 0, r)
+    leaf = block:
+        if max_leaf >= 0x1f:
+            cpuid(0x1f, 0, r)
 
-        if (r[1] & 0xffff) != 0:
-            leaf = 0x1f
+            if (r[1] & 0xffff) != 0:
+                break u32(0x1f)
 
-    if not leaf and max_leaf >= 0x0b:
-        cpuid(0x0b, 0, r)
+        if max_leaf >= 0x0b:
+            cpuid(0x0b, 0, r)
 
-        if (r[1] & 0xffff) != 0:
-            leaf = 0x0b
+            if (r[1] & 0xffff) != 0:
+                break u32(0x0b)
 
-    if not leaf:
         return 0
 
     threads = u32(0)
 
-    for sub in 0..16:
+    block done for sub in 0..16:
         cpuid(leaf, sub, r)
 
         if ((r[2] >> 8) & 0xff) == 0:
-            break
+            break done
 
         t = r[1] & 0xffff
 
@@ -389,34 +388,23 @@ fn str_facts_of(c: *str_cpuid, f: *mut str_facts):
     f.l3_share_log2 = log2_kb_bytes(l3_share_kb_of(c), 20)
 
 
+const TIKHONOV_HW_MASKS: []u32 = [
+    STR_ERMS, STR_FSRM, STR_FSRS, STR_FZRM, STR_L3_INCL,
+    STR_AMD, STR_JCC, STR_ZEN5, STR_HV, STR_ECORE,
+]
+
+
 inline tikhonov_clamp(x: i32, lo: i32, hi: i32) -> i32:
-    if x < lo:
-        return lo
-
-    if x > hi:
-        return hi
-
-    return x
+    return min(max(x, lo), hi)
 
 
 inline tikhonov_flag(bits: u32, mask: u32) -> i32:
-    if bits & mask:
-        return 1
-
-    return 0
+    return select((bits & mask) != 0, 1, 0)
 
 
 fn tikhonov_hw_bits(bits: u32, b: *mut i32):
-    b[0] = tikhonov_flag(bits, u32(STR_ERMS))
-    b[1] = tikhonov_flag(bits, u32(STR_FSRM))
-    b[2] = tikhonov_flag(bits, u32(STR_FSRS))
-    b[3] = tikhonov_flag(bits, u32(STR_FZRM))
-    b[4] = tikhonov_flag(bits, u32(STR_L3_INCL))
-    b[5] = tikhonov_flag(bits, u32(STR_AMD))
-    b[6] = tikhonov_flag(bits, u32(STR_JCC))
-    b[7] = tikhonov_flag(bits, u32(STR_ZEN5))
-    b[8] = tikhonov_flag(bits, u32(STR_HV))
-    b[9] = tikhonov_flag(bits, u32(STR_ECORE))
+    for j in 0..len(TIKHONOV_HW_MASKS):
+        b[j] = tikhonov_flag(bits, TIKHONOV_HW_MASKS[j])
 
 
 @noinline
@@ -450,10 +438,7 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32):
     r: [8]i32
     r[0] = x[11]
     r[1] = x[12]
-    r[2] = 0
-
-    if ki >= 12 and ki < l3s:
-        r[2] = 4
+    r[2] = select(ki >= 12 and ki < l3s, 4, 0)
 
     r[3] = x[14]
     r[4] = x[16]
@@ -496,14 +481,14 @@ fn tikhonov_prefer_evex(f: *str_facts, w: *i16) -> bool:
 
 
 @noinline
-fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, out_cost: *mut i64) -> u32:
-    best_m = 0
-    best_c = 0
+fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32) -> (u32, i64):
+    best_m = u32(0)
+    best_c = i64(0)
     have = 0
 
-    for m in 0..n_modes:
+    for m in 0..n_modes block next:
         if not ((legal_mask >> m) & 1):
-            continue
+            break next
 
         row = m * TIKHONOV_STRIDE
         c = pref[row + b] - pref[row + a]
@@ -513,8 +498,7 @@ fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32, 
             best_c = c
             best_m = m
 
-    *out_cost = best_c
-    return best_m
+    return (best_m, best_c)
 
 
 struct tikhonov_spec:
@@ -542,30 +526,27 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
         for i in 0..n:
             tikhonov_mode_feat(f, gen_lo + i, &feat[0])
 
-            for m in 0..n_modes:
+            for m in 0..n_modes block next:
                 if not ((legal_mask >> m) & 1):
-                    continue
+                    break next
 
                 row = m * TIKHONOV_STRIDE
                 w_off = m * TIKHONOV_MODE_F
                 cost = tikhonov_dot(&weights[w_off], &feat[0], TIKHONOV_MODE_F)
                 p[row + i + 1] = p[row + i] + cost
 
-    best_tot = 0
-    m0 = tikhonov_best_seg(p, n_modes, legal_mask, 0, n, &best_tot)
+    m0, best_tot = tikhonov_best_seg(p, n_modes, legal_mask, 0, n)
     m1 = m0
     m2 = m0
     c0 = SIZE_MAX
     c1 = SIZE_MAX
 
-    for i in 1..n:
-        ca = 0
-        cb = 0
-        ma = tikhonov_best_seg(p, n_modes, legal_mask, 0, i, &ca)
-        mb = tikhonov_best_seg(p, n_modes, legal_mask, i, n, &cb)
+    for i in 1..n block next:
+        ma, ca = tikhonov_best_seg(p, n_modes, legal_mask, 0, i)
+        mb, cb = tikhonov_best_seg(p, n_modes, legal_mask, i, n)
 
         if ma == mb:
-            continue
+            break next
 
         tot = ca + cb + seg_pen
 
@@ -579,21 +560,18 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
 
     if n >= 2:
         for i in 1..(n - 1):
-            ca = 0
-            ma = tikhonov_best_seg(p, n_modes, legal_mask, 0, i, &ca)
+            ma, ca = tikhonov_best_seg(p, n_modes, legal_mask, 0, i)
 
-            for j in (i + 1)..n:
-                cb = 0
-                mb = tikhonov_best_seg(p, n_modes, legal_mask, i, j, &cb)
+            for j in (i + 1)..n block next:
+                mb, cb = tikhonov_best_seg(p, n_modes, legal_mask, i, j)
 
                 if mb == ma:
-                    continue
+                    break next
 
-                cc = 0
-                mc = tikhonov_best_seg(p, n_modes, legal_mask, j, n, &cc)
+                mc, cc = tikhonov_best_seg(p, n_modes, legal_mask, j, n)
 
                 if mc == mb:
-                    continue
+                    break next
 
                 tot = ca + cb + cc + 2 * seg_pen
 
@@ -635,13 +613,15 @@ fn core_kind_slow() -> u8:
 
 inline is_ecore_now() -> bool:
     id = rdpid() & 0xfff
-    k = u8(0)
 
-    likely if id < 256:
-        k = str_core_kind[id]
+    k = block:
+        likely if id < 256:
+            v = str_core_kind[id]
 
-    unlikely if k == 0:
-        k = core_kind_slow()
+            likely if v != 0:
+                break v
+
+        break core_kind_slow()
 
     return k == 2
 
@@ -681,7 +661,7 @@ fn cmp_hybrid(a: *u8, b: *u8, n: usize) -> i32:
     return call_regime(&str_table_p.cmp[0], &str_table_p.cmp_cut[0], a, b, n)
 
 
-fn chr_hybrid(s: *u8, c: u8, n: usize) -> *mut void:
+fn chr_hybrid(s: *u8, c: u8, n: usize) -> ?*mut void:
     if is_ecore_now():
         return call_regime(&str_table_e.chr[0], &str_table_e.chr_cut[0], s, c, n)
 
@@ -736,18 +716,17 @@ fn str_dispatch():
     else:
         str_build_table(&chosen_cfg.table, &f, b)
 
-    if (f.bits & u32(STR_AVX512 | STR_ZMM)) == u32(STR_AVX512 | STR_ZMM):
-        memmem_fn = memmem_scan_evex512
-        strstr_fn = strstr_scan_evex512
-    else if (f.bits & u32(STR_AVX512)) != 0:
-        memmem_fn = memmem_scan_evex
-        strstr_fn = strstr_scan_evex
-    else if (f.bits & u32(STR_AVX2)) != 0:
-        memmem_fn = memmem_scan_avx2
-        strstr_fn = strstr_scan_avx2
-    else:
-        memmem_fn = memmem_scan_sse2
-        strstr_fn = strstr_scan_sse2
+    memmem_fn, strstr_fn = block:
+        if (f.bits & u32(STR_AVX512 | STR_ZMM)) == u32(STR_AVX512 | STR_ZMM):
+            break (memmem_scan_evex512, strstr_scan_evex512)
+
+        if (f.bits & u32(STR_AVX512)) != 0:
+            break (memmem_scan_evex, strstr_scan_evex)
+
+        if (f.bits & u32(STR_AVX2)) != 0:
+            break (memmem_scan_avx2, strstr_scan_avx2)
+
+        break (memmem_scan_sse2, strstr_scan_sse2)
 
     str_table = chosen_cfg.table
     chosen_ready = 1

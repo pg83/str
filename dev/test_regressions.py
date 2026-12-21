@@ -2043,8 +2043,8 @@ fn blk_nested(p: *u8, a: bool, b: bool) -> u32:
             ('implicit_tail_rejected', 'fn f(c: bool) -> i32:\n    x = block:\n        if c:\n            break 1\n        2\n    return x\n', 'must exit via break or diverge'),
             ('empty_when_block', 'fn f() -> i32:\n    x = block when isa == sse2:\n        break 1\n    return x\n', 'must exit via break or diverge'),
             ('no_break_all_return', 'fn f() -> i32:\n    x = block:\n        return 1\n    return x\n', 'must break with a value on at least one path'),
-            ('loop_bare_break_not_diverging', 'fn f(c: bool) -> i32:\n    x = block:\n        loop:\n            if c:\n                break\n    return x\n', 'must exit via break or diverge'),
-            ('unlabeled_break_in_loop', 'fn f(c: bool) -> i32:\n    x = block:\n        while c:\n            break 1\n        break 0\n    return x\n', 'unlabeled break with value inside a loop'),
+            ('bare_break_rejected', 'fn f(c: bool) -> i32:\n    loop:\n        if c:\n            break\n    return 0\n', 'break requires a block label or value'),
+            ('continue_removed', 'fn f(n: u32) -> u32:\n    for i in 0..n:\n        if i == 1:\n            continue\n    return 0\n', 'undeclared identifier continue'),
             ('void_break', 'fn g():\n    return\nfn f() -> i32:\n    x = block:\n        break g()\n    return x\n', 'yield a value'),
             ('assign_break', 'fn f() -> i32:\n    y = 0\n    x = block:\n        break y = 1\n    return x\n', 'cannot end with an assignment'),
             ('branch_type_mismatch', 'fn f(p: *u8, c: bool) -> u32:\n    where in_page(p, 32):\n        x = block:\n            if c:\n                break load<v16>(p)\n            break load<v32>(p)\n        return x.movemask()\n', 'cannot unify v128 with v256'),
@@ -2108,12 +2108,12 @@ export fn my_fn(x: u32) -> u32:
     b: u8 = 1
     acc |= b
     cnt: u32 = u32(n)
-    while cnt > 0:
+    block done while cnt > 0:
         v = load_aligned<v16>(a)
         a += 16
         cnt -= 1
         if v.movemask():
-            break
+            break done
     return acc
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -2180,8 +2180,11 @@ export fn my_fn(x: u32) -> u32:
                 with self.assertRaisesRegex(opt_source.Error, pat):
                     opt_lang.parse_file(p, isa='sse2')
 
-        # 4. Positive named block tests (statement, value-yielding, tuple-yielding, caps join preserving alignment).
-        blk_ok_src = align_helper + """fn blk_val(s: *u8, c: bool) -> u32:
+        # 4. Positive named block, value-loop, outer/inner loop block, bits() iteration, and global tuple assign tests.
+        blk_ok_src = align_helper + """var g_a: u32
+var g_b: u32
+
+fn blk_val(s: *u8, c: bool) -> u32:
     p = block pick:
         if c:
             break pick align_down(s, 16)
@@ -2193,13 +2196,43 @@ fn blk_tup(x: u32, y: u32) -> u32:
         if x > y:
             break pair (x, y)
         break pair (y, x)
-    return a - b
+    g_a, g_b = block:
+        if a > 0:
+            break (b, a)
+        break (a, b)
+    g_a, g_b = (g_b, g_a)
+    return g_a - g_b
+
+fn blk_loops_and_bits(s: *u8, m32: u32, m64: u64) -> usize:
+    acc = usize(0)
+    block done for i in bits(m32) block next:
+        if i == 1:
+            break next
+        if i > 10:
+            break done
+        acc += i
+    for j in bits(m64):
+        acc += j
+    v = load_aligned<v16>(align_down(s, 16))
+    for k in bits(v == 0):
+        acc += k
+    res = block loop:
+        acc += 1
+        if acc >= 4:
+            break acc
+    return res
 """
-        with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / 'blk_ok.sk'
-            p.write_text(blk_ok_src)
-            tu = opt_lang.parse_file(p, isa='sse2')
-            self.assertEqual(len([d for d in tu.functions if 'blk_val' in d.name or 'blk_tup' in d.name]), 2)
+        from opt import codegen, module as opt_module, pipeline
+        for isa in ('sse2', 'avx2', 'evex', 'evex512'):
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / 'blk_ok.sk'
+                p.write_text(blk_ok_src)
+                m = opt_module.Module(p, isa, {}, includes=[], unit='blk_ok')
+                pipeline.optimize(m)
+                fns = [f for f in m.functions.values() if any(k in f.name for k in ('blk_val', 'blk_tup', 'blk_loops_and_bits'))]
+                self.assertEqual(len(fns), 3)
+                for f in fns:
+                    codegen.compile_function(f, isa)
 
     def test_rdpid_and_ecore_encoding(self):
         import encode

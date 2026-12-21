@@ -1,7 +1,7 @@
 # memchr, chr size-class kernels, and shared bounded byte-scan helper across all ISAs.
 
 
-spec memchr(p: *void, c: i32, n: usize) -> *mut void:
+spec memchr(p: *void, c: i32, n: usize) -> ?*mut void:
     s: *u8 = p
     target = u8(c)
     i = 0
@@ -15,7 +15,7 @@ spec memchr(p: *void, c: i32, n: usize) -> *mut void:
     return null
 
 
-inline simd_found_before(r: *u8, end: *u8) -> *mut void:
+inline simd_found_before(r: *u8, end: *u8) -> ?*mut void:
     return select(r < end, (*mut void)(r), null)
 
 
@@ -116,15 +116,12 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
             rem = n - (a - s)
             steps = 128 / W
 
-            for k in 0..steps:
+            for k in 0..steps step a += W, rem -= W:
                 if i = first(load_aligned(a) == v):
                     return select(i < rem, (*mut void)(a + i), null)
 
                 if rem <= W:
                     return null
-
-                a += W
-                rem -= W
 
             return call_regime(str_table.chr, str_table.chr_cut, a - 32, c, rem + 32)
         else:
@@ -149,7 +146,7 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
 
 when isa < avx2:
     @kernel(chr, 4..63)
-    fn chr_loop(s: *u8[n_in], c: u8, n_in: usize) -> *mut void:
+    fn chr_loop(s: *u8[n_in], c: u8, n_in: usize) -> ?*mut void:
         n = min(n_in, PTRDIFF_MAX)
         v = splat(i8(c))
         end = s + n
@@ -177,12 +174,12 @@ when isa < avx2:
         return null
 else:
     @kernel(chr, 4..63)
-    fn chr_loop(s: *u8[n_in], c: u8, n_in: usize) -> *mut void:
+    fn chr_loop(s: *u8[n_in], c: u8, n_in: usize) -> ?*mut void:
         n = min(n_in, PTRDIFF_MAX)
         v = splat(i8(c))
         end = s + n
 
-        when isa == avx2:
+        when W == 32:
             a0 = align_down(s + 32, 32)
 
             unroll for j in 0..4:
@@ -196,50 +193,38 @@ else:
 
             a = align_down(a0 + 128, 128)
 
-            while a < end step a += 128:
-                e = load_aligned<pack4>(a).eq(v)
+            when isa == avx2:
+                while a < end step a += 128:
+                    e = load_aligned<pack4>(a).eq(v)
 
-                if e.or_reduce().movemask():
-                    unroll for j in 0..3:
-                        mj = e[j].movemask()
+                    if e.or_reduce().movemask():
+                        unroll for j in 0..3:
+                            mj = e[j].movemask()
 
-                        if mj:
-                            return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
+                            if mj:
+                                return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
 
-                    return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
-        else when isa == evex:
-            a0 = align_down(s + 32, 32)
+                        return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
+            else:
+                if (usize(a) & 255) != 0 and a < end:
+                    x = load_aligned<pack4>(a) ^ v
 
-            unroll for j in 0..4:
-                p = a0 + j * 32
-
-                if p >= end:
-                    return null
-
-                if i = first(load_aligned(p) == v):
-                    return simd_found_before(p + i, end)
-
-            a = align_down(a0 + 128, 128)
-
-            if (usize(a) & 255) != 0 and a < end:
-                x = load_aligned<pack4>(a) ^ v
-
-                if i = first(x == 0):
-                    return simd_found_before(a + i, end)
-
-                a += 128
-
-            while a < end step a += 256:
-                x0 = load_aligned<pack4>(a) ^ v
-                x1 = load_aligned<pack4>(a + 128) ^ v
-                m = x0.min_reduce().min_u8(x1.min_reduce())
-
-                unlikely if (m == 0).any():
-                    if i = first(x0 == 0):
+                    if i = first(x == 0):
                         return simd_found_before(a + i, end)
 
-                    if i = first(x1 == 0):
-                        return simd_found_before(a + 128 + i, end)
+                    a += 128
+
+                while a < end step a += 256:
+                    x0 = load_aligned<pack4>(a) ^ v
+                    x1 = load_aligned<pack4>(a + 128) ^ v
+                    m = x0.min_reduce().min_u8(x1.min_reduce())
+
+                    unlikely if (m == 0).any():
+                        if i = first(x0 == 0):
+                            return simd_found_before(a + i, end)
+
+                        if i = first(x1 == 0):
+                            return simd_found_before(a + 128 + i, end)
         else:
             from = align_down(s + 32, 16)
             a0 = align_down(from, W)
@@ -267,10 +252,10 @@ else:
         return null
 
 
-kernel memchr(p: *void, c: i32, n: usize) -> *mut void:
-    return find_byte_bounded<*mut void, true>(p, u8(c), n)
+kernel memchr(p: *void, c: i32, n: usize) -> ?*mut void:
+    return find_byte_bounded<?*mut void, true>(p, u8(c), n)
 
 
 @export_c(str_memchr)
-fn str_memchr(s: *void, c: i32, n: usize) -> *mut void:
+fn str_memchr(s: *void, c: i32, n: usize) -> ?*mut void:
     tail str_table.memchr(s, c, n)
