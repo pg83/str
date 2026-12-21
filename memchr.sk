@@ -206,6 +206,39 @@ else:
                             return simd_found_before(a + (j * 32 + usize(ctz(mj))), end)
 
                     return simd_found_before(a + (96 + usize(ctz(e[3].movemask()))), end)
+        else when isa == evex:
+            a0 = align_down(s + 32, 32)
+
+            unroll for j in 0..4:
+                p = a0 + j * 32
+
+                if p >= end:
+                    return null
+
+                if i = first(load_aligned(p) == v):
+                    return simd_found_before(p + i, end)
+
+            a = align_down(a0 + 128, 128)
+
+            if (usize(a) & 255) != 0 and a < end:
+                x = load_aligned<pack4>(a) ^ v
+
+                if i = first(x == 0):
+                    return simd_found_before(a + i, end)
+
+                a += 128
+
+            while a < end step a += 256:
+                x0 = load_aligned<pack4>(a) ^ v
+                x1 = load_aligned<pack4>(a + 128) ^ v
+                m = x0.min_reduce().min_u8(x1.min_reduce())
+
+                unlikely if (m == 0).any():
+                    if i = first(x0 == 0):
+                        return simd_found_before(a + i, end)
+
+                    if i = first(x1 == 0):
+                        return simd_found_before(a + 128 + i, end)
         else:
             from = align_down(s + 32, 16)
             a0 = align_down(from, W)
@@ -213,11 +246,16 @@ else:
             if i = first((load_aligned(a0) == v).clear_low(from - a0)):
                 return simd_found_before(a0 + i, end)
 
-            a = a0 + W
+            unroll for j in 1..4:
+                p = a0 + j * W
 
-            while (usize(a) & (4 * W - 1)) != 0 and a < end step a += W:
-                if i = first(load_aligned(a) == v):
-                    return simd_found_before(a + i, end)
+                if p >= end:
+                    return null
+
+                if i = first(load_aligned(p) == v):
+                    return simd_found_before(p + i, end)
+
+            a = align_down(a0 + 4 * W, 4 * W)
 
             while a < end step a += 4 * W:
                 x = load_aligned<pack4>(a) ^ v

@@ -798,7 +798,13 @@ class LabTest(unittest.TestCase):
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('l1d_kb',))), 'missing required')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_meta=('code_sig',))), 'missing required')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'code_sig': '0' * 64})), 'inconsistent code_sig')
-        check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'ours_sig': '0' * 64})), 'stale/mismatched ours_sig')
+        # A different aggregate ours_sig (e.g. an unrelated EVEX kernel changed) is allowed
+        # as long as code_sig matches combine(ours_sig, glibc_sig) and every used K hash matches.
+        alt_ours = '0' * 64
+        check_ok(render_run(meta_overrides={
+            'ours_sig': alt_ours,
+            'code_sig': sigs_mod.combine_code_sig(alt_ours, gl_sig),
+        }))
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(drop_ksigs=('copy_no_loop_avx2',))), 'missing K kernel hash')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(bad_ksig=('copy_no_loop_avx2', '0' * 64))), 'stale/mismatched kernel ASM hash.*copy_no_loop_avx2')
         check_fail(lambda p: (p / 'test-host.txt').write_text(render_run(meta_overrides={'format_ver': '1'})), 'incompatible format_ver')

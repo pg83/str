@@ -1119,10 +1119,8 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
             errors.append('%s: inconsistent code_sig %s (expected combine(ours_sig, glibc_sig)=%s)' % (
                 tag, run.meta['code_sig'][:16], exp_combined[:16],
             ))
-        if run.meta['ours_sig'] != want_sigs['ours_sig']:
-            errors.append('%s: stale/mismatched ours_sig %s (current repo is %s)' % (
-                tag, run.meta['ours_sig'][:16], want_sigs['ours_sig'][:16],
-            ))
+        # Per-kernel ASM hashes (K lines below) verify every kernel actually measured on this CPU,
+        # so edits confined to one ISA (e.g. EVEX) do not invalidate untouched SSE2/AVX2 host runs.
         if want_sigs.get('glibc_sig') and run.meta['glibc_sig'] != want_sigs['glibc_sig']:
             errors.append('%s: stale/mismatched glibc_sig %s (current sysroot is %s)' % (
                 tag, run.meta['glibc_sig'][:16], want_sigs['glibc_sig'][:16],
