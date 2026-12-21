@@ -21,6 +21,7 @@ enum:
     TIKHONOV_K_HI = 24
     TIKHONOV_EVEX_BAR = 82
     TIKHONOV_STRIDE = 24
+    TIKHONOV_REP_MIN_NOFSRM = 13
 
 
 struct str_cpuid:
@@ -502,6 +503,8 @@ fn tikhonov_best_seg(pref: *i64, n_modes: u32, legal_mask: u32, a: u32, b: u32) 
 struct tikhonov_spec:
     gen_lo: u32
     n_modes: u32
+    nt_mask: u32
+    rep_mask: u32
     seg_pen: i64
     weights: *i16
 
@@ -510,8 +513,12 @@ struct tikhonov_spec:
 fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, out_modes: *mut u32, out_cuts: *mut usize):
     gen_lo = spec.gen_lo
     n_modes = spec.n_modes
+    nt_mask = spec.nt_mask
+    rep_mask = spec.rep_mask
     weights = spec.weights
     seg_pen = spec.seg_pen
+    has_fsrm = (f.bits & u32(STR_FSRM)) != 0
+    l3s = f.l3_share_log2
     n = u32(TIKHONOV_K_HI) - gen_lo
     pref: [120]i64
     feat: [103]i32
@@ -522,7 +529,8 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
             p[m * TIKHONOV_STRIDE] = 0
 
         for i in 0..n:
-            tikhonov_mode_feat(f, gen_lo + i, &feat[0])
+            k = gen_lo + i
+            tikhonov_mode_feat(f, k, &feat[0])
 
             for m in 0..n_modes block next:
                 if not ((legal_mask >> m) & 1):
@@ -530,7 +538,15 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
 
                 row = m * TIKHONOV_STRIDE
                 w_off = m * TIKHONOV_MODE_F
-                cost = tikhonov_dot(&weights[w_off], &feat[0], TIKHONOV_MODE_F)
+                forbid_nt = ((nt_mask >> m) & 1) != 0 and k <= l3s
+                forbid_rep = ((rep_mask >> m) & 1) != 0 and not has_fsrm and k < u32(TIKHONOV_REP_MIN_NOFSRM)
+
+                cost = block:
+                    if forbid_nt or forbid_rep:
+                        break i64(1) << 40
+
+                    break tikhonov_dot(&weights[w_off], &feat[0], TIKHONOV_MODE_F)
+
                 p[row + i + 1] = p[row + i] + cost
 
     m0, best_tot = tikhonov_best_seg(p, n_modes, legal_mask, 0, n)

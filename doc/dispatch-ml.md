@@ -46,12 +46,13 @@ For each of the 6 large-buffer families (`copy_no`, `copy_of`, `copy_ob`, `fill`
 ### Training Time (`dev/rules.py`)
 1. From the 46-CPU fleet WLS estimates, we form relative log-time cost targets for every legal mode (`loop`, `rep`, `nt`, `nt2`) at every size class `k = 9..23`.
 2. We fit a **Tikhonov-regularized linear model** (`L2` ridge penalty `alpha_mode = 10.0`) over **103 engineered features** (hardware bits, size-class indicators `k`, cache-relative distances `k - l2_log2` / `k - l3_share_log2`, and pairwise interactions), plus a separate **11-feature EVEX 256b vs 512b width selector** (`alpha_evex = 0.5`).
-3. To avoid noisy thrashing between modes at adjacent size classes, each regime transition pays a complexity penalty `seg_pen`, **automatically chosen per family by leave-one-architecture-out cross-validation (LOAO-CV)** (`copy_no=4.0%`, `copy_of=1.0%`, `copy_ob=2.5%`, `fill=4.0%`, `cmp=4.0%`, `chr=4.0%`).
-4. All weights are quantized to signed 16-bit integers (`i16`, fixed-point scale `4096`) and emitted into [`dev/configs.sk`](../dev/configs.sk) (~46 KiB of `.sk` source → **~3.4 KiB of `.rodata`** in the final ELF).
+3. To avoid noisy thrashing between modes at adjacent size classes, each regime transition pays a complexity penalty `seg_pen`, **automatically chosen per family by leave-one-architecture-out cross-validation (LOAO-CV)** (`copy_no=4.0%`, `copy_of=1.0%`, `copy_ob=1.0%`, `fill=1.0%`, `cmp=4.0%`, `chr=4.0%`).
+4. Mode regressions are trained only on physically legal `(mode, k)` cells: non-temporal modes (`nt`, `nt2`) exclude `k <= l3_share_log2`, and `rep` excludes `k < 13` (`< 8 KiB`) when `FSRM` is absent.
+5. All weights are quantized to signed 16-bit integers (`i16`, fixed-point scale `4096`) and emitted into [`dev/configs.sk`](../dev/configs.sk) (~46 KiB of `.sk` source -> **~3.4 KiB of `.rodata`** in the final ELF).
 
 ### Runtime (`dispatch.sk`, Once at Startup)
 1. `str_pick_bundle()` selects one of 7 ISA bundles (`base`, `sse42`, `avx2`, `avx2_jcc`, `evex`, `evex_jcc`, `evex512`).
-2. For each family, `tikhonov_solve_regimes()` evaluates `dot(w_i16, feat)` in pure integer math for `k = gen_lo..23`, builds prefix sums, and runs exact `O(n^2)` dynamic programming (`n <= 15`) to pick the globally optimal `<= 3`-regime partition `(m0, m1, m2, c0, c1)`.
+2. For each family, `tikhonov_solve_regimes()` evaluates `dot(w_i16, feat)` in pure integer math for `k = gen_lo..23`, enforces two hard physical guardrails structurally (a `1 << 40` penalty forbids `nt`/`nt2` at `k <= l3_share_log2` so unseen CPUs can never enter non-temporal stores while the buffer fits in per-thread L3, and forbids `rep` at `k < 13` when `FSRM` is absent), builds prefix sums, and runs exact `O(n^2)` dynamic programming (`n <= 15`) to pick the globally optimal `<= 3`-regime partition `(m0, m1, m2, c0, c1)`.
 3. Total dispatch table size: **408 bytes** (`str_table`).
 4. **Exact bit-for-bit parity check:** `dev/lab/check_dispatch.py` compiles the actual machine-code `str_dispatch` and tests it against the Python reference model across **3,780 synthetic CPU + cache combinations**, asserting identical pointers and exact boundary cutoffs at every `k = 9..63`.
 
@@ -102,7 +103,7 @@ To prove the model is not memorizing our fleet, we hold out **every machine shar
 
 **Overall LOAO-CV across 46 hosts / 29 microarchitectures:**
 - **Scalar slots (`<= 512B` + derived):** mean regret **`0.57%`**
-- **Large size classes (`k = 9..23`):** mean regret **`1.81%`** (`max = 5.94%` on `Gold 6148` when all `6/55` Skylake/Cascade Lake Xeons are held out)
+- **Large size classes (`k = 9..23`):** mean regret **`1.64%`** (`max = 4.90%` on `EPYC 9654` KVM when all `19/11` Zen 4 VMs are held out; `Gold 6148` dropped from `5.94%` to `3.32%` with the physical `nt`/`rep` guardrails)
 
 Selected unseen architectures held completely out of training:
 
@@ -110,21 +111,21 @@ Selected unseen architectures held completely out of training:
 |---|---|---:|---:|
 | AMD Zen 3 VM (`19/1`) | EPYC 7763 | 0.03% | **0.04%** |
 | Intel Granite Rapids (`6/ad`) | Xeon 6975P-C | 0.22% | **0.17%** |
-| AMD Zen 2 (`17/71`) | Ryzen 5 3600 | 0.72% | **0.28%** |
-| Intel Sandy Bridge (`6/2a`) | Core i5-2400 | 0.32% | **0.35%** |
-| Intel Coffee Lake (`6/9e`) | Core i7-8700 | 0.55% | **0.38%** |
+| Intel Coffee Lake (`6/9e`) | Core i7-8700 | 0.55% | **0.21%** |
+| AMD Zen 2 (`17/71`) | Ryzen 5 3600 | 0.72% | **0.35%** |
+| Intel Raptor Lake P-core (`6/b7`) | Core i7-14700-p | 1.00% | **0.36%** |
 | Intel Haswell (`6/3c`) | Core i5-4590 | 0.16% | **0.44%** |
-| Intel Arrow Lake E-core (`6/c6`) | Core Ultra 5 225F-e | 0.12% | **0.45%** |
-| Intel Raptor Lake P-core (`6/b7`) | Core i7-14700-p | 1.00% | **0.48%** |
-| Intel Ivy Bridge (`6/3a`) | Core i5-3470 | 0.01% | **0.51%** |
 | Intel Ice Lake VM (`6/6a`) | Xeon Platinum 8370C | 0.29% | **0.56%** |
-| Intel Broadwell-EP (`6/4f`) | Xeon E5-2696 v4 | 0.74% | **0.64%** |
-| AMD K10 pure SSE2 (`10/a`) | Phenom II X6 1045T | 0.00% | **0.71%** |
-| Intel Alder Lake (`6/97`) | Core i5-12400F | 0.64% | **1.31%** |
-| Intel Rocket Lake (`6/a7`) | Core i7-11700K | 1.55% | **1.53%** |
-| AMD Zen+ (`17/8`) | Ryzen 5 1600 | 1.50% | **1.60%** |
+| Intel Alder Lake (`6/97`) | Core i5-12400F | 0.64% | **0.58%** |
+| Intel Arrow Lake E-core (`6/c6`) | Core Ultra 5 225F-e | 0.12% | **0.58%** |
+| Intel Sandy Bridge (`6/2a`) | Core i5-2400 | 0.32% | **0.65%** |
+| AMD K10 pure SSE2 (`10/a`) | Phenom II X6 1045T | 0.00% | **0.74%** |
+| Intel Ivy Bridge (`6/3a`) | Core i5-3470 | 0.01% | **0.79%** |
+| Intel Broadwell-EP (`6/4f`) | Xeon E5-2696 v4 | 0.74% | **0.95%** |
+| AMD Zen+ (`17/8`) | Ryzen 5 1600 | 1.50% | **1.38%** |
+| Intel Rocket Lake (`6/a7`) | Core i7-11700K | 1.55% | **1.39%** |
+| Intel Arrow Lake P-core (`6/c6`) | Core Ultra 5 225F-p | 0.14% | **1.77%** |
 | Intel Tiger Lake (`6/8d`) | Core i7-11800H | 1.90% | **1.82%** |
-| Intel Arrow Lake P-core (`6/c6`) | Core Ultra 5 225F-p | 0.14% | **1.89%** |
 | AMD Zen 5 desktop (`1a/44`) | Ryzen 7 9700X | 0.70% | **2.39%** |
 
 Even 15-year-old pure-SSE2 K10 (`0.71%`), Sandy Bridge (`0.35%`), Ivy Bridge (`0.51%`), and recent Arrow Lake / Granite Rapids / Zen 5 generalize directly from hardware facts, without a single hardcoded CPU model check.

@@ -1105,12 +1105,34 @@ class LabTest(unittest.TestCase):
         )
         fns_erms, cuts_erms = fm.predict_regimes(hosts['bdw1'])
         self.assertEqual(fns_erms, ['fill_loop_avx2', 'fill_rep', 'fill_nt_avx2'])
-        self.assertEqual(cuts_erms, [1 << 18, 1 << 20])
+        self.assertEqual(cuts_erms, [1 << 18, 1 << 21])
         no_erms = dict(hosts['bdw1'], bits=frozenset({'SSE42', 'AVX2'}))
         fns_no, cuts_no = fm.predict_regimes(no_erms)
         self.assertEqual(fns_no, ['fill_loop_avx2', 'fill_nt_avx2', 'fill_nt_avx2'])
-        self.assertEqual(cuts_no[0], 1 << 20)
+        self.assertEqual(cuts_no[0], 1 << 21)
         self.assertEqual(cuts_no[1], (1 << 64) - 1)
+        # Physical guardrails must block NT at k <= l3_share_log2 and rep at k < 13 without FSRM,
+        # even under extreme adversarial weights.
+        w_adv_loop = [32767] + [0] * (rules.TIKHONOV_MODE_F - 1)
+        w_adv_rep = [-32767] + [0] * (rules.TIKHONOV_MODE_F - 1)
+        w_adv_nt = [-32767] + [0] * (rules.TIKHONOV_MODE_F - 1)
+        adv_fm = rules.TikhonovFamilyModel(
+            'fill', 9,
+            ['fill_loop_avx2', 'fill_rep', 'fill_nt_avx2'],
+            ['loop', 'rep', 'nt'],
+            [w_adv_loop, w_adv_rep, w_adv_nt],
+            {},
+            rules.TIKHONOV_SEG_PEN,
+            {'fill_loop_avx2': frozenset({'SSE42', 'AVX2'}), 'fill_rep': frozenset(), 'fill_nt_avx2': frozenset({'SSE42', 'AVX2'})},
+        )
+        fns_adv, cuts_adv = adv_fm.predict_regimes(hosts['bdw1'])
+        self.assertEqual(fns_adv[0], 'fill_loop_avx2')
+        self.assertGreaterEqual(cuts_adv[0], 1 << rules.TIKHONOV_REP_MIN_NOFSRM)
+        self.assertNotIn('fill_nt_avx2', (adv_fm.predict(hosts['bdw1'], k) for k in range(9, 21)))
+        # With FSRM, rep is permitted at small k, while NT stays blocked at k <= l3_share_log2.
+        fsrm_host = dict(hosts['bdw1'], bits=hosts['bdw1']['bits'] | {'FSRM'})
+        self.assertEqual(adv_fm.predict(fsrm_host, 9), 'fill_rep')
+        self.assertNotIn('fill_nt_avx2', (adv_fm.predict(fsrm_host, k) for k in range(9, 21)))
         # AVX512 hard legal_mask gate on w512 mode.
         cmp_fm = rules.TikhonovFamilyModel(
             'cmp', 7, ['cmp_loop_avx2', 'cmp_loop_evex512'], ['w256', 'w512'],

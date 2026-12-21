@@ -111,6 +111,8 @@ TIKHONOV_PARAM_BAR = 82        # 0.005 * SCALE * FEAT_SCALE (default setting mar
 TIKHONOV_SEG_PEN = 410         # 0.025 * SCALE * FEAT_SCALE (default fallback when <3 architectures)
 TIKHONOV_SEG_PEN_GRID = (164, 328, 410, 655)  # 1%, 2%, 2.5%, 4% LOAO-CV grid (bounded so 2*seg_pen never blocks real 3-regime middle segments)
 TIKHONOV_SEG_PEN_TIE_EPS = 1e-5  # 0.001% tie-break preferring larger seg_pen (fewer regime switches)
+TIKHONOV_FORBID = 1 << 40      # hard structural penalty for physically forbidden (mode, k) cells
+TIKHONOV_REP_MIN_NOFSRM = 13   # rep movsb/stosb requires >= 8 KiB when FSRM is absent
 
 # Tikhonov regularization strengths alpha (diagonal D = diag(alpha_int, alpha_slope, ...)).
 TIKHONOV_ALPHA_MODE = 10.0
@@ -529,17 +531,30 @@ def tikhonov_dot(w_i16, x_int):
     return sum(w * x for w, x in zip(w_i16, x_int))
 
 
+def tikhonov_mode_forbidden(mode, host, k):
+    """Hard physical guardrails: no NT inside per-thread L3 share, no small-k rep without FSRM."""
+    if mode in ('nt', 'nt2') and k <= host['l3_share_log2']:
+        return True
+    if mode == 'rep' and 'FSRM' not in host['bits'] and k < TIKHONOV_REP_MIN_NOFSRM:
+        return True
+    return False
+
+
 def tikhonov_solve_regimes_int(gen_lo, modes, legal_mask, weights_by_mode, seg_pen, host):
     """Exact <=3-regime solver over [gen_lo..TIKHONOV_K_HI) (bit-for-bit parity with tikhonov_solve_regimes in dispatch.sk)."""
     n_modes = len(modes)
     n = TIKHONOV_K_HI - gen_lo
     pref = [[0] * (n + 1) for _ in range(n_modes)]
     for i in range(n):
-        feat = tikhonov_mode_feat(host, gen_lo + i)
+        k = gen_lo + i
+        feat = tikhonov_mode_feat(host, k)
         for m in range(n_modes):
             if not ((legal_mask >> m) & 1):
                 continue
-            cost = tikhonov_dot(weights_by_mode[m], feat)
+            if tikhonov_mode_forbidden(modes[m], host, k):
+                cost = TIKHONOV_FORBID
+            else:
+                cost = tikhonov_dot(weights_by_mode[m], feat)
             pref[m][i + 1] = pref[m][i] + cost
 
     def best_seg(a, b):
@@ -740,6 +755,8 @@ def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_
                 if sum(1 for x in modes if MODE_NEEDS[x] <= mbits) < 2:
                     continue
                 for k in ks:
+                    if tikhonov_mode_forbidden(md, hosts[m], k):
+                        continue
                     row = wls[m].get('%s.%d' % (fam, k), {})
                     mcands = [c for c in gcands if kernel_mode(fam, c) == md and c in row and needs.get(c, frozenset()) <= mbits]
                     if not mcands:
@@ -1565,10 +1582,12 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         fty = FAMILY_TYPE[fam]
         if len(fmodel.modes) > 1:
             flat_w = [v for row in fmodel.mode_weights for v in row]
+            nt_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md in ('nt', 'nt2'))
+            rep_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md == 'rep')
             text += _fmt_i16_array('tikhonov_%s_w' % fam, flat_w) + [
                 '',
-                'const tikhonov_%s_spec: tikhonov_spec = {%d, %d, %d, &tikhonov_%s_w[0]}' % (
-                    fam, fmodel.gen_lo, len(fmodel.modes), fmodel.seg_pen, fam,
+                'const tikhonov_%s_spec: tikhonov_spec = {%d, %d, %d, %d, %d, &tikhonov_%s_w[0]}' % (
+                    fam, fmodel.gen_lo, len(fmodel.modes), nt_mask, rep_mask, fmodel.seg_pen, fam,
                 ),
                 '',
             ]
