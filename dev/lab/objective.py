@@ -532,6 +532,8 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
             bits.add('FZRM')
         if l3_incl:
             bits.add('L3_INCL')
+        if meta.get('vendor') == '0x756e6547:0x49656e69:0x6c65746e':
+            bits.add('INTEL')
         l3_share_kb = l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1)
         fam = (eax1 >> 8) & 0xf
         if fam == 0xf:

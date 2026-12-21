@@ -1037,7 +1037,7 @@ class LabTest(unittest.TestCase):
             Ey = [0.04 if tag in h['bits'] else -0.06 for h in hmap.values()]
             ebeta = rules.tikhonov_fit(EX, Ey, [1.0] * len(EX), rules.TIKHONOV_ALPHA_EVEX, penalize_intercept=False)
             fm = rules.TikhonovFamilyModel(
-                'copy_no', 9, z_cands, ['loop'], [[0] * rules.TIKHONOV_MODE_F],
+                'copy_no', 9, z_cands, ['loop'], [[0] * rules.TIKHONOV_INTEL_F],
                 {'loop': rules.quantize_i16(ebeta)}, rules.TIKHONOV_SEG_PEN, z_needs,
             )
             self.assertEqual(fm.predict(hmap[y_key], 12), 'copy_no_loop_evex')
@@ -1074,20 +1074,20 @@ class LabTest(unittest.TestCase):
         self.assertEqual(mod['scalar']['memcpy'].predict(hosts['zen4']), 'memcpy_evex512')
 
         # 2. Exact 3-regime solver finds clean 3-segment partition and respects ERMS Tikhonov weights + ISA legal masks.
-        w_loop = [0] * rules.TIKHONOV_MODE_F
-        w_rep = [0] * rules.TIKHONOV_MODE_F
-        w_nt = [0] * rules.TIKHONOV_MODE_F
-        # Indices in feature vector: 0=const, 1..H=HW bits, sb+0=s_small, sb+3=s_l2, sb+5=s_l3, sb+8=s_l3t.
-        sb = 1 + len(rules.TIKHONOV_HW_BITS)
-        erms_idx = 1 + rules.TIKHONOV_HW_BITS.index('ERMS')
+        w_loop = [0] * rules.TIKHONOV_INTEL_F
+        w_rep = [0] * rules.TIKHONOV_INTEL_F
+        w_nt = [0] * rules.TIKHONOV_INTEL_F
+        # Indices in Intel feature vector: 0=const, 1..5=INTEL_BITS, sb+0=s_small, sb+2=s_l2, sb+3=s_l3, sb+7=s_l3t.
+        sb = 1 + len(rules.TIKHONOV_INTEL_BITS)
+        erms_idx = 1 + rules.TIKHONOV_INTEL_BITS.index('ERMS')
         w_loop[0] = 1500
         w_loop[sb + 0] = -1500
         w_rep[0] = 6000
         w_rep[erms_idx] = -4000
-        w_rep[sb + 3] = -1500
-        w_rep[sb + 5] = 2000
+        w_rep[sb + 2] = -1500
+        w_rep[sb + 3] = 2000
         w_nt[0] = 4000
-        w_nt[sb + 5] = -4000
+        w_nt[sb + 3] = -4000
         fm = rules.TikhonovFamilyModel(
             'fill', 9,
             ['fill_loop_sse2', 'fill_loop_avx2', 'fill_rep', 'fill_nt_sse2', 'fill_nt_avx2'],
@@ -1111,39 +1111,51 @@ class LabTest(unittest.TestCase):
         self.assertEqual(fns_no, ['fill_loop_avx2', 'fill_nt_avx2', 'fill_nt_avx2'])
         self.assertEqual(cuts_no[0], 1 << 21)
         self.assertEqual(cuts_no[1], (1 << 64) - 1)
-        # Physical guardrails must block NT at k <= l3_share_log2 and rep at k < 13 without FSRM,
-        # even under extreme adversarial weights.
-        w_adv_loop = [32767] + [0] * (rules.TIKHONOV_MODE_F - 1)
-        w_adv_rep = [-32767] + [0] * (rules.TIKHONOV_MODE_F - 1)
-        w_adv_nt = [-32767] + [0] * (rules.TIKHONOV_MODE_F - 1)
+        # Physical guardrails must block NT at k <= l3_share_log2, rep at k < 13 without FSRM,
+        # !ERMS rep on copy_no/fill<17, AMD fill NT at k <= l3-2, and Zen 5 3D V-Cache rep at k=22..l3s.
+        w_adv_i = [[32767] + [0] * (rules.TIKHONOV_INTEL_F - 1), [-32767] + [0] * (rules.TIKHONOV_INTEL_F - 1), [-32767] + [0] * (rules.TIKHONOV_INTEL_F - 1)]
+        w_adv_a = [[32767] + [0] * (rules.TIKHONOV_AMD_F - 1), [-32767] + [0] * (rules.TIKHONOV_AMD_F - 1), [-32767] + [0] * (rules.TIKHONOV_AMD_F - 1)]
         adv_fm = rules.TikhonovFamilyModel(
             'fill', 9,
             ['fill_loop_avx2', 'fill_rep', 'fill_nt_avx2'],
             ['loop', 'rep', 'nt'],
-            [w_adv_loop, w_adv_rep, w_adv_nt],
+            w_adv_i,
             {},
             rules.TIKHONOV_SEG_PEN,
             {'fill_loop_avx2': frozenset({'SSE42', 'AVX2'}), 'fill_rep': frozenset(), 'fill_nt_avx2': frozenset({'SSE42', 'AVX2'})},
+            mode_weights_amd=w_adv_a,
         )
         fns_adv, cuts_adv = adv_fm.predict_regimes(hosts['bdw1'])
         self.assertEqual(fns_adv[0], 'fill_loop_avx2')
         self.assertGreaterEqual(cuts_adv[0], 1 << rules.TIKHONOV_REP_MIN_NOFSRM)
         self.assertNotIn('fill_nt_avx2', (adv_fm.predict(hosts['bdw1'], k) for k in range(9, 21)))
+        # Without ERMS, fill_rep is blocked below k=17 even under adversarial weights.
+        self.assertNotIn('fill_rep', (adv_fm.predict(no_erms, k) for k in range(9, rules.TIKHONOV_REP_MIN_NOERMS_FILL)))
         # With FSRM, rep is permitted at small k, while NT stays blocked at k <= l3_share_log2.
         fsrm_host = dict(hosts['bdw1'], bits=hosts['bdw1']['bits'] | {'FSRM'})
         self.assertEqual(adv_fm.predict(fsrm_host, 9), 'fill_rep')
         self.assertNotIn('fill_nt_avx2', (adv_fm.predict(fsrm_host, k) for k in range(9, 21)))
+        # AMD fill NT is blocked while k <= l3 - 2 (1/4 CCD L3), and Zen 5 3D V-Cache blocks rep at 22..l3s.
+        amd_bg = {'bits': frozenset({'SSE42', 'AVX2', 'ERMS', 'FSRM', 'AMD'}), 'l1_log2': 15, 'l2_log2': 20, 'l3_log2': 24, 'l3_share_log2': 20}
+        self.assertNotIn('fill_nt_avx2', (adv_fm.predict(amd_bg, k) for k in range(9, 23)))
+        z5_3dv = {'bits': frozenset({'SSE42', 'AVX2', 'ERMS', 'FSRM', 'AMD', 'ZEN5'}), 'l1_log2': 15, 'l2_log2': 20, 'l3_log2': 27, 'l3_share_log2': 23}
+        self.assertEqual(adv_fm.predict(z5_3dv, 22), 'fill_loop_avx2')
+        # Unknown non-Intel/non-AMD vendor selects the vendor-blind generic model branch.
+        self.assertEqual(rules.tikhonov_vendor({'bits': frozenset({'SSE42', 'AVX2'})}), 'generic')
+        self.assertEqual(rules.tikhonov_vendor({'bits': frozenset({'SSE42', 'AVX2', 'INTEL'})}), 'intel')
+        self.assertEqual(rules.tikhonov_vendor({'bits': frozenset({'SSE42', 'AVX2', 'AMD'})}), 'amd')
+        self.assertEqual(len(rules.tikhonov_mode_feat({'bits': frozenset(), 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 24, 'l3_share_log2': 20}, 12)), rules.TIKHONOV_INTEL_F)
         # AVX512 hard legal_mask gate on w512 mode.
         cmp_fm = rules.TikhonovFamilyModel(
             'cmp', 7, ['cmp_loop_avx2', 'cmp_loop_evex512'], ['w256', 'w512'],
-            [[1000] + [0] * (rules.TIKHONOV_MODE_F - 1), [0] * rules.TIKHONOV_MODE_F],
+            [[1000] + [0] * (rules.TIKHONOV_INTEL_F - 1), [0] * rules.TIKHONOV_INTEL_F],
             {}, rules.TIKHONOV_SEG_PEN,
             {'cmp_loop_avx2': frozenset({'SSE42', 'AVX2'}), 'cmp_loop_evex512': frozenset({'SSE42', 'AVX2', 'AVX512'})},
         )
         self.assertEqual(cmp_fm.legal_mask(frozenset({'SSE42', 'AVX2'})), 1)
         self.assertEqual(cmp_fm.legal_mask(frozenset({'SSE42', 'AVX2', 'AVX512'})), 3)
 
-        # 3. Microarch features (ZEN5, HV, JCC, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
+        # 3. Microarch features (ZEN5, HV, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
         bsets = rules.valid_cpu_bitsets()
         self.assertTrue(any('ZEN5' in b for b in bsets))
         self.assertTrue(any('HV' in b for b in bsets))
@@ -1156,11 +1168,12 @@ class LabTest(unittest.TestCase):
                 'l1_log2': 16, 'l2_log2': 20, 'l3_log2': 25, 'l3_share_log2': 21}
         f_lo = rules.tikhonov_mode_feat(h_z5, 23)
         f_hi = rules.tikhonov_mode_feat(h_z5, 24)
-        self.assertEqual(len(f_lo), rules.TIKHONOV_MODE_F)
-        self.assertEqual(f_lo[1 + rules.TIKHONOV_HW_BITS.index('ZEN5')], rules.TIKHONOV_FEAT_SCALE)
-        self.assertEqual(f_lo[1 + rules.TIKHONOV_HW_BITS.index('HV')], rules.TIKHONOV_FEAT_SCALE)
-        self.assertEqual(f_lo[sb + 8], 0)  # s_l3t: k=23 < l3-1=24
-        self.assertEqual(f_hi[sb + 8], rules.TIKHONOV_FEAT_SCALE)  # s_l3t: k=24 >= l3-1=24
+        sb_a = 1 + len(rules.TIKHONOV_AMD_BITS)
+        self.assertEqual(len(f_lo), rules.TIKHONOV_AMD_F)
+        self.assertEqual(f_lo[1 + rules.TIKHONOV_AMD_BITS.index('ZEN5')], rules.TIKHONOV_FEAT_SCALE)
+        self.assertEqual(f_lo[1 + rules.TIKHONOV_AMD_BITS.index('HV')], rules.TIKHONOV_FEAT_SCALE)
+        self.assertEqual(f_lo[sb_a + 7], 0)  # s_l3t: k=23 < l3-1=24
+        self.assertEqual(f_hi[sb_a + 7], rules.TIKHONOV_FEAT_SCALE)  # s_l3t: k=24 >= l3-1=24
 
     def test_dual_mode_solver_and_max_lag_metrics(self):
         import objective
@@ -2287,8 +2300,8 @@ fn blk_loops_and_bits(s: *u8, m32: u32, m64: u64) -> usize:
         h_p = {'bits': frozenset({'SSE42', 'AVX2', 'ERMS', 'FSRM'}), 'l1_log2': 16, 'l2_log2': 21, 'l3_log2': 25, 'l3_share_log2': 21}
         fe = rules.tikhonov_mode_feat(h_e, 14)
         fp = rules.tikhonov_mode_feat(h_p, 14)
-        self.assertEqual(len(fe), rules.TIKHONOV_MODE_F)
-        ec_idx = 1 + rules.TIKHONOV_HW_BITS.index('ECORE')
+        self.assertEqual(len(fe), rules.TIKHONOV_INTEL_F)
+        ec_idx = 1 + rules.TIKHONOV_INTEL_BITS.index('ECORE')
         self.assertEqual(fe[ec_idx], rules.TIKHONOV_FEAT_SCALE)
         self.assertEqual(fp[ec_idx], 0)
 

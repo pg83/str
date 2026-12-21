@@ -13,7 +13,7 @@ Instead of maintaining a brittle tree of hand-tuned `if (family == 6 && model ==
 
 At startup (`str_dispatch` in [`dispatch.sk`](../dispatch.sk)), we read only architectural CPUID leaves, with **no model-number lookup tables** (only microarchitectural facts and the architectural JCC-erratum stepping table):
 
-- **11 boolean hardware bits:** `ERMS`, `FSRM`, `FSRS`, `FZRM`, `L3_INCL`, `AMD`, `JCC`, `ZEN5`, `HV`, `ECORE` (plus ISA availability `SSE42`, `AVX2`, `AVX512`, `ZMM`).
+- **12 boolean hardware bits:** `ERMS`, `FSRM`, `FSRS`, `FZRM`, `L3_INCL`, `AMD`, `INTEL`, `JCC`, `ZEN5`, `HV`, `ECORE` (plus ISA availability `SSE42`, `AVX2`, `AVX512`, `ZMM`). `STR_INTEL` is populated in `str_dispatch` so unrecognized x86-64 vendors leave both `AMD` and `INTEL` unset and route to the vendor-blind generic model.
 - **4 log2 cache geometry numbers:** `l1_log2`, `l2_log2`, `l3_log2`, and `l3_share_log2` (per-thread L3 share = `max(L2, L3 / l3_sharing)`).
 
 ### Case Study: How `CPUID.04` Lied About L3 Sharing by 4×–12×
@@ -44,26 +44,32 @@ Capping `l3_sharing` via `CPUID.1F` / `CPUID.0B` (`intel_pkg_threads()` in [`dis
 For each of the 6 large-buffer families (`copy_no`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr`), the library maintains a **3-regime table** in `str_table`: three kernel pointers `fns[0..2]` and two byte-length cutoffs `cuts[0..1]` (`n <= cuts[0]`, `n <= cuts[1]`, `n > cuts[1]`).
 
 ### Training Time (`dev/rules.py`)
-1. From the 61-CPU fleet WLS estimates, we form relative log-time cost targets for every legal mode (`loop`, `rep`, `nt`, `nt2`) at every size class `k = 9..23`.
-2. We fit a **Tikhonov-regularized linear model** (`L2` ridge penalty `alpha_mode = 10.0`) over **103 engineered features** (hardware bits, size-class indicators `k`, cache-relative distances `k - l2_log2` / `k - l3_share_log2`, and pairwise interactions), plus a separate **11-feature EVEX 256b vs 512b width selector** (`alpha_evex = 0.5`).
-3. To avoid noisy thrashing between modes at adjacent size classes, each regime transition pays a complexity penalty `seg_pen`, **automatically chosen per family by leave-one-architecture-out cross-validation (LOAO-CV)** (`copy_no=4.0%`, `copy_of=1.0%`, `copy_ob=1.0%`, `fill=1.0%`, `cmp=4.0%`, `chr=4.0%`).
-4. Mode regressions are trained only on physically legal `(mode, k)` cells: non-temporal modes (`nt`, `nt2`) exclude `k <= l3_share_log2`, and `rep` excludes `k < 13` (`< 8 KiB`) when `FSRM` is absent.
-5. All weights are quantized to signed 16-bit integers (`i16`, fixed-point scale `4096`) and emitted into [`dev/configs.sk`](../dev/configs.sk) (~46 KiB of `.sk` source -> **~3.4 KiB of `.rodata`** in the final ELF).
+1. From the 61-CPU fleet WLS estimates, we form relative log-time cost targets (capped at `+20%` per cell) for every legal mode (`loop`, `rep`, `nt`, `nt2`) at every size class `k = 9..23`.
+2. Rather than fitting one over-parameterized model across both vendors (where shared features like `HV` leak AMD VM `fill_nt` penalties onto Intel VMs), we fit **three compact Tikhonov-regularized linear models** per mode:
+   - **Intel (`36` features):** intercept + 5 Intel bits (`ERMS`, `FSRM`, `FSRS`, `L3_INCL`, `ECORE`) + 10 cache/size regime features (`k <= 11`, `l2`, `l3_share`, total `l3` thresholds, and clamped distances `k - l2`, `k - l3_share`) + 20 bit-by-regime interactions.
+   - **AMD (`29` features):** intercept + 3 AMD bits (`ERMS`, `ZEN5`, `HV`) + the same 10 cache/size features + 15 bit-by-regime interactions.
+   - **Generic (`36` features):** vendor-blind fallback trained on all 61 CPUs with `AMD`/`INTEL`/`ZEN5` stripped, used at runtime if an unknown future x86-64 vendor appears.
+   A separate **11-feature EVEX 256b vs 512b width selector** (`alpha_evex = 0.5`) picks `evex` vs `evex512`. Ridge regularization uses `alpha_mode = 8.0` on base features, `2.0` on L3-tail features, and `3.0` on `nt`.
+3. To avoid noisy thrashing between modes at adjacent size classes, each regime transition pays a complexity penalty `seg_pen`, **automatically chosen per `(family, vendor)` branch by leave-one-architecture-out cross-validation (LOAO-CV)**.
+4. Mode regressions are trained only on physically legal `(mode, k)` cells, matching the exact runtime guardrails:
+   - `nt` / `nt2` exclude `k <= l3_share_log2`, plus AMD `fill` excludes `k <= l3_log2 - 2` (1x working set fits inside victim L3).
+   - `rep` excludes `k < 13` (`< 8 KiB`) without `FSRM`, all `copy_no`/`copy_of` without `ERMS`, `fill` with `k < 17` without `ERMS`, and Zen 5 3D V-Cache (`l3_log2 >= 26`, `22 <= k <= l3_share_log2`, where microcode switches `rep` to internal NT stores inside L3).
+5. All weights across all three models plus EVEX are quantized to signed 16-bit integers (`i16`, fixed-point scale `4096`) and emitted into [`dev/configs.sk`](../dev/configs.sk) (~47 KiB of `.sk` source -> **3.37 KiB of `.rodata`** in the final ELF, smaller than the previous single 103-feature model).
 
 ### Runtime (`dispatch.sk`, Once at Startup)
 1. `str_pick_bundle()` selects one of 7 ISA bundles (`base`, `sse42`, `avx2`, `avx2_jcc`, `evex`, `evex_jcc`, `evex512`).
-2. For each family, `tikhonov_solve_regimes()` evaluates `dot(w_i16, feat)` in pure integer math for `k = gen_lo..23`, enforces two hard physical guardrails structurally (a `1 << 40` penalty forbids `nt`/`nt2` at `k <= l3_share_log2` so unseen CPUs can never enter non-temporal stores while the buffer fits in per-thread L3, and forbids `rep` at `k < 13` when `FSRM` is absent), builds prefix sums, and runs exact `O(n^2)` dynamic programming (`n <= 15`) to pick the globally optimal `<= 3`-regime partition `(m0, m1, m2, c0, c1)`.
+2. For each family, `tikhonov_solve_regimes()` selects the vendor weight table (`AMD`, `Intel`, or vendor-blind `Generic`), evaluates `dot(w_i16, feat)` in pure integer math for `k = gen_lo..23`, enforces the physical `nt` and `rep` guardrails structurally with a `1 << 40` penalty, builds prefix sums, and runs exact `O(n^2)` dynamic programming (`n <= 15`) to pick the globally optimal `<= 3`-regime partition `(m0, m1, m2, c0, c1)`.
 3. Total dispatch table size: **408 bytes** (`str_table`).
-4. **Exact bit-for-bit parity check:** `dev/lab/check_dispatch.py` compiles the actual machine-code `str_dispatch` and tests it against the Python reference model across **3,780 synthetic CPU + cache combinations**, asserting identical pointers and exact boundary cutoffs at every `k = 9..63`.
+4. **Exact bit-for-bit parity check:** `dev/lab/check_dispatch.py` compiles the actual machine-code `str_dispatch` and tests it against the Python reference model across **4,860 synthetic CPU + cache combinations** (Intel, AMD, and unknown-vendor Generic), asserting identical pointers and exact boundary cutoffs at every `k = 9..63`.
 
 ## Lock-Free Hybrid P/E-Core Dispatch (`rdpid`)
 
 Modern Intel hybrid CPUs (Alder Lake `i5-12600K`, Raptor Lake `i7-14700K`, Arrow Lake `Core Ultra 5 225F`) expose **identical ISA flags** on P-cores and E-cores, yet `rep movsb`/`rep stosb` wins on P-cores while vector `loop` wins on E-cores. Because the OS scheduler freely migrates threads between P- and E-cores at runtime, a one-shot startup `cpuid` cannot know which core a future call will execute on.
 
-When `CPUID.07.EDX[15]` (Hybrid) and `CPUID.07.ECX[22]` (`RDPID`) are present, [`dispatch.sk`](../dispatch.sk#L622-L736) solves **both** tables at startup (`str_table_p` with `ECORE=0` and `str_table_e` with `ECORE=1`):
+When `CPUID.07.EDX[15]` (Hybrid) and `CPUID.07.ECX[22]` (`RDPID`) are present, [`dispatch.sk`](../dispatch.sk#L701-L791) solves **both** tables at startup (`str_table_p` with `ECORE=0` and `str_table_e` with `ECORE=1`):
 
 - For any size regime where P-cores and E-cores agree (including all small calls `< 4096B`), `str_table` points directly to the kernel with **zero overhead**.
-- Only where `str_table_p` and `str_table_e` actually disagree (typically `n >= 4096`), `install_hybrid_regimes` installs a zero-frame gateway (`copy_no_hybrid`, `fill_hybrid`, …):
+- Only where `str_table_p` and `str_table_e` actually disagree (typically `n >= 4096`), `install_hybrid_regimes` installs a zero-frame gateway (`copy_no_hybrid`, `fill_hybrid`, ...):
 
 ```mojo
 @noinline
@@ -82,13 +88,15 @@ fn core_kind_slow() -> u8:
 
 inline is_ecore_now() -> bool:
     id = rdpid() & 0xfff
-    k = u8(0)
 
-    likely if id < 256:
-        k = str_core_kind[id]
+    k = block:
+        likely if id < 256:
+            v = str_core_kind[id]
 
-    unlikely if k == 0:
-        k = core_kind_slow()
+            likely if v != 0:
+                break v
+
+        break core_kind_slow()
 
     return k == 2
 ```
@@ -103,7 +111,8 @@ To prove the model is not memorizing our fleet, we hold out **every machine shar
 
 **Overall LOAO-CV across 61 hosts / 38 microarchitectures:**
 - **Scalar slots (`<= 512B` + derived):** mean regret **`0.69%`**
-- **Large size classes (`k = 9..23`):** mean regret **`1.56%`** (down from `1.79%` before physical `nt`/`rep` guardrails and fleet expansion; `EPYC 9654` KVM dropped from `4.90%` to `3.96%`, `Gold 6148` dropped from `5.94%` to `3.32%`)
+- **Large size classes (`k = 9..23`):** mean regret **`1.31%`** (`Intel 1.11%`, `AMD 1.65%`), max **`4.15%`**, and only **`18`** held-out cells `> 30%` (down from `1.56%` mean, `4.99%` max, and `35` cells `> 30%` under the previous single 103-feature model; `EPYC 9654` KVM dropped from `3.96%` to `1.75%`, `EPYC 9754` dropped from `4.86%` to `2.92%`, `9950X3D` dropped from `3.69%` to `2.49%`, and fleet vs-glibc tail `max_lcb` dropped from `+159.7%` to `+85.2%`).
+- **Unknown-vendor fallback (`Generic`):** mean LOAO regret **`2.31%`** across all 61 hosts (`3.50%` on AMD vs `6.33%` if an unrecognized vendor fell back directly to the Intel weights).
 
 Selected unseen architectures held completely out of training:
 
@@ -112,20 +121,21 @@ Selected unseen architectures held completely out of training:
 | Intel Granite Rapids VM (`6/ad`) | Xeon 6975P-C | 0.22% | **0.17%** |
 | Intel Skylake (`6/5e`) | Core i7-6700 | 0.55% | **0.26%** |
 | Intel Haswell-EP (`6/3f`) | Xeon E5-2673 v3 | 1.27% | **0.35%** |
-| Intel Emerald Rapids bare-metal (`6/cf`) | Xeon Platinum 8558 | 1.22% | **0.57%** |
-| Intel Sapphire Rapids (`6/8f`) | Xeon Gold 6430 | 1.01% | **0.58%** |
-| Intel Granite Rapids bare-metal (`6/ad`) | Xeon 6952P | 1.33% | **0.75%** |
-| AMD Zen 3 Threadripper (`19/08`) | Threadripper PRO 5975WX | 1.00% | **0.82%** |
-| AMD Zen 3 mobile (`19/50`) | Ryzen 7 5800H | 0.55% | **0.84%** |
-| AMD Zen 4 Genoa bare-metal (`19/11`) | EPYC 9354P | 1.21% | **1.13%** |
-| AMD Zen 4 Threadripper (`19/18`) | Threadripper 7980X | 0.51% | **1.43%** |
+| Intel Granite Rapids bare-metal (`6/ad`) | Xeon 6952P | 1.33% | **0.47%** |
+| Intel Sapphire Rapids (`6/8f`) | Xeon Gold 6430 | 1.01% | **0.51%** |
+| Intel Emerald Rapids bare-metal (`6/cf`) | Xeon Platinum 8558 | 1.22% | **0.54%** |
+| AMD Zen 3 mobile (`19/50`) | Ryzen 7 5800H | 0.55% | **0.88%** |
+| AMD Zen 4 Genoa bare-metal (`19/11`) | EPYC 9354P | 1.21% | **0.90%** |
+| AMD Zen 4 Threadripper (`19/18`) | Threadripper 7980X | 0.51% | **1.23%** |
+| AMD Zen 3 Threadripper (`19/08`) | Threadripper PRO 5975WX | 1.00% | **1.48%** |
+| AMD Zen 5 Turin bare-metal (`1a/02`) | EPYC 9115 | 0.77% | **1.50%** |
+| AMD Zen 4 KVM (`19/11`) | EPYC 9654 | 0.43% | **1.75%** |
 | AMD Zen 4 3D V-Cache (`19/61`) | Ryzen 7 7800X3D | 1.40% | **1.76%** |
-| AMD Zen 5 Threadripper (`1a/08`) | Threadripper 9960X | 0.70% | **2.19%** |
-| AMD Zen 4 mobile (`19/75`) | Ryzen 9 8945H | 2.11% | **2.36%** |
-| AMD Zen 5 Turin bare-metal (`1a/02`) | EPYC 9115 | 0.77% | **2.98%** |
-| Intel Skylake-SP (`6/55`) | Xeon Gold 6148 | 0.59% | **3.32%** |
-| AMD Zen 5 3D V-Cache (`1a/44`) | Ryzen 9 9950X3D | 1.08% | **3.69%** |
-| AMD Zen 4 KVM (`19/11`) | EPYC 9654 | 0.43% | **3.96%** |
-| AMD Zen 4c Bergamo (`19/a0`) | EPYC 9754 | 1.15% | **4.86%** |
+| AMD Zen 4 mobile (`19/75`) | Ryzen 9 8945H | 2.11% | **2.00%** |
+| AMD Zen 5 Threadripper (`1a/08`) | Threadripper 9960X | 0.70% | **2.38%** |
+| AMD Zen 5 3D V-Cache (`1a/44`) | Ryzen 9 9950X3D | 1.08% | **2.49%** |
+| AMD Zen 4c Bergamo (`19/a0`) | EPYC 9754 | 1.15% | **2.92%** |
+| Intel Skylake-SP (`6/55`) | Xeon Gold 6148 | 0.59% | **3.36%** |
+| Intel Cascade Lake VM (`6/55`) | Xeon Silver 4214 | 0.17% | **4.15%** |
 
 Even 15-year-old pure-SSE2 K10, Sandy Bridge, Ivy Bridge, and recent Sapphire/Emerald/Granite Rapids, Arrow Lake, and Zen 4c/Zen 5 generalize directly from hardware facts, without a single hardcoded CPU model check.

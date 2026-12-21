@@ -94,8 +94,10 @@ ISA_FORBIDS = {
 # Cached 512-bit store prefixes guarded by STR_ZMM (read-only and _nt_ kernels are ZMM-free).
 ZMM_STORE_PREFIXES = ('memcpy_', 'memmove_', 'memset_', 'strcpy_', 'strcat_', 'copy_', 'fill_loop_')
 
-# Physical non-ISA bits used by Tikhonov models (order MUST match tikhonov_hw_bits in dispatch.sk).
+# Physical non-ISA bits used by Tikhonov models (order MUST match dispatch.sk).
 TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5', 'HV', 'ECORE')
+TIKHONOV_INTEL_BITS = ('ERMS', 'FSRM', 'FSRS', 'L3_INCL', 'ECORE')
+TIKHONOV_AMD_BITS = ('ERMS', 'ZEN5', 'HV')
 TIKHONOV_SCALAR_HW_BITS = ('ZMM',) + TIKHONOV_HW_BITS  # build-time scalar Tikhonov features (cross-tier)
 MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 
@@ -103,7 +105,8 @@ MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 TIKHONOV_SCALE = 4096          # i16 weight scale (1.0 == 4096, step == 0.024%)
 TIKHONOV_FEAT_SCALE = 4        # integer feature scale (1.0 == 4, hinges in 0.25 units)
 TIKHONOV_K_HI = 24             # exclusive upper measured size-class k (k >= 24 inherits last regime)
-TIKHONOV_MODE_F = 103          # 1 + 10 bits + 12 size/cache + 10*8 interactions
+TIKHONOV_INTEL_F = 36          # 1 + 5 bits + 10 cache/size + 4*5 interactions (Intel & unknown-vendor default)
+TIKHONOV_AMD_F = 29            # 1 + 3 bits + 10 cache/size + 3*5 interactions (AMD)
 TIKHONOV_HW_F = 11             # 1 + 10 physical HW bits
 TIKHONOV_EVEX_BAR = 82         # 0.005 * SCALE * FEAT_SCALE (RES_BAND tie-break on same EVEX domain)
 TIKHONOV_SCALAR_BAR = 246      # 0.015 * SCALE * FEAT_SCALE (canonical ISA prior margin for scalar)
@@ -113,14 +116,15 @@ TIKHONOV_SEG_PEN_GRID = (164, 328, 410, 655)  # 1%, 2%, 2.5%, 4% LOAO-CV grid (b
 TIKHONOV_SEG_PEN_TIE_EPS = 1e-5  # 0.001% tie-break preferring larger seg_pen (fewer regime switches)
 TIKHONOV_FORBID = 1 << 40      # hard structural penalty for physically forbidden (mode, k) cells
 TIKHONOV_REP_MIN_NOFSRM = 13   # rep movsb/stosb requires >= 8 KiB when FSRM is absent
+TIKHONOV_REP_MIN_NOERMS_FILL = 17  # fill_rep requires >= 128 KiB when ERMS is absent
+TIKHONOV_FLAG_FILL = 1
+TIKHONOV_FLAG_COPY_REP = 2
 
 # Tikhonov regularization strengths alpha (diagonal D = diag(alpha_int, alpha_slope, ...)).
-TIKHONOV_ALPHA_MODE = 10.0
-TIKHONOV_ALPHA_MODE_VENDOR = 0.5         # lighter penalty on AMD bit so AMD/Intel ERMS differences do not bleed into intercept
-TIKHONOV_ALPHA_MODE_VENDOR_INTER = 2.0   # lighter penalty on AMD x size-regime interactions
-TIKHONOV_ALPHA_MODE_HV = 1.0             # lighter penalty on HV (hypervisor) bit separating VM vs bare-metal NT behavior
-TIKHONOV_ALPHA_MODE_HV_INTER = 2.0       # lighter penalty on HV x size-regime interactions
-TIKHONOV_REGRET_CAP = 0.20     # Winsorize mode regret so +150% small-k nt / AMD rep outliers do not distort decision boundaries
+TIKHONOV_ALPHA_MODE = 8.0
+TIKHONOV_ALPHA_MODE_TAIL = 2.0  # lighter penalty on sparser L3-tail cache thresholds (k >= l3s+1, k >= l3-2)
+TIKHONOV_ALPHA_MODE_NT = 3.0    # lighter penalty on nt/nt2 (~8x fewer legal observations than loop/rep)
+TIKHONOV_REGRET_CAP = 0.20      # Winsorize mode regret so +150% outliers do not distort decision boundaries
 TIKHONOV_ALPHA_EVEX = 0.5
 TIKHONOV_ALPHA_SCALAR_INT = 2.0
 TIKHONOV_ALPHA_SCALAR_SLOPE = 15.0
@@ -178,8 +182,8 @@ def kernel_mode(fam, name):
         return 'nt'
     return 'loop'
 
-
 def isa_of_kernel(name):
+
     if objective.is_glibc(name):
         return 'glibc'
     base = name[:-6] if name.endswith('_flags') else name
@@ -449,20 +453,33 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
             A[j][j] += a0 if j == 0 else alpha
     return _solve_linear(A, b)
 
+def _mode_alpha_diag(vendor, mode):
+    """Diagonal Tikhonov penalties for split Intel (36f) / AMD (29f) mode models."""
+    a_base = TIKHONOV_ALPHA_MODE_NT if mode in ('nt', 'nt2') else TIKHONOV_ALPHA_MODE
+    a_tail = TIKHONOV_ALPHA_MODE_TAIL
 
-def _mode_alpha_diag():
-    """Diagonal Tikhonov penalties for the 94-feature mode model."""
-    diag = [TIKHONOV_ALPHA_MODE] * TIKHONOV_MODE_F
+    if vendor == 'amd':
+        diag = [a_base] * TIKHONOV_AMD_F
+        diag[0] = 1e-9
+        # L3-tail cache thresholds: s_l3p(8), s_l3p2(9), s_l3t2(10), s_l3t(11), clamp(k-l3s)(13).
+        for idx in (8, 9, 10, 11, 13):
+            diag[idx] = min(diag[idx], a_tail)
+        # L3-tail interactions for ERMS, ZEN5, HV (offsets 3=s_l3p, 4=s_l3t2 in each 5-slot block).
+        for bi in range(3):
+            base = 14 + bi * 5
+            diag[base + 3] = min(diag[base + 3], a_tail)
+            diag[base + 4] = min(diag[base + 4], a_tail)
+        return diag
+    diag = [a_base] * TIKHONOV_INTEL_F
     diag[0] = 1e-9
-    for bit_name, a_bit, a_inter in (
-        ('AMD', TIKHONOV_ALPHA_MODE_VENDOR, TIKHONOV_ALPHA_MODE_VENDOR_INTER),
-        ('HV', TIKHONOV_ALPHA_MODE_HV, TIKHONOV_ALPHA_MODE_HV_INTER),
-    ):
-        idx = TIKHONOV_HW_BITS.index(bit_name)
-        diag[1 + idx] = a_bit
-        base = 1 + len(TIKHONOV_HW_BITS) + 12 + idx * 8
-        for j in range(base, base + 8):
-            diag[j] = a_inter
+    # L3-tail cache thresholds: s_l3p(10), s_l3p2(11), s_l3t2(12), s_l3t(13), clamp(k-l3s)(15).
+    for idx in (10, 11, 12, 13, 15):
+        diag[idx] = min(diag[idx], a_tail)
+    # L3-tail interactions for ERMS, FSRM, L3_INCL, ECORE.
+    for bi in range(4):
+        base = 16 + bi * 5
+        diag[base + 3] = min(diag[base + 3], a_tail)
+        diag[base + 4] = min(diag[base + 4], a_tail)
     return diag
 
 
@@ -488,59 +505,95 @@ def tikhonov_scalar_hw_feat(host):
     S = TIKHONOV_FEAT_SCALE
     return [S] + [(S if name in bits else 0) for name in TIKHONOV_SCALAR_HW_BITS]
 
+def tikhonov_vendor(host):
+    """Map host CPUID bits to 3-way model branch: 'amd', 'intel', or 'generic' (unknown vendor)."""
+    bits = host['bits']
+
+    if 'AMD' in bits:
+        return 'amd'
+
+    if 'INTEL' in bits:
+        return 'intel'
+    return 'generic'
+
+def tikhonov_family_flags(fam):
+    flags = 0
+
+    if fam == 'fill':
+        flags |= TIKHONOV_FLAG_FILL
+
+    if fam in ('copy_no', 'copy_of'):
+        flags |= TIKHONOV_FLAG_COPY_REP
+    return flags
 
 def tikhonov_mode_feat(host, k):
     """Integer physical feature vector for (host, k) (exact bit-for-bit parity with tikhonov_mode_feat in dispatch.sk)."""
     bits = host['bits']
     S = TIKHONOV_FEAT_SCALE
-    b = [1 if name in bits else 0 for name in TIKHONOV_HW_BITS]
-    l1, l2, l3, l3s = host['l1_log2'], host['l2_log2'], host['l3_log2'], host['l3_share_log2']
-    s_small = 1 if k <= 11 else 0
-    s_l1 = 1 if k >= l1 - 1 else 0
-    s_l2m = 1 if k >= l2 - 4 else 0
-    s_l2 = 1 if k >= l2 else 0
-    s_l3m = 1 if k >= l3s - 1 else 0
-    s_l3 = 1 if k >= l3s else 0
-    s_l3p = 1 if k >= l3s + 1 else 0
-    s_l3p2 = 1 if k >= l3s + 2 else 0
-    s_l3t = 1 if k >= l3 - 1 else 0
-    r_mid = 1 if (k >= 12 and k < l3s) else 0
-    f = [S] + [v * S for v in b] + [
-        s_small * S, s_l1 * S, s_l2m * S, s_l2 * S,
-        s_l3m * S, s_l3 * S, s_l3p * S, s_l3p2 * S, s_l3t * S,
-        _clamp_i(k - l1, 0, 8),
+    l2, l3, l3s = host['l2_log2'], host['l3_log2'], host['l3_share_log2']
+    s_small = S if k <= 11 else 0
+    s_l2m2 = S if k >= l2 - 2 else 0
+    s_l2 = S if k >= l2 else 0
+    s_l3 = S if k >= l3s else 0
+    s_l3p = S if k >= l3s + 1 else 0
+    s_l3p2 = S if k >= l3s + 2 else 0
+    s_l3t2 = S if k >= l3 - 2 else 0
+    s_l3t = S if k >= l3 - 1 else 0
+    r = (s_small, S if (k >= 12 and k < l3s) else 0, s_l2m2, s_l3p, s_l3t2)
+    cache = [
+        s_small, s_l2m2, s_l2, s_l3, s_l3p, s_l3p2, s_l3t2, s_l3t,
         _clamp_i(k - l2, 0, 6),
         _clamp_i(k - l3s, 0, 4),
     ]
-    for bv in b:
-        bv4 = bv * S
-        f.extend([
-            bv4 * s_small,
-            bv4 * s_l1,
-            bv4 * r_mid,
-            bv4 * s_l2,
-            bv4 * s_l3,
-            bv4 * s_l3p,
-            bv4 * s_l3p2,
-            bv4 * s_l3t,
-        ])
+
+    if 'AMD' in bits:
+        ba = [1 if name in bits else 0 for name in TIKHONOV_AMD_BITS]
+        f = [S] + [v * S for v in ba] + cache
+
+        for bj in ba:
+            f.extend(rt if bj else 0 for rt in r)
+        return f
+    bi = [1 if name in bits else 0 for name in TIKHONOV_INTEL_BITS]
+    f = [S] + [v * S for v in bi] + cache
+
+    for bj in (bi[0], bi[1], bi[3], bi[4]):
+        f.extend(rt if bj else 0 for rt in r)
     return f
 
 
 def tikhonov_dot(w_i16, x_int):
     return sum(w * x for w, x in zip(w_i16, x_int))
 
+def tikhonov_mode_forbidden(fam, mode, host, k):
+    """Hard physical guardrails matching tikhonov_solve_regimes in dispatch.sk."""
+    bits = host['bits']
+    l3 = host['l3_log2']
+    l3s = host['l3_share_log2']
+    is_amd = 'AMD' in bits
+    is_fill = fam == 'fill'
+    is_copy_rep = fam in ('copy_no', 'copy_of')
 
-def tikhonov_mode_forbidden(mode, host, k):
-    """Hard physical guardrails: no NT inside per-thread L3 share, no small-k rep without FSRM."""
-    if mode in ('nt', 'nt2') and k <= host['l3_share_log2']:
-        return True
-    if mode == 'rep' and 'FSRM' not in host['bits'] and k < TIKHONOV_REP_MIN_NOFSRM:
-        return True
+    if mode in ('nt', 'nt2'):
+
+        if k <= l3s or (is_fill and is_amd and k + 2 <= l3):
+            return True
+
+    if mode == 'rep':
+
+        if 'FSRM' not in bits and k < TIKHONOV_REP_MIN_NOFSRM:
+            return True
+
+        if 'ERMS' not in bits and is_copy_rep:
+            return True
+
+        if 'ERMS' not in bits and is_fill and k < TIKHONOV_REP_MIN_NOERMS_FILL:
+            return True
+
+        if 'ZEN5' in bits and l3 >= 26 and k >= 22 and k <= l3s:
+            return True
     return False
 
-
-def tikhonov_solve_regimes_int(gen_lo, modes, legal_mask, weights_by_mode, seg_pen, host):
+def tikhonov_solve_regimes_int(fam, gen_lo, modes, legal_mask, weights_by_mode, seg_pen, host):
     """Exact <=3-regime solver over [gen_lo..TIKHONOV_K_HI) (bit-for-bit parity with tikhonov_solve_regimes in dispatch.sk)."""
     n_modes = len(modes)
     n = TIKHONOV_K_HI - gen_lo
@@ -551,7 +604,8 @@ def tikhonov_solve_regimes_int(gen_lo, modes, legal_mask, weights_by_mode, seg_p
         for m in range(n_modes):
             if not ((legal_mask >> m) & 1):
                 continue
-            if tikhonov_mode_forbidden(modes[m], host, k):
+
+            if tikhonov_mode_forbidden(fam, modes[m], host, k):
                 cost = TIKHONOV_FORBID
             else:
                 cost = tikhonov_dot(weights_by_mode[m], feat)
@@ -667,18 +721,30 @@ class TikhonovScalarModel:
                 best_adv, best_c = adv, c
         return best_c
 
-
 class TikhonovFamilyModel:
-    """Tikhonov mode-regret + EVEX-width model for one size-class family."""
+    """Three-way Intel/AMD/Generic Tikhonov mode-regret + EVEX-width model for one size-class family."""
 
-    def __init__(self, fam, gen_lo, gcands, modes, mode_weights, evex_weights, seg_pen, base_needs):
+    def __init__(self, fam, gen_lo, gcands, modes, mode_weights_intel, evex_weights, seg_pen_intel, base_needs,
+                 mode_weights_amd=None, seg_pen_amd=None, mode_weights_generic=None, seg_pen_generic=None):
         self.fam = fam
         self.gen_lo = gen_lo
         self.gcands = list(gcands)
         self.modes = list(modes)
-        self.mode_weights = list(mode_weights)  # [w_i16[TIKHONOV_MODE_F]] aligned with self.modes
-        self.evex_weights = dict(evex_weights)  # {mode: w_i16[TIKHONOV_HW_F]}
-        self.seg_pen = seg_pen
+        self.mode_weights_intel = list(mode_weights_intel)
+
+        if mode_weights_amd is not None:
+            self.mode_weights_amd = list(mode_weights_amd)
+        else:
+            self.mode_weights_amd = [[w[0]] + [0] * (TIKHONOV_AMD_F - 1) for w in self.mode_weights_intel]
+
+        if mode_weights_generic is not None:
+            self.mode_weights_generic = list(mode_weights_generic)
+        else:
+            self.mode_weights_generic = [list(w) for w in self.mode_weights_intel]
+        self.evex_weights = dict(evex_weights)
+        self.seg_pen_intel = seg_pen_intel
+        self.seg_pen_amd = seg_pen_intel if seg_pen_amd is None else seg_pen_amd
+        self.seg_pen_generic = seg_pen_intel if seg_pen_generic is None else seg_pen_generic
         self.base_needs = base_needs
 
     def legal_mask(self, bits):
@@ -705,8 +771,16 @@ class TikhonovFamilyModel:
             fn = self.resolve_mode(self.modes[0], host, jcc=jcc)
             return [fn] * STR_REGIMES, [(1 << 64) - 1] * STR_CUTS
         mask = self.legal_mask(host['bits'])
+        vendor = tikhonov_vendor(host)
+
+        if vendor == 'amd':
+            weights, seg_pen = self.mode_weights_amd, self.seg_pen_amd
+        elif vendor == 'intel':
+            weights, seg_pen = self.mode_weights_intel, self.seg_pen_intel
+        else:
+            weights, seg_pen = self.mode_weights_generic, self.seg_pen_generic
         m_idxs, cuts = tikhonov_solve_regimes_int(
-            self.gen_lo, self.modes, mask, self.mode_weights, self.seg_pen, host,
+            self.fam, self.gen_lo, self.modes, mask, weights, seg_pen, host,
         )
         fns = [self.resolve_mode(self.modes[mi], host, jcc=jcc) for mi in m_idxs]
         return _collapse_regimes(fns, cuts)
@@ -720,12 +794,60 @@ class TikhonovFamilyModel:
             return fns[1]
         return fns[2]
 
+def _strip_vendor_bits(host):
+    """Strip vendor-specific bits so the generic model trains purely on architectural CPUID + cache geometry."""
+    return dict(host, bits=host['bits'] - {'INTEL', 'AMD', 'ZEN5', 'HV'})
+
+def _fit_vendor_mode_weights(fam, gcands, modes, ks, hosts, wls, vendor_ms, needs, vendor):
+    """Fit i16 mode-regret weights for one model branch ('intel', 'amd', or vendor-blind 'generic')."""
+    n_feat = TIKHONOV_AMD_F if vendor == 'amd' else TIKHONOV_INTEL_F
+    out = []
+
+    for m_idx, md in enumerate(modes):
+        X, y, w = [], [], []
+
+        for m in vendor_ms:
+            h = _strip_vendor_bits(hosts[m]) if vendor == 'generic' else hosts[m]
+            mbits = h['bits']
+
+            if not (MODE_NEEDS[md] <= mbits):
+                continue
+
+            if sum(1 for x in modes if MODE_NEEDS[x] <= mbits) < 2:
+                continue
+
+            for k in ks:
+
+                if tikhonov_mode_forbidden(fam, md, h, k):
+                    continue
+                row = wls[m].get('%s.%d' % (fam, k), {})
+                mcands = [c for c in gcands if kernel_mode(fam, c) == md and c in row and needs.get(c, frozenset()) <= mbits]
+
+                if not mcands:
+                    continue
+                best_c = min(mcands, key=lambda c: row[c][0])
+                d, se, _ = row[best_c]
+                X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(h, k)])
+                y.append(min(d, TIKHONOV_REGRET_CAP))
+                # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
+                w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
+
+        if X:
+            beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, alpha_diag=_mode_alpha_diag(vendor, md))
+            out.append(quantize_i16(beta))
+        else:
+            # Bootstrap / unmeasured mode prior: canonical mode (index 0) = 0, others = +1.0.
+            out.append([0 if m_idx == 0 else TIKHONOV_SCALE] + [0] * (n_feat - 1))
+    return out
 
 def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_glibc=False):
-    """Fit Tikhonov mode-regret + EVEX-width models for every family given per-family seg_pen."""
+    """Fit 3-way Intel/AMD/Generic Tikhonov mode-regret + EVEX-width models for every family."""
     fixed_models = {}
     class_models = {}
     family_meta = {}
+    intel_ms = [m for m in train_machines if tikhonov_vendor(hosts[m]) == 'intel']
+    amd_ms = [m for m in train_machines if tikhonov_vendor(hosts[m]) == 'amd']
+
     for fam in FAMILIES:
         fixed_ks, gen_lo, cand_ranges = src.family_structure(fam)
         family_meta[fam] = (fixed_ks, gen_lo, cand_ranges)
@@ -742,38 +864,21 @@ def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_
             needs[gl] = frozenset()
         modes = sorted({kernel_mode(fam, c) for c in gcands}, key=lambda x: MODE_PRIOR_RANK.get(x, 9))
         ks = list(range(gen_lo, TIKHONOV_K_HI))
-        seg_pen = seg_pens.get(fam, TIKHONOV_SEG_PEN)
+        sp_entry = seg_pens.get(fam, (TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN))
 
-        mode_weights = []
+        if isinstance(sp_entry, tuple):
+            sp_intel = sp_entry[0]
+            sp_amd = sp_entry[1]
+            sp_generic = sp_entry[2] if len(sp_entry) > 2 else sp_entry[0]
+        else:
+            sp_intel = sp_amd = sp_generic = sp_entry
+
+        w_intel = _fit_vendor_mode_weights(fam, gcands, modes, ks, hosts, wls, intel_ms, needs, 'intel')
+        w_amd = _fit_vendor_mode_weights(fam, gcands, modes, ks, hosts, wls, amd_ms, needs, 'amd')
+        w_generic = _fit_vendor_mode_weights(fam, gcands, modes, ks, hosts, wls, train_machines, needs, 'generic')
         evex_weights = {}
-        for m_idx, md in enumerate(modes):
-            X, y, w = [], [], []
-            for m in train_machines:
-                mbits = hosts[m]['bits']
-                if not (MODE_NEEDS[md] <= mbits):
-                    continue
-                if sum(1 for x in modes if MODE_NEEDS[x] <= mbits) < 2:
-                    continue
-                for k in ks:
-                    if tikhonov_mode_forbidden(md, hosts[m], k):
-                        continue
-                    row = wls[m].get('%s.%d' % (fam, k), {})
-                    mcands = [c for c in gcands if kernel_mode(fam, c) == md and c in row and needs.get(c, frozenset()) <= mbits]
-                    if not mcands:
-                        continue
-                    best_c = min(mcands, key=lambda c: row[c][0])
-                    d, se, _ = row[best_c]
-                    X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(hosts[m], k)])
-                    y.append(min(d, TIKHONOV_REGRET_CAP))
-                    # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
-                    w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
-            if X:
-                beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, alpha_diag=_mode_alpha_diag())
-                mode_weights.append(quantize_i16(beta))
-            else:
-                # Bootstrap / unmeasured mode prior: canonical mode (index 0) = 0, others = +1.0.
-                mode_weights.append([0 if m_idx == 0 else TIKHONOV_SCALE] + [0] * (TIKHONOV_MODE_F - 1))
 
+        for md in modes:
             # EVEX 256-bit vs 512-bit Tikhonov model across all machines where both kernels are legal.
             mcands = [c for c in gcands if kernel_mode(fam, c) == md]
             e256 = [c for c in mcands if isa_of_kernel(c) == 'evex']
@@ -805,21 +910,25 @@ def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_
                     evex_weights[md] = [0] * TIKHONOV_HW_F
 
         class_models[fam] = TikhonovFamilyModel(
-            fam, gen_lo, gcands, modes, mode_weights, evex_weights, seg_pen, needs,
+            fam, gen_lo, gcands, modes, w_intel, evex_weights, sp_intel, needs,
+            mode_weights_amd=w_amd, seg_pen_amd=sp_amd,
+            mode_weights_generic=w_generic, seg_pen_generic=sp_generic,
         )
     return fixed_models, class_models, family_meta
 
-
 def _select_seg_pens_loao(src, hosts, wls, train_machines, needs, include_glibc=False):
-    """Select per-family seg_pen by leave-one-architecture-out CV over TIKHONOV_SEG_PEN_GRID."""
+    """Select per-family, per-branch (intel, amd, generic) seg_pen by leave-one-architecture-out CV."""
     by_arch = collections.defaultdict(list)
+
     for m in train_machines:
         by_arch[hosts[m].get('arch_key', (m,))].append(m)
     if len(by_arch) < 3:
-        return {fam: TIKHONOV_SEG_PEN for fam in FAMILIES}
-    default_pens = {fam: TIKHONOV_SEG_PEN for fam in FAMILIES}
-    err_sum = {fam: {sp: 0.0 for sp in TIKHONOV_SEG_PEN_GRID} for fam in FAMILIES}
-    err_cnt = {fam: {sp: 0 for sp in TIKHONOV_SEG_PEN_GRID} for fam in FAMILIES}
+        return {fam: (TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN) for fam in FAMILIES}
+    default_pens = {fam: (TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN) for fam in FAMILIES}
+    branches = ('intel', 'amd', 'generic')
+    err_sum = {v: {fam: {sp: 0.0 for sp in TIKHONOV_SEG_PEN_GRID} for fam in FAMILIES} for v in branches}
+    err_cnt = {v: {fam: {sp: 0 for sp in TIKHONOV_SEG_PEN_GRID} for fam in FAMILIES} for v in branches}
+
     for _, held_group in sorted(by_arch.items()):
         held_set = set(held_group)
         fold_train = [m for m in train_machines if m not in held_set]
@@ -832,30 +941,46 @@ def _select_seg_pens_loao(src, hosts, wls, train_machines, needs, include_glibc=
             if len(fm.modes) <= 1:
                 continue
             for sp in TIKHONOV_SEG_PEN_GRID:
-                fm.seg_pen = sp
-                tot = 0.0
-                cnt = 0
+                fm.seg_pen_intel = sp
+                fm.seg_pen_amd = sp
+                fm.seg_pen_generic = sp
+
                 for m in held_group:
                     h = hosts[m]
-                    fns, cuts = fm.predict_regimes(h, jcc=False)
-                    for k in range(gen_lo, TIKHONOV_K_HI):
-                        row = wls[m].get('%s.%d' % (fam, k), {})
-                        if not row:
+                    v = tikhonov_vendor(h)
+
+                    for branch, h_eval in ((v, h), ('generic', _strip_vendor_bits(h))):
+
+                        if branch not in err_sum:
                             continue
-                        n_probe = (1 << k) + 1
-                        pick = fns[0] if n_probe <= cuts[0] else (fns[1] if n_probe <= cuts[1] else fns[2])
-                        tot += row[pick][0] if pick in row else 0.5
-                        cnt += 1
-                err_sum[fam][sp] += tot
-                err_cnt[fam][sp] += cnt
+                        fns, cuts = fm.predict_regimes(h_eval, jcc=False)
+                        tot = 0.0
+                        cnt = 0
+
+                        for k in range(gen_lo, TIKHONOV_K_HI):
+                            row = wls[m].get('%s.%d' % (fam, k), {})
+
+                            if not row:
+                                continue
+                            n_probe = (1 << k) + 1
+                            pick = fns[0] if n_probe <= cuts[0] else (fns[1] if n_probe <= cuts[1] else fns[2])
+                            tot += row[pick][0] if pick in row else 0.5
+                            cnt += 1
+                        err_sum[branch][fam][sp] += tot
+                        err_cnt[branch][fam][sp] += cnt
     chosen = {}
     for fam in FAMILIES:
-        if all(err_cnt[fam][sp] == 0 for sp in TIKHONOV_SEG_PEN_GRID):
-            chosen[fam] = TIKHONOV_SEG_PEN
-            continue
-        errs = {sp: err_sum[fam][sp] / max(1, err_cnt[fam][sp]) for sp in TIKHONOV_SEG_PEN_GRID}
-        best_err = min(errs.values())
-        chosen[fam] = max(sp for sp in TIKHONOV_SEG_PEN_GRID if errs[sp] <= best_err + TIKHONOV_SEG_PEN_TIE_EPS)
+        triple = []
+
+        for v in branches:
+
+            if all(err_cnt[v][fam][sp] == 0 for sp in TIKHONOV_SEG_PEN_GRID):
+                triple.append(TIKHONOV_SEG_PEN)
+                continue
+            errs = {sp: err_sum[v][fam][sp] / max(1, err_cnt[v][fam][sp]) for sp in TIKHONOV_SEG_PEN_GRID}
+            best_err = min(errs.values())
+            triple.append(max(sp for sp in TIKHONOV_SEG_PEN_GRID if errs[sp] <= best_err + TIKHONOV_SEG_PEN_TIE_EPS))
+        chosen[fam] = tuple(triple)
     return chosen
 
 
@@ -938,7 +1063,7 @@ def fit_model(src, hosts, wls, train_machines, include_glibc=False, seg_pens=Non
 # ---------------------------------------------------------------------------
 
 def valid_cpu_bitsets():
-    """All physically valid x86-64 CPUID feature combinations for bundle/dispatch verification."""
+    """All physically valid x86-64 CPUID feature combinations (Intel, AMD, and generic unknown vendor)."""
     tiers = [
         frozenset(),
         frozenset({'SSE42'}),
@@ -948,11 +1073,14 @@ def valid_cpu_bitsets():
     ]
     out = []
     for tier in tiers:
-        amd_opts = (False,) if ('AVX512' in tier and 'ZMM' not in tier) else (False, True)
-        for amd in amd_opts:
-            zen5_opts = (False, True) if amd else (False,)
+        vendors = ('intel', 'generic') if ('AVX512' in tier and 'ZMM' not in tier) else ('intel', 'amd', 'generic')
+
+        for vendor in vendors:
+            zen5_opts = (False, True) if vendor == 'amd' else (False,)
+
             for zen5 in zen5_opts:
-                jcc_opts = (False, True) if (not amd and 'AVX2' in tier and 'ZMM' not in tier) else (False,)
+                jcc_opts = (False, True) if (vendor == 'intel' and 'AVX2' in tier and 'ZMM' not in tier) else (False,)
+
                 for jcc in jcc_opts:
                     for erms in (False, True):
                         fsrm_opts = (False, True) if erms else (False,)
@@ -963,10 +1091,14 @@ def valid_cpu_bitsets():
                                 for fzrm in fzrm_opts:
                                     for l3_incl in (False, True):
                                         for hv in (False, True):
-                                            ecore_opts = (False, True) if (not amd and not jcc and 'AVX2' in tier and erms) else (False,)
+                                            ecore_opts = (False, True) if (vendor == 'intel' and not jcc and 'AVX2' in tier and erms) else (False,)
+
                                             for ecore in ecore_opts:
                                                 b = set(tier)
-                                                if amd:
+
+                                                if vendor == 'intel':
+                                                    b.add('INTEL')
+                                                elif vendor == 'amd':
                                                     b.add('AMD')
                                                 if zen5:
                                                     b.add('ZEN5')
@@ -1372,8 +1504,8 @@ def load_runs(root=ROOT, fleet_dir=None, fleet_files=None):
         return objective.load_fleet_files(paths, label=str(manifest))
     return objective.load_fleet((root / 'dev/lab/fleet').resolve())
 
-
 def decide(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, expected_slugs=None, fleet_files=None, mode='ours', sigs_path=None):
+
     if mode not in ('ours', 'all'):
         raise ValueError('invalid solver mode %r (expected ours or all)' % mode)
     root = Path(root).resolve()
@@ -1581,13 +1713,19 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
         fmodel = model['class'][fam]
         fty = FAMILY_TYPE[fam]
         if len(fmodel.modes) > 1:
-            flat_w = [v for row in fmodel.mode_weights for v in row]
+            flat_intel = [v for row in fmodel.mode_weights_intel for v in row]
+            flat_amd = [v for row in fmodel.mode_weights_amd for v in row]
+            flat_generic = [v for row in fmodel.mode_weights_generic for v in row]
             nt_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md in ('nt', 'nt2'))
             rep_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md == 'rep')
-            text += _fmt_i16_array('tikhonov_%s_w' % fam, flat_w) + [
+            flags = tikhonov_family_flags(fam)
+            text += _fmt_i16_array('tikhonov_%s_intel_w' % fam, flat_intel) + ['']
+            text += _fmt_i16_array('tikhonov_%s_amd_w' % fam, flat_amd) + ['']
+            text += _fmt_i16_array('tikhonov_%s_generic_w' % fam, flat_generic) + [
                 '',
-                'const tikhonov_%s_spec: tikhonov_spec = {%d, %d, %d, %d, %d, &tikhonov_%s_w[0]}' % (
-                    fam, fmodel.gen_lo, len(fmodel.modes), nt_mask, rep_mask, fmodel.seg_pen, fam,
+                'const tikhonov_%s_spec: tikhonov_spec = {%d, %d, %d, %d, %d, %d, %d, %d, &tikhonov_%s_intel_w[0], &tikhonov_%s_amd_w[0], &tikhonov_%s_generic_w[0]}' % (
+                    fam, fmodel.gen_lo, len(fmodel.modes), nt_mask, rep_mask, flags,
+                    fmodel.seg_pen_intel, fmodel.seg_pen_amd, fmodel.seg_pen_generic, fam, fam, fam,
                 ),
                 '',
             ]
@@ -1736,8 +1874,8 @@ def _eval_model_on_host(src, model, host, host_wls):
                 c_reg[fam].append((k, p, host_wls[slot][p][0] if p in host_wls[slot] else 0.5))
     return s_reg, c_reg
 
-
 def _char_of_kernel(name):
+
     if objective.is_glibc(name):
         return 'glibc', 'G'
     isa = isa_of_kernel(name)
@@ -2077,7 +2215,16 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours', sigs_path=None
         TIKHONOV_ALPHA_PARAM, TIKHONOV_SCALE,
     ))
     sp_str = ' '.join(
-        '%s=%d(%.1f%%)' % (fam, model['class'][fam].seg_pen, 100.0 * model['class'][fam].seg_pen / (TIKHONOV_SCALE * TIKHONOV_FEAT_SCALE))
+        '%s=%d/%d/%d(%.1f%%/%.1f%%/%.1f%%)' % (
+            fam,
+            model['class'][fam].seg_pen_intel,
+            model['class'][fam].seg_pen_amd,
+            model['class'][fam].seg_pen_generic,
+            100.0 * model['class'][fam].seg_pen_intel / (TIKHONOV_SCALE * TIKHONOV_FEAT_SCALE),
+            100.0 * model['class'][fam].seg_pen_amd / (TIKHONOV_SCALE * TIKHONOV_FEAT_SCALE),
+            100.0 * model['class'][fam].seg_pen_generic / (TIKHONOV_SCALE * TIKHONOV_FEAT_SCALE),
+        )
+
         for fam in FAMILIES
     )
     say('  seg_pen (LOAO-CV): %s' % sp_str)
