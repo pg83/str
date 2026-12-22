@@ -17,8 +17,8 @@ enum:
 
 
 enum:
-    TIKHONOV_INTEL_F = 36
-    TIKHONOV_AMD_F = 29
+    TIKHONOV_INTEL_F = 38
+    TIKHONOV_AMD_F = 32
     TIKHONOV_HW_F = 11
     TIKHONOV_K_HI = 24
     TIKHONOV_EVEX_BAR = 82
@@ -423,10 +423,13 @@ fn tikhonov_hw_bits(bits: u32, b: *mut i32):
 @noinline
 fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32) -> u32:
     ki = i32(k)
+    l1 = i32(f.l1_log2)
     l2 = i32(f.l2_log2)
     l3 = i32(f.l3_log2)
     l3s = i32(f.l3_share_log2)
     s_small = select(ki <= 11, 4, 0)
+    s_l1m1 = select(ki >= l1 - 1, 4, 0)
+    s_l1 = select(ki >= l1, 4, 0)
     s_l2m2 = select(ki >= l2 - 2, 4, 0)
     s_l2 = select(ki >= l2, 4, 0)
     s_l3 = select(ki >= l3s, 4, 0)
@@ -443,7 +446,7 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32) -> u32:
 
     x[0] = 4
 
-    # Split vendor feature vectors: AMD uses 29 features; Intel and any unknown vendor default to 36 features.
+    # Split vendor feature vectors: AMD uses 32 features; Intel and any unknown vendor default to 38 features.
     if (f.bits & u32(STR_AMD)) != 0:
         ba: [3]i32
 
@@ -469,6 +472,9 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32) -> u32:
             for t in 0..5:
                 x[base + t] = select(bj != 0, r[t], 0)
 
+        x[29] = s_l1m1
+        x[30] = s_l1
+        x[31] = select(ba[1] != 0, s_l1m1, 0)
         return u32(TIKHONOV_AMD_F)
 
     bi: [5]i32
@@ -502,6 +508,8 @@ fn tikhonov_mode_feat(f: *str_facts, k: u32, x: *mut i32) -> u32:
         for t in 0..5:
             x[base + t] = select(bj != 0, r[t], 0)
 
+    x[36] = s_l1m1
+    x[37] = s_l1
     return u32(TIKHONOV_INTEL_F)
 
 
@@ -582,8 +590,8 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     is_copy_rep = (flags & u32(TIKHONOV_FLAG_COPY_REP)) != 0
     is_copy_no = (flags & u32(TIKHONOV_FLAG_COPY_NO)) != 0
 
-    # Three-way dispatch: specialized AMD (29f) and Intel (36f) models,
-    # plus a vendor-blind generic model (36f, trained on all CPUs) for any unknown vendor.
+    # Three-way dispatch: specialized AMD (32f) and Intel (38f) models,
+    # plus a vendor-blind generic model (38f, trained on all CPUs) for any unknown vendor.
     weights = block:
         if is_amd:
             break spec.w_amd
@@ -607,7 +615,7 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     l3s = f.l3_share_log2
     n = u32(TIKHONOV_K_HI) - gen_lo
     pref: [120]i64
-    feat: [36]i32
+    feat: [38]i32
     p = &pref[0]
 
     where n_modes <= 5, n <= 23:
@@ -806,6 +814,9 @@ fn str_dispatch():
 
     if is_intel(&c):
         f.bits |= u32(STR_INTEL)
+
+        if (f.bits & u32(STR_HV)) != 0 and c.l3_kb >= 8192 and c.l3_sharing > 8:
+            f.l3_share_log2 = log2_kb_bytes(max(c.l3_kb / c.l3_sharing, c.l2_kb), 20)
 
     b = &str_bundles[str_pick_bundle(&f)]
     chosen_cfg.name = b.name

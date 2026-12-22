@@ -582,9 +582,13 @@ def shipped_for_host(host, lines, path=''):
         bits.add('FZRM')
     if int(meta['l3_incl']):
         bits.add('L3_INCL')
-    if meta.get('vendor') == '0x756e6547:0x49656e69:0x6c65746e':
+    is_intel = meta.get('vendor') == '0x756e6547:0x49656e69:0x6c65746e'
+    if is_intel:
         bits.add('INTEL')
-    l3_share_kb = objective.l3_share_kb_of(int(meta['l2_kb']), int(meta['l3_kb']), int(meta['l3_sharing']), int(meta['ecx1'], 0))
+    l3_share_kb = objective.l3_share_kb_of(
+        int(meta['l2_kb']), int(meta['l3_kb']), int(meta['l3_sharing']), int(meta['ecx1'], 0),
+        is_intel=is_intel,
+    )
     h = {
         'bits': frozenset(bits),
         'l1_log2': objective.log2_kb_bytes(int(meta['l1d_kb']), 15),

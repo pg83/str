@@ -105,8 +105,8 @@ MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 TIKHONOV_SCALE = 4096          # i16 weight scale (1.0 == 4096, step == 0.024%)
 TIKHONOV_FEAT_SCALE = 4        # integer feature scale (1.0 == 4, hinges in 0.25 units)
 TIKHONOV_K_HI = 24             # exclusive upper measured size-class k (k >= 24 inherits last regime)
-TIKHONOV_INTEL_F = 36          # 1 + 5 bits + 10 cache/size + 4*5 interactions (Intel & unknown-vendor default)
-TIKHONOV_AMD_F = 29            # 1 + 3 bits + 10 cache/size + 3*5 interactions (AMD)
+TIKHONOV_INTEL_F = 38          # 1 + 5 bits + 10 cache/size + 4*5 interactions + 2 L1d boundaries (Intel & generic)
+TIKHONOV_AMD_F = 32            # 1 + 3 bits + 10 cache/size + 3*5 interactions + 2 L1d + ZEN5*s_l1m1 (AMD)
 TIKHONOV_HW_F = 11             # 1 + 10 physical HW bits
 TIKHONOV_EVEX_BAR = 82         # 0.005 * SCALE * FEAT_SCALE (RES_BAND tie-break on same EVEX domain)
 TIKHONOV_SCALAR_BAR = 246      # 0.015 * SCALE * FEAT_SCALE (canonical ISA prior margin for scalar)
@@ -125,6 +125,9 @@ TIKHONOV_FLAG_COPY_NO = 4
 TIKHONOV_ALPHA_MODE = 8.0
 TIKHONOV_ALPHA_MODE_TAIL = 2.0  # lighter penalty on sparser L3-tail cache thresholds (k >= l3s+1, k >= l3-2)
 TIKHONOV_ALPHA_MODE_NT = 3.0    # lighter penalty on nt/nt2 (~8x fewer legal observations than loop/rep)
+TIKHONOV_ALPHA_ZEN5 = 2.0       # lighter penalty on Zen 5 non-NT features (distinct ERMS/L1d curve from Zen 3/4)
+TIKHONOV_ALPHA_FREEZE = 1e9     # structural zero-out for non-physical feature/mode pairs (e.g. AMD HV inside L1/L2)
+TIKHONOV_WLS_TAU = 0.05         # random-effects between-CPU heterogeneity SD (5%) balancing multi-run VMs vs bare metal
 TIKHONOV_REGRET_CAP = 0.20      # Winsorize mode regret so +150% outliers do not distort decision boundaries
 TIKHONOV_ALPHA_EVEX = 0.5
 TIKHONOV_ALPHA_SCALAR_INT = 2.0
@@ -485,7 +488,7 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
     return _solve_linear(A, b)
 
 def _mode_alpha_diag(vendor, mode):
-    """Diagonal Tikhonov penalties for split Intel (36f) / AMD (29f) mode models."""
+    """Diagonal Tikhonov penalties for split Intel (38f) / AMD (32f) mode models."""
     a_base = TIKHONOV_ALPHA_MODE_NT if mode in ('nt', 'nt2') else TIKHONOV_ALPHA_MODE
     a_tail = TIKHONOV_ALPHA_MODE_TAIL
 
@@ -500,6 +503,14 @@ def _mode_alpha_diag(vendor, mode):
             base = 14 + bi * 5
             diag[base + 3] = min(diag[base + 3], a_tail)
             diag[base + 4] = min(diag[base + 4], a_tail)
+        if mode not in ('nt', 'nt2'):
+            # Hypervisor (HV) affects L3-tail contention only, not L1/L2 loop vs rep; keep HV*l3p(27) & HV*l3t2(28).
+            for idx in (3, 24, 25, 26):
+                diag[idx] = TIKHONOV_ALPHA_FREEZE
+            # Lighter shrinkage on Zen 5 main(2), regime interactions(19..23), and L1d boundary ZEN5*s_l1m1(31).
+            diag[2] = TIKHONOV_ALPHA_ZEN5
+            for idx in (19, 20, 21, 22, 23, 31):
+                diag[idx] = min(diag[idx], TIKHONOV_ALPHA_ZEN5)
         return diag
     diag = [a_base] * TIKHONOV_INTEL_F
     diag[0] = 1e-9
@@ -563,8 +574,10 @@ def tikhonov_mode_feat(host, k):
     """Integer physical feature vector for (host, k) (exact bit-for-bit parity with tikhonov_mode_feat in dispatch.sk)."""
     bits = host['bits']
     S = TIKHONOV_FEAT_SCALE
-    l2, l3, l3s = host['l2_log2'], host['l3_log2'], host['l3_share_log2']
+    l1, l2, l3, l3s = host['l1_log2'], host['l2_log2'], host['l3_log2'], host['l3_share_log2']
     s_small = S if k <= 11 else 0
+    s_l1m1 = S if k >= l1 - 1 else 0
+    s_l1 = S if k >= l1 else 0
     s_l2m2 = S if k >= l2 - 2 else 0
     s_l2 = S if k >= l2 else 0
     s_l3 = S if k >= l3s else 0
@@ -585,12 +598,14 @@ def tikhonov_mode_feat(host, k):
 
         for bj in ba:
             f.extend(rt if bj else 0 for rt in r)
+        f.extend((s_l1m1, s_l1, s_l1m1 if ba[1] else 0))
         return f
     bi = [1 if name in bits else 0 for name in TIKHONOV_INTEL_BITS]
     f = [S] + [v * S for v in bi] + cache
 
     for bj in (bi[0], bi[1], bi[3], bi[4]):
         f.extend(rt if bj else 0 for rt in r)
+    f.extend((s_l1m1, s_l1))
     return f
 
 
@@ -864,11 +879,15 @@ def _fit_vendor_mode_weights(fam, gcands, modes, ks, hosts, wls, vendor_ms, need
                 if not mcands:
                     continue
                 best_c = min(mcands, key=lambda c: row[c][0])
-                d, se, _ = row[best_c]
+                leg_vals = [v[0] for c, v in row.items() if needs.get(c, frozenset()) <= mbits]
+                b_leg = min(leg_vals) if leg_vals else 0.0
+                d = max(0.0, row[best_c][0] - b_leg)
+                se = row[best_c][1]
                 X.append([v / float(TIKHONOV_FEAT_SCALE) for v in tikhonov_mode_feat(h, k)])
                 y.append(min(d, TIKHONOV_REGRET_CAP))
-                # Bounded WLS precision weight: favors tight measurements without letting 1 host dominate.
-                w.append(min(2.0, 0.0004 / (max(se, 0.015) ** 2)))
+                # Random-effects WLS weight: tau^2 / (se^2 + tau^2) prevents low-SE multi-run VMs from starving bare metal.
+                tau2 = TIKHONOV_WLS_TAU * TIKHONOV_WLS_TAU
+                w.append(tau2 / (se * se + tau2))
 
         if X:
             beta = tikhonov_fit(X, y, w, TIKHONOV_ALPHA_MODE, alpha_diag=_mode_alpha_diag(vendor, md))
@@ -1002,7 +1021,9 @@ def _select_seg_pens_loao(src, hosts, wls, train_machines, needs, include_glibc=
                                 continue
                             n_probe = (1 << k) + 1
                             pick = fns[0] if n_probe <= cuts[0] else (fns[1] if n_probe <= cuts[1] else fns[2])
-                            tot += row[pick][0] if pick in row else 0.5
+                            leg_vals = [v[0] for c, v in row.items() if needs.get(c, frozenset()) <= h['bits']]
+                            b_leg = min(leg_vals) if leg_vals else 0.0
+                            tot += max(0.0, row[pick][0] - b_leg) if pick in row else 0.5
                             cnt += 1
                         err_sum[branch][fam][sp] += tot
                         err_cnt[branch][fam][sp] += cnt
@@ -1930,6 +1951,42 @@ def _eval_model_on_host(src, model, host, host_wls):
                 c_reg[fam].append((k, p, host_wls[slot][p][0] if p in host_wls[slot] else 0.5))
     return s_reg, c_reg
 
+
+def _eval_class_breakdown(src, host, host_wls, c_reg):
+    """Return (raw_pct, leg_pct, mode_pct, z2_pct, gt30) over class predictions on host."""
+    hb = host['bits']
+    raw_s = leg_s = mode_s = z2_s = 0.0
+    gt30 = cnt = 0
+    for fam in FAMILIES:
+        for k, p, r_raw in c_reg[fam]:
+            slot = '%s.%d' % (fam, k)
+            row = host_wls.get(slot, {})
+            leg = {c: v for c, v in row.items() if src.base_needs.get(c, frozenset()) <= hb}
+            if not leg or p not in leg:
+                raw_s += r_raw
+                leg_s += r_raw
+                mode_s += r_raw
+                z2_s += r_raw
+                if r_raw > 0.30:
+                    gt30 += 1
+                cnt += 1
+                continue
+            b_leg = min(v[0] for v in leg.values())
+            bc = min(leg, key=lambda c: leg[c][0])
+            dl = max(0.0, leg[p][0] - b_leg)
+            pm = kernel_mode(fam, p)
+            bm = min(max(0.0, v[0] - b_leg) for c, v in leg.items() if kernel_mode(fam, c) == pm)
+            dz = dl if (p != bc and dl > 2.0 * leg[p][1]) else 0.0
+            raw_s += r_raw
+            leg_s += dl
+            mode_s += bm
+            z2_s += dz
+            if r_raw > 0.30:
+                gt30 += 1
+            cnt += 1
+    d = max(1, cnt)
+    return 100.0 * raw_s / d, 100.0 * leg_s / d, 100.0 * mode_s / d, 100.0 * z2_s / d, gt30
+
 def _char_of_kernel(name):
 
     if objective.is_glibc(name):
@@ -2333,20 +2390,44 @@ def why(root=ROOT, fleet_dir=None, fleet_files=None, mode='ours', sigs_path=None
         if len(by_arch) >= 2 and any(len(ms) > 1 for ms in by_arch.values()):
             say('')
             say('=== LEAVE-ONE-ARCH-OUT (LOAO-CV) GENERALIZATION ===')
-            loao_s = loao_c = 0.0
+            loao_s = loao_c = loao_leg = loao_mode = loao_z2 = loao_gen = 0.0
+            max_raw = max_leg = max_mode = max_z2 = (0.0, '')
+            tot_gt30 = 0
             for akey, group in sorted(by_arch.items()):
                 train_m = [m for m in all_m if m not in group]
                 lm = fit_model(src, hosts, wls, train_m, include_glibc=include_glibc)
                 for test_m in group:
-                    sr, cr = _eval_model_on_host(src, lm, hosts[test_m], wls[test_m])
+                    h = hosts[test_m]
+                    sr, cr = _eval_model_on_host(src, lm, h, wls[test_m])
                     sm = 100.0 * sum(r for _, _, r in sr) / max(1, len(sr))
-                    cm = 100.0 * sum(r for f in FAMILIES for _, _, r in cr[f]) / max(1, sum(len(cr[f]) for f in FAMILIES))
+                    cm, cl, cmod, cz2, gt30 = _eval_class_breakdown(src, h, wls[test_m], cr)
+                    _, cr_g = _eval_model_on_host(src, lm, _strip_vendor_bits(h), wls[test_m])
+                    _, cl_g, _, _, _ = _eval_class_breakdown(src, h, wls[test_m], cr_g)
                     loao_s += sm
                     loao_c += cm
-                    say('  held out arch %s (%-22s): scalar=%.2f%%  class=%.2f%%' % (
-                        'fam=%x/mod=%x' % (akey[1], akey[2]), test_m[:22], sm, cm,
+                    loao_leg += cl
+                    loao_mode += cmod
+                    loao_z2 += cz2
+                    loao_gen += cl_g
+                    tot_gt30 += gt30
+                    if cm > max_raw[0]:
+                        max_raw = (cm, test_m)
+                    if cl > max_leg[0]:
+                        max_leg = (cl, test_m)
+                    if cmod > max_mode[0]:
+                        max_mode = (cmod, test_m)
+                    if cz2 > max_z2[0]:
+                        max_z2 = (cz2, test_m)
+                    say('  held out arch %s (%-22s): scalar=%.2f%%  raw=%.2f%%  leg=%.2f%%  mode=%.2f%%  z>2=%.2f%%' % (
+                        'fam=%x/mod=%x' % (akey[1], akey[2]), test_m[:22], sm, cm, cl, cmod, cz2,
                     ))
-            say('  MEAN LOAO (%d hosts): scalar=%.2f%%  class=%.2f%%' % (len(all_m), loao_s / len(all_m), loao_c / len(all_m)))
+            n_m = len(all_m)
+            say('  MEAN LOAO (%d hosts): scalar=%.2f%%  raw=%.2f%%  leg=%.2f%%  mode=%.2f%%  z>2=%.2f%%  generic=%.2f%%  >30%%=%d' % (
+                n_m, loao_s / n_m, loao_c / n_m, loao_leg / n_m, loao_mode / n_m, loao_z2 / n_m, loao_gen / n_m, tot_gt30,
+            ))
+            say('  MAX  LOAO (%d hosts): raw=%.2f%% (%s)  leg=%.2f%% (%s)  mode=%.2f%% (%s)  z>2=%.2f%% (%s)' % (
+                n_m, max_raw[0], max_raw[1], max_leg[0], max_leg[1], max_mode[0], max_mode[1], max_z2[0], max_z2[1],
+            ))
     return '\n'.join(lines) + '\n'
 
 

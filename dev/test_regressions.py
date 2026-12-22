@@ -1178,6 +1178,23 @@ class LabTest(unittest.TestCase):
         self.assertEqual(f_lo[1 + rules.TIKHONOV_AMD_BITS.index('HV')], rules.TIKHONOV_FEAT_SCALE)
         self.assertEqual(f_lo[sb_a + 7], 0)  # s_l3t: k=23 < l3-1=24
         self.assertEqual(f_hi[sb_a + 7], rules.TIKHONOV_FEAT_SCALE)  # s_l3t: k=24 >= l3-1=24
+        # L1d boundary features (s_l1m1, s_l1, ZEN5*s_l1m1) & AMD HV cache-freeze + Intel HV l3_sharing refinement.
+        f_k14 = rules.tikhonov_mode_feat(h_z5, 14)
+        f_k15 = rules.tikhonov_mode_feat(h_z5, 15)
+        f_k16 = rules.tikhonov_mode_feat(h_z5, 16)
+        self.assertEqual(f_k14[29:32], [0, 0, 0])
+        self.assertEqual(f_k15[29:32], [rules.TIKHONOV_FEAT_SCALE, 0, rules.TIKHONOV_FEAT_SCALE])
+        self.assertEqual(f_k16[29:32], [rules.TIKHONOV_FEAT_SCALE, rules.TIKHONOV_FEAT_SCALE, rules.TIKHONOV_FEAT_SCALE])
+        d_rep = rules._mode_alpha_diag('amd', 'rep')
+        d_nt = rules._mode_alpha_diag('amd', 'nt')
+        for idx in (3, 24, 25, 26):
+            self.assertEqual(d_rep[idx], rules.TIKHONOV_ALPHA_FREEZE)
+            self.assertLess(d_nt[idx], rules.TIKHONOV_ALPHA_FREEZE)
+        self.assertLess(d_rep[27], rules.TIKHONOV_ALPHA_FREEZE)
+        self.assertLess(d_rep[28], rules.TIKHONOV_ALPHA_FREEZE)
+        import objective
+        self.assertEqual(objective.l3_share_kb_of(2048, 38400, 32, 1 << 31, is_intel=True), 2048)
+        self.assertEqual(objective.l3_share_kb_of(2048, 38400, 32, 1 << 31, is_intel=False), 4800)
 
     def test_dual_mode_solver_and_max_lag_metrics(self):
         import objective

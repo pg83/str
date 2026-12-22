@@ -55,7 +55,7 @@ Testing 5–12 candidate kernels across ~120 slots on 56 machines means **thousa
 
 ## The 56-CPU Fleet (`dev/lab/fleet.json`)
 
-To train a dispatch model that generalizes to CPUs it has never seen, we collected **113 validated runs across 56 logical hosts and 32 distinct x86-64 microarchitectures** spanning 15 years of silicon and every measured ISA tier (`sse42`, `avx2`, `avx2_jcc`, `evex`, `evex_jcc`, `evex512`, plus `base` verified in `check_dispatch.py`):
+To train a dispatch model that generalizes to CPUs it has never seen, we collected **121 validated runs across 56 logical hosts and 32 distinct x86-64 microarchitectures** spanning 15 years of silicon and every measured ISA tier (`sse42`, `avx2`, `avx2_jcc`, `evex`, `evex_jcc`, `evex512`, plus `base` verified in `check_dispatch.py`):
 
 | Era / Family | Representative Fleet CPUs | ISA Bundle |
 |---|---|---|
@@ -67,4 +67,4 @@ To train a dispatch model that generalizes to CPUs it has never seen, we collect
 
 Every bare-metal hybrid Intel chip (`i7-12700T`, `i9-14900K`, `Core Ultra 5 225F`, `Core Ultra 5 245KF`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
 
-See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 4.0 KiB linear model turns these 113 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally or generate the interactive HTML fleet dashboard (`dev/lab/report_html.py`).
+See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 4.3 KiB linear model turns these 121 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally or generate the interactive HTML fleet dashboard (`dev/lab/report_html.py`).

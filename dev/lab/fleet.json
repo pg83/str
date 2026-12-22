@@ -44,6 +44,16 @@
     "sha256": "17a819efb2e5722e84db6f392789622e651e33807e19d3503e94e49cf7dc367a",
     "url": "https://view.homelab.cam/view/ba0f66b1ea520a30cf80b357a0bf041e0608d9bd8378e5a99726e8aee81a4b72/amd-epyc-7763-gha.r2-s14.txt.xz"
   },
+  "amd-epyc-9115-vast.r1-67412713.txt.xz": {
+    "bytes": 95300,
+    "sha256": "d8ea6eb612b93f3d1539b3443be4902a132d5e60d61dd99be98a90c227265093",
+    "url": "https://view.homelab.cam/view/43f37d63ac43f33c11753333d0f1e78935590f14a6d26eb3c56ca4974060d98f/amd-epyc-9115-vast.r1-67412713.txt.xz"
+  },
+  "amd-epyc-9115-vast.r2-67412713.txt.xz": {
+    "bytes": 96828,
+    "sha256": "edc11c68a6cb6c51898e8f2a30b277963bad3a96ea165f242f3dd78e7a8fd01e",
+    "url": "https://view.homelab.cam/view/625d1ee5314c0569b04125352c7944b85d00db414cc722aea2edd5adbec849fc/amd-epyc-9115-vast.r2-67412713.txt.xz"
+  },
   "amd-epyc-9115-vast.txt.xz": {
     "bytes": 104500,
     "sha256": "9a736e7ca512e0df8f35581c51f38feaeb57cf3e28adc9ef65338e2aa1a88264",
@@ -141,6 +151,16 @@
     "sha256": "e20977b64f509088031d1db0da31896b1c71b0af54508b4f398a02680a6a596d",
     "url": "https://view.homelab.cam/view/bd39ff5c29514bff8f0bc1d3b16c185cc2b73550fa8d1cd20031cffd2e73ab92/amd-ryzen-7-5800h-vast.txt.xz"
   },
+  "amd-ryzen-7-7800x3d-vast.r1-67412847.txt.xz": {
+    "bytes": 116344,
+    "sha256": "2200d754c9f4deeee967febab026b0b7ff43f081d0d8f936c404d4cfefd229f6",
+    "url": "https://view.homelab.cam/view/71b89e415eeb595a4ef263ff3938c0b9080d570862c5ba6166344b1d86313a9f/amd-ryzen-7-7800x3d-vast.r1-67412847.txt.xz"
+  },
+  "amd-ryzen-7-7800x3d-vast.r2-67412847.txt.xz": {
+    "bytes": 115216,
+    "sha256": "9c2738ffa7ff02d8a83b13195f9a2c589a16067b1e7d8cf97b2686e493315e7c",
+    "url": "https://view.homelab.cam/view/03973fcd7a2b037885013c2afd64e5975d6b1e40665980b28b75cc07cf0b0638/amd-ryzen-7-7800x3d-vast.r2-67412847.txt.xz"
+  },
   "amd-ryzen-7-7800x3d-vast.txt.xz": {
     "sha256": "b8a052c2f0f93a41b1bca6e65ad150487742d2deedc1c063c42d188b72d60447",
     "url": "https://view.homelab.cam/view/373c6f2c0f9fd92700b8822b67ddbaff9e892047273c9b263bc76fa83bfcb4d7/amd-ryzen-7-7800x3d-vast.txt.xz"
@@ -153,6 +173,16 @@
   "amd-ryzen-7-9700x-vast.r1-67271242.txt.xz": {
     "sha256": "d022b871d6b72bc4af7a5c2c9c6392e8da8a979b415ade4fb6e34aa7a3767e25",
     "url": "https://view.homelab.cam/view/2bd7d3bd10c05524e07a147af8b4ed66d341d49b6331c29a5e4fba5a10f7ffaf/amd-ryzen-7-9700x-vast.r1-67271242.txt.xz"
+  },
+  "amd-ryzen-7-9700x-vast.r1-67412705.txt.xz": {
+    "bytes": 144384,
+    "sha256": "f43b85ab7972a74f02f2073d962b8f1ddf6053bcb0e0a19af09e3bde06c00e66",
+    "url": "https://view.homelab.cam/view/26b4f690cbac986801c2419f6fd6ebc41b3d3103c69e06f6b2704c68af3afd29/amd-ryzen-7-9700x-vast.r1-67412705.txt.xz"
+  },
+  "amd-ryzen-7-9700x-vast.r2-67412705.txt.xz": {
+    "bytes": 143104,
+    "sha256": "f3e73b8c8b2b922e228655b0b310e24823fb5f646f3836b32e8e5ab653c6daf1",
+    "url": "https://view.homelab.cam/view/f5ce8951dc70b9b2e6eb0d91ac47d6a88ea26f70e7fa267bc588244ab6757790/amd-ryzen-7-9700x-vast.r2-67412705.txt.xz"
   },
   "amd-ryzen-9-5950x-vast.r0.txt.xz": {
     "bytes": 70084,
@@ -171,6 +201,16 @@
   "amd-ryzen-9-7950x-vast.r1-67271238.txt.xz": {
     "sha256": "b0753b9ca18a6f19cce6dcfd21b2ecb009e33f9781649a3fdf76565471e16c9b",
     "url": "https://view.homelab.cam/view/25d7ce0ce816efd8ffdf48ab1cfbd1d04a975866118c94bb4a4693e508ad1b87/amd-ryzen-9-7950x-vast.r1-67271238.txt.xz"
+  },
+  "amd-ryzen-9-7950x-vast.r1-67415307.txt.xz": {
+    "bytes": 133528,
+    "sha256": "e4d7478db79f4bb7a330b328754fc744e78257940ade50e79a7e4ab807f370be",
+    "url": "https://view.homelab.cam/view/7c22dc32287f266a6796915a7af03b00100dbc7ef9c11dcde299a5e399d818b1/amd-ryzen-9-7950x-vast.r1-67415307.txt.xz"
+  },
+  "amd-ryzen-9-7950x-vast.r2-67415307.txt.xz": {
+    "bytes": 134156,
+    "sha256": "71b8aadb9b9e83741f9e83bceb17e5f20fe41236926cae018f292bc7380f41f5",
+    "url": "https://view.homelab.cam/view/7b9d23dc8daa1151d9c1b3e6e21f0bb9ec7b697158cf16c3a6cbfbfa94afbc0d/amd-ryzen-9-7950x-vast.r2-67415307.txt.xz"
   },
   "amd-ryzen-9-9950x3d-vast.r1-67271250.txt.xz": {
     "sha256": "0467ccc9b6b1f5472b5de4fec094da2c9d1c8be3de8a8230b4fff748ea3d3834",

@@ -138,13 +138,14 @@ def load_kernel_sigs(root, sigs_path=None):
     return manifest
 
 
-def l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1):
-    """Matches l3_share_kb_of() in dispatch.sk bit-for-bit."""
+def l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1, is_intel=False):
+    """Matches l3_share_kb_of() + Intel HV l3_sharing refinement in dispatch.sk bit-for-bit."""
     kb = int(l3_kb)
     if kb:
         if (int(ecx1) >> 31) & 1:
             if kb >= 8192:
-                kb >>= 3
+                div = max(8, int(l3_sharing)) if (is_intel and int(l3_sharing) > 8) else 8
+                kb //= div
         elif int(l3_sharing) > 0:
             kb //= int(l3_sharing)
     if kb < int(l2_kb):
@@ -556,9 +557,10 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
             bits.add('FZRM')
         if l3_incl:
             bits.add('L3_INCL')
-        if meta.get('vendor') == '0x756e6547:0x49656e69:0x6c65746e':
+        is_intel = meta.get('vendor') == '0x756e6547:0x49656e69:0x6c65746e'
+        if is_intel:
             bits.add('INTEL')
-        l3_share_kb = l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1)
+        l3_share_kb = l3_share_kb_of(l2_kb, l3_kb, l3_sharing, ecx1, is_intel=is_intel)
         fam = (eax1 >> 8) & 0xf
         if fam == 0xf:
             fam += (eax1 >> 20) & 0xff
