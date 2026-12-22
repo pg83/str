@@ -214,7 +214,7 @@ def pick_variant_candidate(slot, row, variant):
         want = variant[4:]
 
         if want == 'nt':
-            cands = [c for c in ours if rules.kernel_mode(fam, c) in ('nt', 'nt2', 'ntb')]
+            cands = [c for c in ours if rules.kernel_mode(fam, c) in ('nt', 'nt2')]
         elif want == 'loop':
             cands = [c for c in ours if rules.kernel_mode(fam, c) in ('loop', 'ls')]
         else:

@@ -67,4 +67,4 @@ To train a dispatch model that generalizes to CPUs it has never seen, we collect
 
 Every bare-metal hybrid Intel chip (`i7-12700T`, `i9-14900K`, `Core Ultra 5 225F`, `Core Ultra 5 245KF`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
 
-See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 4.5 KiB linear model turns these 113 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally or generate the interactive HTML fleet dashboard (`dev/lab/report_html.py`).
+See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 4.0 KiB linear model turns these 113 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally or generate the interactive HTML fleet dashboard (`dev/lab/report_html.py`).

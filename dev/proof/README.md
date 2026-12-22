@@ -52,20 +52,19 @@ extended proofs run. It rejects missing and unused direct dependencies,
 including those of the JCC-padded functions, and fails if any runtime-selectable
 size-class kernel in the ELF is omitted from `targets.SIZE_CLASS`. It does not
 invoke a solver. The extended graph has 164 bundle function/configuration pairs,
-all 121 runtime-selectable size-class kernels (`loop`, `ls`, `rep`, `nt`, `nt2`,
-`ntb`, `scan`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr` across every ISA tier
-and JCC-padded twin, runnable standalone via `./build -j8 proof_size_class`),
-and 12 derived wrappers. Bundles sharing the exact same ELF symbol,
-specification, bounds and callees reuse one solver result. Inductive
-machine-code proofs for `memmem` and `strstr` (`dev/proof/search.py`) cover all
-24 substring targets across SSE2, AVX2, EVEX, and EVEX-512 (`strstr_chr`,
-`maximal_suffix`, `two_way_{memmem,strstr}`, `memmem_scan`, `memmem_long`,
-`strstr_page_scan`, `strstr_long`, and `strstr_scan`), with the
-Crochemore-Perrin Critical Factorization Theorem stated at the `maximal_suffix`
-boundary; 52 inductive cases covering every ISA tier, size-class family (`loop`,
-`ls`, `rep`, `nt`, `nt2`, `ntb`, `copy_of`, `copy_ob`, `fill_rep`, `fill_nt`,
-`cmp_scan`, `chr_scan`), and substring kernel class run in `targets.SMOKE` on
-every CI push.
+all 108 runtime-selectable size-class kernels (`loop`, `ls`, `rep`, `nt`, `nt2`,
+`scan`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr` across every ISA tier and
+JCC-padded twin, runnable standalone via `./build -j8 proof_size_class`), and 12
+derived wrappers. Bundles sharing the exact same ELF symbol, specification,
+bounds and callees reuse one solver result. Inductive machine-code proofs for
+`memmem` and `strstr` (`dev/proof/search.py`) cover all 24 substring targets
+across SSE2, AVX2, EVEX, and EVEX-512 (`strstr_chr`, `maximal_suffix`,
+`two_way_{memmem,strstr}`, `memmem_scan`, `memmem_long`, `strstr_page_scan`,
+`strstr_long`, and `strstr_scan`), with the Crochemore-Perrin Critical
+Factorization Theorem stated at the `maximal_suffix` boundary; 50 inductive
+cases covering every ISA tier, size-class family (`loop`, `ls`, `rep`, `nt`,
+`nt2`, `copy_of`, `copy_ob`, `fill_rep`, `fill_nt`, `cmp_scan`, `chr_scan`), and
+substring kernel class run in `targets.SMOKE` on every CI push.
 
 Choose an individual target with `./build proof_SPEC_CONFIG` or
 `./build proof_WRAPPER`. For example, `proof_mempcpy` depends on the

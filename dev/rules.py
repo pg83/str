@@ -137,7 +137,6 @@ MODE_NEEDS = {
     'rep': frozenset(),
     'nt': frozenset(),
     'nt2': frozenset(),
-    'ntb': frozenset(),
     'w_lo': frozenset(),
     'w256': frozenset({'AVX512'}),
     'w512': frozenset({'AVX512'}),
@@ -150,7 +149,7 @@ MODE_FORBIDS = {
 }
 MODE_PRIOR_RANK = {
     'loop': 0, 'w_lo': 0, 'w512': 0, 'w256': 1, 'ls': 2, 'scan': 2,
-    'rep': 3, 'nt': 4, 'nt2': 5, 'ntb': 6, 'glibc': 7, 'sz': 8,
+    'rep': 3, 'nt': 4, 'nt2': 5, 'glibc': 6, 'sz': 7,
 }
 
 
@@ -206,8 +205,6 @@ def kernel_mode(fam, name):
         return 'w_lo'
     if '_rep' in name:
         return 'rep'
-    if '_ntb_' in name:
-        return 'ntb'
     if '_nt2_' in name:
         return 'nt2'
     if '_nt_' in name:
@@ -237,7 +234,7 @@ def canonical_rank(cand, known_bits=frozenset(), is_param=False, param_name=None
     u = isa_of_kernel(cand)
     is_gl = 1 if objective.is_glibc(cand) else 0
     is_rep = 1 if '_rep' in cand else 0
-    is_nt = 1 if ('_nt_' in cand or '_nt2_' in cand or '_ntb_' in cand) else 0
+    is_nt = 1 if ('_nt_' in cand or '_nt2_' in cand) else 0
     is_flags = 1 if cand.endswith('_flags') else 0
     order = ('evex512', 'evex', 'avx2', 'sse42', 'sse2', 'rep', 'glibc')
     u_rank = order.index(u) if u in order else 99
@@ -296,7 +293,7 @@ class Sources:
         self.base_needs = {}
         for name, unit in self.unit.items():
             needs = set(UNITS[unit])
-            if unit == 'evex512' and name.startswith(ZMM_STORE_PREFIXES) and '_nt_' not in name and '_nt2_' not in name and '_ntb_' not in name:
+            if unit == 'evex512' and name.startswith(ZMM_STORE_PREFIXES) and '_nt_' not in name and '_nt2_' not in name:
                 needs.add('ZMM')
             self.base_needs[name] = frozenset(needs)
 
@@ -489,7 +486,7 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
 
 def _mode_alpha_diag(vendor, mode):
     """Diagonal Tikhonov penalties for split Intel (36f) / AMD (29f) mode models."""
-    a_base = TIKHONOV_ALPHA_MODE_NT if mode in ('nt', 'nt2', 'ntb') else TIKHONOV_ALPHA_MODE
+    a_base = TIKHONOV_ALPHA_MODE_NT if mode in ('nt', 'nt2') else TIKHONOV_ALPHA_MODE
     a_tail = TIKHONOV_ALPHA_MODE_TAIL
 
     if vendor == 'amd':
@@ -612,7 +609,7 @@ def tikhonov_mode_forbidden(fam, mode, host, k):
     is_copy_rep = fam in ('copy_no', 'copy_of')
     is_copy_no = fam == 'copy_no'
 
-    if mode in ('nt', 'nt2', 'ntb'):
+    if mode in ('nt', 'nt2'):
 
         if is_copy_no and is_intel:
 
@@ -723,7 +720,7 @@ def resolve_mode_kernel(fam, mode, host_bits, gcands, base_needs, prefer_evex=Fa
     """Map (fam, mode, host_bits, prefer_evex) to the canonical legal kernel."""
     mcands = [c for c in gcands if kernel_mode(fam, c) == mode and base_needs.get(c, frozenset()) <= host_bits]
     if not mcands:
-        if mode in ('nt2', 'ntb'):
+        if mode == 'nt2':
             mcands = [c for c in gcands if kernel_mode(fam, c) == 'nt' and base_needs.get(c, frozenset()) <= host_bits]
         if not mcands:
             mcands = [c for c in gcands if base_needs.get(c, frozenset()) <= host_bits]
@@ -926,7 +923,7 @@ def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_
             e512 = [c for c in mcands if isa_of_kernel(c) == 'evex512']
             if e256 and e512:
                 EX, Ey, Ew = [], [], []
-                k_lo = 20 if md in ('nt', 'nt2', 'ntb') else gen_lo
+                k_lo = 20 if md in ('nt', 'nt2') else gen_lo
                 need_both = needs.get(e256[0], frozenset()) | needs.get(e512[0], frozenset())
                 for m in train_machines:
                     if not (need_both <= hosts[m]['bits']):
@@ -1373,6 +1370,8 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
         elif objective.is_sz(cand):
             if want_sz and gsym not in want_sz:
                 stale_ksigs.append('%s(unknown sz sym %s)' % (cand, gsym))
+        elif objective.is_retired(objective.strip_jcc(cand)):
+            continue
         else:
             exp_o = want_ours.get(cand)
             if exp_o is None:
@@ -1431,7 +1430,7 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
                     wrong_j = [c for c in raw_c if not c.endswith('_jcc') and (c + '_jcc') in raw_set]
                 if wrong_j:
                     bad_jcc.append('%s(%s)' % (slot, ','.join(wrong_j[:3])))
-            got_c = {objective.strip_jcc(c) for c in raw_c}
+            got_c = {objective.strip_jcc(c) for c in raw_c if not objective.is_retired(objective.strip_jcc(c))}
             ex = sorted(got_c - exp)
             mi = sorted(exp - got_c)
             if ex:
@@ -1441,10 +1440,13 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
 
         if slot in run.winners:
             w = objective.strip_jcc(run.winners[slot])
-            if w not in exp:
+            if not objective.is_retired(w) and w not in exp:
                 extra_cands.append('%s:W=%s' % (slot, w))
         if slot in run.pairs:
-            p_extra = sorted({objective.strip_jcc(x) for row in run.pairs[slot] for x in row[:2]} - exp)
+            p_extra = sorted({
+                objective.strip_jcc(x) for row in run.pairs[slot] for x in row[:2]
+                if not objective.is_retired(objective.strip_jcc(x))
+            } - exp)
             if p_extra:
                 extra_cands.append('%s:T+[%s]' % (slot, ','.join(p_extra)))
 
@@ -1768,7 +1770,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             flat_intel = [v for row in fmodel.mode_weights_intel for v in row]
             flat_amd = [v for row in fmodel.mode_weights_amd for v in row]
             flat_generic = [v for row in fmodel.mode_weights_generic for v in row]
-            nt_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md in ('nt', 'nt2', 'ntb'))
+            nt_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md in ('nt', 'nt2'))
             rep_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md == 'rep')
             flags = tikhonov_family_flags(fam)
             text += _fmt_i16_array('tikhonov_%s_intel_w' % fam, flat_intel) + ['']

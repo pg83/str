@@ -606,11 +606,11 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     l3 = f.l3_log2
     l3s = f.l3_share_log2
     n = u32(TIKHONOV_K_HI) - gen_lo
-    pref: [144]i64
+    pref: [120]i64
     feat: [36]i32
     p = &pref[0]
 
-    where n_modes <= 6, n <= 23:
+    where n_modes <= 5, n <= 23:
         for m in 0..n_modes:
             p[m * TIKHONOV_STRIDE] = 0
 

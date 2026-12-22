@@ -16,6 +16,9 @@ UNITS = ('sse2', 'rep', 'sse42', 'avx2', 'evex', 'evex512')
 FORMAT_VER = 3
 GLIBC_SUFFIX = '_glibc'
 SZ_SUFFIX = '_sz'
+# Retired size-class kernels still present in historical fleet probes: kept as
+# bridge nodes while solving the paired WLS graph, then excluded from outputs.
+RETIRED_PREFIXES = ('copy_no_ntb_', 'copy_ob_ls_')
 LOOKS = 2
 RES_BAND = 0.004
 HYSTERESIS = 0.25
@@ -40,6 +43,10 @@ def is_sz(name):
 
 def is_external(name):
     return is_glibc(name) or is_sz(name)
+
+
+def is_retired(name):
+    return name.startswith(RETIRED_PREFIXES)
 
 
 def _compiler_source_fingerprint(root):
@@ -617,17 +624,20 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
             if not got:
                 continue
             cost, var = got
-            best_all = min(cost, key=cost.get)
+            active_comp = [c for c in best_comp if not is_retired(c)]
+            if not active_comp:
+                continue
+            best_all = min(active_comp, key=cost.get)
             wls_all[m][slot] = {
                 c: (
                     max(0.0, cost[c] - cost[best_all]),
                     math.sqrt(max(0.0, var(c, best_all))),
                     max(0.0, (cost[c] - cost[best_all]) - max(floor, z * math.sqrt(max(0.0, var(c, best_all))))),
                 )
-                for c in best_comp
+                for c in active_comp
             }
-            ours_cands = [c for c in best_comp if not is_external(c)]
-            sz_cands = [c for c in best_comp if is_sz(c)]
+            ours_cands = [c for c in active_comp if not is_external(c)]
+            sz_cands = [c for c in active_comp if is_sz(c)]
             if ours_cands:
                 best_ours = min(ours_cands, key=cost.get)
                 wls_ours[m][slot] = {
@@ -638,7 +648,7 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
                     )
                     for c in ours_cands
                 }
-            gl_cands = [c for c in best_comp if is_glibc(c)]
+            gl_cands = [c for c in active_comp if is_glibc(c)]
             if len(gl_cands) == 1 and (ours_cands or sz_cands):
                 g = gl_cands[0]
                 vs_glibc[m][slot] = {
