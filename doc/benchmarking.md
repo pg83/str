@@ -1,6 +1,6 @@
 # The Harness: Measuring Nanoseconds Without Fooling Yourself
 
-Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 61 CPUs (laptops, dual-socket Xeons, hybrid P/E desktops, and cloud VMs) is harder than writing the SIMD loops themselves. Almost every classic microbenchmarking mistake actively **favors the wrong kernel**.
+Measuring a 20-nanosecond `strlen` or a 4 MiB `memset` accurately across 59 CPUs (laptops, dual-socket Xeons, hybrid P/E desktops, and cloud VMs) is harder than writing the SIMD loops themselves. Almost every classic microbenchmarking mistake actively **favors the wrong kernel**.
 
 [`dev/lab/bench.c`](../dev/lab/bench.c) and [`dev/lab/objective.py`](../dev/lab/objective.py) were built to systematically close each of those traps.
 
@@ -34,7 +34,7 @@ After writing to `dst`, the harness performs a **mandatory read-after-write cons
 
 ## Trap 3: Comparing Against the Wrong Baseline or Stale Binaries
 
-When you collect measurements across 61 heterogeneous machines over weeks, it is dangerously easy to mix runs from slightly different compiler outputs or compare against different glibc versions on different distros.
+When you collect measurements across 59 heterogeneous machines over weeks, it is dangerously easy to mix runs from slightly different compiler outputs or compare against different glibc versions on different distros.
 
 **How `str` fixes it:**
 
@@ -44,7 +44,7 @@ When you collect measurements across 61 heterogeneous machines over weeks, it is
 
 ## Trap 4: False Positives Across 120+ Slots
 
-Testing 5–12 candidate kernels across ~120 slots on 61 machines means **thousands of pairwise comparisons**. A naive `p < 0.05` t-test produces hundreds of bogus "wins" purely from noise and thermal drift.
+Testing 5–12 candidate kernels across ~120 slots on 59 machines means **thousands of pairwise comparisons**. A naive `p < 0.05` t-test produces hundreds of bogus "wins" purely from noise and thermal drift.
 
 **How `bench.c` + `objective.py` fix it:**
 
@@ -53,18 +53,18 @@ Testing 5–12 candidate kernels across ~120 slots on 61 machines means **thousa
 - **Overdispersed WLS across repeated runs (`dev/lab/objective.py`):** Independent runs on the same machine (`2–12` runs per host) are pooled in log-time space using weighted least squares with between-run overdispersion (`tau^2`), so run-to-run microarchitectural jitter (address randomization, page coloring, turbo state) widens the standard error honestly instead of being averaged away.
 - **Conservative Lower Confidence Bounds (`z = 2.0`):** Both our audit (`max_lcb`, `sum_lcb`) and our `Win / Tie / Loss` counts require a full `2σ` margin before calling a slot faster or slower than glibc.
 
-## The 61-CPU Fleet (`dev/lab/fleet.json`)
+## The 59-CPU Fleet (`dev/lab/fleet.json`)
 
-To train a dispatch model that generalizes to CPUs it has never seen, we collected **173 validated runs across 61 logical hosts and 38 distinct x86-64 microarchitectures** spanning 15 years of silicon and **all 7 ISA bundles** (including pure SSE2 `base`):
+To train a dispatch model that generalizes to CPUs it has never seen, we collected **99 validated runs across 59 logical hosts and 32 distinct x86-64 microarchitectures** spanning 15 years of silicon and every measured ISA tier (`sse42`, `avx2`, `avx2_jcc`, `evex`, `evex_jcc`, `evex512`, plus `base` verified in `check_dispatch.py`):
 
 | Era / Family | Representative Fleet CPUs | ISA Bundle |
 |---|---|---|
-| 2010–2011 Pre-AVX / Pre-ERMS | AMD Phenom II X6 1045T (`base`), Intel Xeon E5645, Core i5-2400, Xeon E5-2660 | `base`, `sse42` |
-| 2012–2016 Ivy Bridge / Haswell / Broadwell | Core i5-3470, Xeon E5-2650 v2, E5-2667 v2, Core i5-4590, Pentium G3258, Xeon E5-2673 v3, E5-2660 v4, E5-2696 v4 | `sse42`, `avx2` |
-| 2017–2020 Skylake / Coffee / Comet / Cascade | Core i7-6700, i7-8700, i3-10100, Pentium Gold G6400, Xeon Gold 6148, Gold 6230, W-2223, Silver 4214 | `sse42`, `avx2_jcc`, `evex_jcc` |
-| 2021–2025 Ice / Tiger / Rocket / Alder / Raptor / Arrow / Sapphire / Emerald / Granite | Core i7-11700K, i7-11800H, i5-12400F, **i5-12600K (P+E)**, **i7-14700 (P+E)**, **Core Ultra 5 225F (P+E)**, Xeon Gold 6338, Gold 6430, Gold 6526Y, Platinum 8370C, Platinum 8558, Platinum 8573C (`fsrs=0/1`), Xeon 6952P, 6973P-C, 6975P-C | `avx2`, `evex512` |
-| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 5 1600 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), Ryzen 5 5600X, Ryzen 7 5800H, Threadripper PRO 5975WX & EPYC 7713 / 7763 (Zen 3), Ryzen 9 7950X, 7800X3D, 8945H, Threadripper 7980X, EPYC 9354P / 9654 / 9V74 / 9754 (Zen 4 / Zen 4c), Ryzen AI 9 HX 370, Ryzen 7 9700X, 9950X3D, Threadripper 9960X & EPYC 9115 / 9V45 (Zen 5) | `avx2`, `evex512` |
+| 2010–2011 Westmere / Sandy Bridge | Intel Xeon E5645, Core i7-2600, Xeon E5-2660 | `sse42` |
+| 2012–2016 Ivy Bridge / Haswell / Broadwell | Xeon E5-2650 v2, E5-2667 v2, Core i5-4590, Pentium G3258, Xeon E5-2673 v3, Core i7-6850K, Xeon E5-2660 v4, E5-2696 v4 | `sse42`, `avx2` |
+| 2017–2020 Skylake / Kaby / Coffee / Comet / Cascade | Core i7-6700, i5-7600K, i7-8700, i5-10400, Pentium Gold G6400, Xeon W-2123, Gold 6136, Gold 6148, Gold 6230, Silver 4214 | `sse42`, `avx2_jcc`, `evex_jcc` |
+| 2021–2025 Ice / Tiger / Rocket / Alder / Raptor / Arrow / Emerald / Granite | Core i5-11600K, i7-11800H, i5-12400F, **i7-12700T (P+E)**, i5-14600K, **i9-14900K (P+E)**, **Core Ultra 5 225F (P+E)**, Core Ultra 5 245K, Xeon Gold 6338, Gold 6526Y, Platinum 8558, Platinum 8573C (`fsrs=0/1`), Xeon 6973P-C, 6975P-C | `avx2`, `evex512` |
+| 2018–2025 AMD Zen+ through Zen 5 | Ryzen 7 2700 (Zen+), Ryzen 5 3600 & EPYC 7702 (Zen 2), Ryzen 5 5600X, Ryzen 7 5800H, Ryzen 9 5950X & EPYC 7713 / 7763 (Zen 3), Ryzen 9 7950X, 7800X3D, PRO 7945, Threadripper 7980X, EPYC 9654 / 9V74 (Zen 4), Ryzen AI 9 HX 370, Ryzen 7 9700X, 9950X3D, Threadripper 9960X & EPYC 9115 / 9V45 (Zen 5) | `avx2`, `evex512` |
 
-Every hybrid Intel chip (`i5-12600K`, `i7-14700`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
+Every bare-metal hybrid Intel chip (`i7-12700T`, `i9-14900K`, `Core Ultra 5 225F`) is measured **twice as two first-class hosts**: once pinned strictly to P-cores (`ECORE=0`) and once pinned strictly to E-cores (`ECORE=1`), because their optimal kernels diverge drastically on the exact same die.
 
-See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 3.4 KiB linear model turns these 173 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally or generate the interactive HTML fleet dashboard (`dev/lab/report_html.py`).
+See [`doc/dispatch-ml.md`](dispatch-ml.md) for how a 4.8 KiB linear model turns these 99 runs into exact runtime dispatch decisions, and [`dev/lab/README.md`](../dev/lab/README.md) for the exact CLI commands to reproduce any benchmark locally or generate the interactive HTML fleet dashboard (`dev/lab/report_html.py`).

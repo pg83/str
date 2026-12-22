@@ -119,6 +119,7 @@ TIKHONOV_REP_MIN_NOFSRM = 13   # rep movsb/stosb requires >= 8 KiB when FSRM is 
 TIKHONOV_REP_MIN_NOERMS_FILL = 17  # fill_rep requires >= 128 KiB when ERMS is absent
 TIKHONOV_FLAG_FILL = 1
 TIKHONOV_FLAG_COPY_REP = 2
+TIKHONOV_FLAG_COPY_NO = 4
 
 # Tikhonov regularization strengths alpha (diagonal D = diag(alpha_int, alpha_slope, ...)).
 TIKHONOV_ALPHA_MODE = 8.0
@@ -543,6 +544,8 @@ def tikhonov_family_flags(fam):
 
     if fam in ('copy_no', 'copy_of'):
         flags |= TIKHONOV_FLAG_COPY_REP
+    if fam == 'copy_no':
+        flags |= TIKHONOV_FLAG_COPY_NO
     return flags
 
 def tikhonov_mode_feat(host, k):
@@ -586,18 +589,22 @@ def tikhonov_dot(w_i16, x_int):
 def tikhonov_mode_forbidden(fam, mode, host, k):
     """Hard physical guardrails matching tikhonov_solve_regimes in dispatch.sk."""
     bits = host['bits']
+    l2 = host['l2_log2']
     l3 = host['l3_log2']
     l3s = host['l3_share_log2']
     is_amd = 'AMD' in bits
+    is_intel = 'INTEL' in bits
     is_fill = fam == 'fill'
     is_copy_rep = fam in ('copy_no', 'copy_of')
+    is_copy_no = fam == 'copy_no'
 
     if mode in ('nt', 'nt2', 'ntb'):
 
-        if is_fill and (k <= l3s or (is_amd and k + 2 <= l3)):
-            return True
+        if is_copy_no and is_intel:
 
-        if not is_fill and k < l3s:
+            if k < l3s:
+                return True
+        elif k <= l3s or (is_fill and is_amd and k + 2 <= l3):
             return True
 
     if mode == 'rep':
@@ -609,6 +616,9 @@ def tikhonov_mode_forbidden(fam, mode, host, k):
             return True
 
         if 'ERMS' not in bits and is_fill and k < TIKHONOV_REP_MIN_NOERMS_FILL:
+            return True
+
+        if not is_amd and 'FSRM' not in bits and l2 >= 20 and ((is_fill and k + 3 <= l2) or (is_copy_no and k + 4 <= l2)):
             return True
 
         if 'ZEN5' in bits and l3 >= 26 and k >= 22 and k <= l3s:
