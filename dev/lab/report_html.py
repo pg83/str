@@ -460,9 +460,7 @@ tr:hover .s-rm { visibility: visible; }
 <div id="summary-wrap"></div>
 
 <h2>Detailed Comparison</h2>
-<div class="hint" style="margin:0 0 6px 0">
-  Cells show % delta vs glibc 2.43 (negative = faster). Color uses ClickHouse's green (&lt;= 0% / best) -&gt; yellow (2x) -&gt; red (10x) scale; bold = statistically significant at z = 2.0 (or row best in Implementation view). Hover any cell for exact kernel, SE, and CPU geometry.
-</div>
+<div class="hint" id="det-hint" style="margin:0 0 6px 0"></div>
 <div class="details-wrap"><table class="details-tbl"><thead id="det-head"></thead><tbody id="det-body"></tbody></table></div>
 
 <div class="footer">
@@ -679,31 +677,91 @@ function fmtPct1(ratio) {
   return (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
 }
 
-function cellColor(ratio) {
-  let r = 0, g = 0, b = 0;
+function lerpStops(val, stops) {
+  if (val <= stops[0][0]) {
+    return stops[0][1];
+  }
 
-  if (ratio !== null && ratio !== undefined) {
-    if (ratio <= 1.0) {
-      g = 255;
-    } else if (ratio <= 2.0) {
-      g = 255;
-      r = (ratio - 1.0) * 255;
-    } else if (ratio <= 10.0) {
-      g = ((10.0 - ratio) / 8.0) * 255;
-      r = 255;
-    } else {
-      r = (1.0 - ((ratio - 10.0) / ((ratio - 10.0) + 1000.0))) * 255;
+  for (let i = 1; i < stops.length; i++) {
+    if (val <= stops[i][0]) {
+      const [x0, c0] = stops[i - 1], [x1, c1] = stops[i];
+      const t = (val - x0) / (x1 - x0);
+      return [
+        Math.round(c0[0] + (c1[0] - c0[0]) * t),
+        Math.round(c0[1] + (c1[1] - c0[1]) * t),
+        Math.round(c0[2] + (c1[2] - c0[2]) * t),
+      ];
     }
   }
 
-  if (document.documentElement.getAttribute('data-theme') === 'dark') {
-    r /= 1.5;
-    g /= 1.5;
-    b /= 1.5;
-  }
+  return stops[stops.length - 1][1];
+}
 
-  const fg = (ratio === null || ratio === undefined || ratio > 10.0) ? '#ffffff' : '#000000';
-  return [`rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`, fg];
+const CPU_STOPS_LIGHT = [
+  [-30, [52, 208, 88]],
+  [-12, [138, 234, 152]],
+  [-3, [218, 248, 222]],
+  [0, [255, 255, 255]],
+  [3, [255, 249, 200]],
+  [10, [255, 228, 96]],
+  [25, [255, 156, 66]],
+  [50, [235, 72, 62]],
+];
+
+const CPU_STOPS_DARK = [
+  [-30, [28, 138, 62]],
+  [-12, [18, 96, 56]],
+  [-3, [10, 62, 58]],
+  [0, [6, 46, 65]],
+  [3, [56, 64, 34]],
+  [10, [112, 98, 20]],
+  [25, [162, 82, 20]],
+  [50, [178, 40, 38]],
+];
+
+const IMPL_STOPS_LIGHT = [
+  [0, [138, 234, 152]],
+  [3, [230, 248, 224]],
+  [10, [255, 242, 148]],
+  [25, [255, 214, 74]],
+  [60, [255, 146, 56]],
+  [150, [235, 72, 62]],
+];
+
+const IMPL_STOPS_DARK = [
+  [0, [26, 128, 60]],
+  [3, [14, 72, 56]],
+  [10, [96, 88, 22]],
+  [25, [138, 108, 18]],
+  [60, [165, 82, 20]],
+  [150, [178, 40, 38]],
+];
+
+function cellColor(ratio, mode) {
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const pct = (ratio - 1.0) * 100.0;
+  const stops = mode === 'impl'
+    ? (dark ? IMPL_STOPS_DARK : IMPL_STOPS_LIGHT)
+    : (dark ? CPU_STOPS_DARK : CPU_STOPS_LIGHT);
+  const [r, g, b] = lerpStops(pct, stops);
+  const redCutoff = mode === 'impl' ? 110 : 38;
+  const fg = dark ? '#f1f5f9' : (pct >= redCutoff ? '#ffffff' : '#111111');
+  return [`rgb(${r},${g},${b})`, fg];
+}
+
+function renderLegend(mode) {
+  const el = document.getElementById('det-hint');
+  const marks = mode === 'impl'
+    ? [[1.0, 'best'], [1.05, '+5%'], [1.15, '+15%'], [1.35, '+35%'], [1.75, '+75%'], [2.5, '+150%']]
+    : [[0.75, '-25%'], [0.90, '-10%'], [1.00, '0%'], [1.05, '+5%'], [1.15, '+15%'], [1.30, '+30%'], [1.50, '+50%']];
+  const swatches = marks.map(([r, lbl]) => {
+    const [bg, fg] = cellColor(r, mode);
+    return `<span style="display:inline-block;padding:0 5px;margin:0 1px;border-radius:3px;border:1px solid var(--border);background:${bg};color:${fg};font-family:monospace">${lbl}</span>`;
+  }).join('');
+  const desc = mode === 'impl'
+    ? 'Cells show % vs glibc 2.43; color = relative to row best (bold = best): '
+    : 'Cells show % vs glibc 2.43 (negative = faster, bold = significant at z = 2.0): ';
+  el.innerHTML = desc + swatches;
 }
 
 function machineTooltip(m) {
@@ -793,6 +851,7 @@ function render() {
   }
 
   if (viewMode === 'cpu') {
+    renderLegend('cpu');
     document.getElementById('summary-title').textContent = 'Per-CPU Geomean: str vs glibc 2.43';
     document.getElementById('summary-hint').textContent = 'Negative % (green left bar) = str faster than glibc 2.43. Click a CPU to isolate it in the detail table.';
     cpuStats.sort((a, b) => a.gm - b.gm);
@@ -869,7 +928,7 @@ function render() {
         if (c) {
           const [ratio, se, sig, kern] = c;
           td.textContent = fmtPct1(ratio);
-          const [bg, fg] = cellColor(ratio);
+          const [bg, fg] = cellColor(ratio, 'cpu');
           td.style.background = bg; td.style.color = fg;
 
           if (sig !== 0) {
@@ -892,6 +951,7 @@ function render() {
       detBody.appendChild(tr);
     }
   } else {
+    renderLegend('impl');
     // Implementation comparison across selected CPUs (ClickBench style).
     document.getElementById('summary-title').textContent = 'Implementation Ranking Across Selected CPUs & Workloads';
     document.getElementById('summary-hint').textContent = 'Geometric mean ratio vs glibc 2.43 across all selected (CPU, slot) pairs where the implementation is legal.';
@@ -1015,7 +1075,7 @@ function render() {
         if (s) {
           const rel = s.gm / rowBest;
           td.textContent = fmtPct1(s.gm);
-          const [bg, fg] = cellColor(rel);
+          const [bg, fg] = cellColor(rel, 'impl');
           td.style.background = bg; td.style.color = fg;
 
           if (rel <= 1.00001) {
