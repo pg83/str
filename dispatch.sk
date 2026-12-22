@@ -603,11 +603,11 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
     l3 = f.l3_log2
     l3s = f.l3_share_log2
     n = u32(TIKHONOV_K_HI) - gen_lo
-    pref: [120]i64
+    pref: [144]i64
     feat: [36]i32
     p = &pref[0]
 
-    where n_modes <= 5, n <= 23:
+    where n_modes <= 6, n <= 23:
         for m in 0..n_modes:
             p[m * TIKHONOV_STRIDE] = 0
 
@@ -621,7 +621,10 @@ fn tikhonov_solve_regimes(f: *str_facts, spec: *tikhonov_spec, legal_mask: u32, 
 
                 row = m * TIKHONOV_STRIDE
                 w_off = m * n_feat
-                forbid_nt = ((nt_mask >> m) & 1) != 0 and (k <= l3s or (is_fill and is_amd and k + 2 <= l3))
+                forbid_nt = ((nt_mask >> m) & 1) != 0 and (
+                    (is_fill and (k <= l3s or (is_amd and k + 2 <= l3)))
+                    or (not is_fill and k < l3s)
+                )
                 forbid_rep = ((rep_mask >> m) & 1) != 0 and (
                     (not has_fsrm and k < u32(TIKHONOV_REP_MIN_NOFSRM))
                     or (not has_erms and is_copy_rep)

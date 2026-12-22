@@ -186,6 +186,21 @@ fn cmp_loop(a: *u8[n], b: *u8[n], n: usize) -> i32:
         return 0
 
 
+@kernel(cmp, 7..63)
+fn cmp_scan(a: *u8[n], b: *u8[n], n: usize) -> i32:
+    i = 64 - (usize(a) & (W - 1))
+    lim = n - W
+
+    @unroll(1)
+    while i < lim step i += W if diff = cmp_vec(a, b, i):
+        return diff
+
+    if diff = cmp_vec(a, b, n - W):
+        return diff
+
+    return 0
+
+
 kernel memcmp(pa: *void, pb: *void, n: usize) -> i32:
     a: *u8 = pa
     b: *u8 = pb

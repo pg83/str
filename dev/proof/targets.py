@@ -59,11 +59,15 @@ def _size_class_entries():
         ('copy_no', (
             'copy_no_loop_sse2', 'copy_no_loop_avx2', 'jcc.copy_no_loop_avx2',
             'copy_no_loop_evex', 'jcc.copy_no_loop_evex', 'copy_no_loop_evex512',
+            'copy_no_ls_sse2', 'copy_no_ls_avx2', 'jcc.copy_no_ls_avx2',
+            'copy_no_ls_evex', 'jcc.copy_no_ls_evex', 'copy_no_ls_evex512',
             'copy_no_rep_sse2', 'copy_no_rep_avx2', 'jcc.copy_no_rep_avx2',
             'copy_no_nt_sse2', 'copy_no_nt_avx2', 'jcc.copy_no_nt_avx2',
             'copy_no_nt_evex', 'jcc.copy_no_nt_evex', 'copy_no_nt_evex512', 'jcc.copy_no_nt_evex512',
             'copy_no_nt2_sse2', 'copy_no_nt2_avx2', 'jcc.copy_no_nt2_avx2',
             'copy_no_nt2_evex', 'jcc.copy_no_nt2_evex', 'copy_no_nt2_evex512', 'jcc.copy_no_nt2_evex512',
+            'copy_no_ntb_sse2', 'copy_no_ntb_avx2', 'jcc.copy_no_ntb_avx2',
+            'copy_no_ntb_evex', 'jcc.copy_no_ntb_evex', 'copy_no_ntb_evex512', 'jcc.copy_no_ntb_evex512',
         )),
         ('copy_of', (
             'copy_of_loop_sse2', 'copy_of_loop_avx2', 'jcc.copy_of_loop_avx2',
@@ -76,6 +80,8 @@ def _size_class_entries():
         ('copy_ob', (
             'copy_ob_loop_sse2', 'copy_ob_loop_avx2', 'jcc.copy_ob_loop_avx2',
             'copy_ob_loop_evex', 'jcc.copy_ob_loop_evex', 'copy_ob_loop_evex512',
+            'copy_ob_ls_sse2', 'copy_ob_ls_avx2', 'jcc.copy_ob_ls_avx2',
+            'copy_ob_ls_evex', 'jcc.copy_ob_ls_evex', 'copy_ob_ls_evex512',
             'copy_ob_nt_sse2', 'copy_ob_nt_avx2', 'jcc.copy_ob_nt_avx2',
             'copy_ob_nt_evex', 'jcc.copy_ob_nt_evex', 'copy_ob_nt_evex512', 'jcc.copy_ob_nt_evex512',
         )),
@@ -89,10 +95,14 @@ def _size_class_entries():
         ('memcmp_large', (
             'cmp_loop_sse2', 'cmp_loop_avx2', 'jcc.cmp_loop_avx2',
             'cmp_loop_evex', 'jcc.cmp_loop_evex', 'cmp_loop_evex512', 'jcc.cmp_loop_evex512',
+            'cmp_scan_sse2', 'cmp_scan_avx2', 'jcc.cmp_scan_avx2',
+            'cmp_scan_evex', 'jcc.cmp_scan_evex', 'cmp_scan_evex512', 'jcc.cmp_scan_evex512',
         )),
         ('memchr_large', (
             'chr_loop_sse2', 'chr_loop_sse42', 'chr_loop_avx2', 'jcc.chr_loop_avx2',
             'chr_loop_evex', 'jcc.chr_loop_evex', 'chr_loop_evex512', 'jcc.chr_loop_evex512',
+            'chr_scan_sse2', 'chr_scan_sse42', 'chr_scan_avx2', 'jcc.chr_scan_avx2',
+            'chr_scan_evex', 'jcc.chr_scan_evex', 'chr_scan_evex512', 'jcc.chr_scan_evex512',
         )),
     )
     return tuple(('sc_' + sym.replace('.', '_'), sym, spec) for spec, syms in families for sym in syms)
@@ -186,18 +196,23 @@ SMOKE = (
     ('memchr_avx2', 'avx2.memchr_avx2', 'memchr', ('--induct', '--classes', '1')),
     # The alignment loop can test a pointer beyond the end before exiting.
     ('chr_loop_evex512', 'chr_loop_evex512', 'memchr_large', ('--induct', '--classes', '256', '--align', '1')),
+    ('chr_scan_evex512', 'chr_scan_evex512', 'memchr_large', ('--induct', '--classes', '64', '--align', '1')),
+    ('cmp_scan_evex512', 'cmp_scan_evex512', 'memcmp_large', ('--induct', '--classes', '64', '--align', '1')),
     ('truffle_scan32_avx2_jcc', 'avx2_jcc.truffle_scan32_jcc', 'truffle_scan32', ('--induct', '--classes', '1')),
     ('copy_no_loop_sse2', 'copy_no_loop_sse2', 'copy_no', ('--induct', '--class-lo', '9', '--align', '0')),
     ('copy_no_loop_avx2', 'copy_no_loop_avx2', 'copy_no', ('--induct', '--class-lo', '9', '--align', '0')),
+    ('copy_no_ls_evex512', 'copy_no_ls_evex512', 'copy_no', ('--induct', '--classes', '1')),
     ('copy_no_rep_sse2', 'copy_no_rep_sse2', 'copy_no', ('--induct', '--classes', '1')),
     ('copy_no_rep_avx2', 'copy_no_rep_avx2', 'copy_no', ('--induct', '--classes', '1')),
     ('copy_no_nt_avx2', 'copy_no_nt_avx2', 'copy_no', ('--induct', '--classes', '1')),
     ('copy_no_nt2_avx2', 'copy_no_nt2_avx2', 'copy_no', ('--induct', '--classes', '1')),
     ('copy_no_nt2_evex512', 'copy_no_nt2_evex512', 'copy_no', ('--induct', '--classes', '1')),
+    ('copy_no_ntb_evex512', 'copy_no_ntb_evex512', 'copy_no', ('--induct', '--classes', '1')),
     ('copy_of_loop_avx2', 'copy_of_loop_avx2', 'copy_of', ('--induct', '--classes', '1')),
     ('copy_of_rep_sse2', 'copy_of_rep_sse2', 'copy_of', ('--induct', '--classes', '1')),
     ('copy_of_nt_avx2', 'copy_of_nt_avx2', 'copy_of', ('--induct', '--classes', '1')),
     ('copy_ob_loop_evex', 'copy_ob_loop_evex', 'copy_ob', ('--induct', '--classes', '1')),
+    ('copy_ob_ls_evex512', 'copy_ob_ls_evex512', 'copy_ob', ('--induct', '--classes', '1')),
     ('copy_ob_nt_evex512', 'copy_ob_nt_evex512', 'copy_ob', ('--induct', '--classes', '1')),
     ('fill_loop_evex', 'fill_loop_evex', 'fill_large', ('--induct', '--class-lo', '9', '--align', '0')),
     ('fill_rep', 'fill_rep', 'fill_large', ('--induct', '--classes', '1')),

@@ -2728,6 +2728,12 @@ int main(void) {
             self.skipTest('lab sysroot/archive/sigs.c not built yet')
         archive = bdir / 'libstr.a'
         names_src = bdir / 'sigs.c'
+        libsz = bdir / 'libsz.a'
+        if not libsz.exists():
+            libsz = root / '.build/lab/libsz.a'
+        if not libsz.exists():
+            self.skipTest('libsz.a not built yet')
+        extra_archives = (libsz,)
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
@@ -2736,7 +2742,7 @@ int main(void) {
 
             # 1. Baseline link.
             b_orig = tdir / 'bench_orig'
-            lab.link_static(sysroot, b_orig, bench_c, archive, flags, extra_sources=(names_src,))
+            lab.link_static(sysroot, b_orig, bench_c, archive, flags, extra_sources=(names_src,), extra_archives=extra_archives)
             orig = lab.verify_bench_binary(b_orig)['symbols']
 
             # 2. Add 2 dummy entries to names.c (reproduces the 376 -> 378 unroll shift bug).
@@ -2751,7 +2757,7 @@ int main(void) {
                 )
             )
             b_names = tdir / 'bench_plus2_names'
-            lab.link_static(sysroot, b_names, bench_c, archive, flags, extra_sources=(names_plus2,))
+            lab.link_static(sysroot, b_names, bench_c, archive, flags, extra_sources=(names_plus2,), extra_archives=extra_archives)
             plus2 = lab.verify_bench_binary(b_names)['symbols']
 
             for name in ('main', *lab.BENCH_HOT_FNS, *lab.GLIBC_HOT_FNS):
@@ -2769,7 +2775,7 @@ int main(void) {
             grown_c = tdir / 'bench_grown.c'
             grown_c.write_text(bench_txt.replace(marker, pad_fn + marker, 1))
             b_grown = tdir / 'bench_grown'
-            lab.link_static(sysroot, b_grown, grown_c, archive, flags, extra_sources=(names_src,))
+            lab.link_static(sysroot, b_grown, grown_c, archive, flags, extra_sources=(names_src,), extra_archives=extra_archives)
             grown = lab.verify_bench_binary(b_grown)['symbols']
 
             for name in lab.GLIBC_HOT_FNS:

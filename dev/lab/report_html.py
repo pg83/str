@@ -214,7 +214,9 @@ def pick_variant_candidate(slot, row, variant):
         want = variant[4:]
 
         if want == 'nt':
-            cands = [c for c in ours if rules.kernel_mode(fam, c) in ('nt', 'nt2')]
+            cands = [c for c in ours if rules.kernel_mode(fam, c) in ('nt', 'nt2', 'ntb')]
+        elif want == 'loop':
+            cands = [c for c in ours if rules.kernel_mode(fam, c) in ('loop', 'ls')]
         else:
             cands = [c for c in ours if rules.kernel_mode(fam, c) == want]
         return min(cands, key=lambda c: ours[c][0]) if cands else None

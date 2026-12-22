@@ -462,7 +462,7 @@ class Memchr(Scan):
         return S.not_(S.is_zero(r)), S.sub(r, self.s)
 
     def contracts(self, img, entry):
-        return {t: self.c_large for t in named_targets(img, entry, ('memchr_large_', 'chr_loop_'))}
+        return {t: self.c_large for t in named_targets(img, entry, ('memchr_large_', 'chr_loop_', 'chr_scan_'))}
 
     def c_large(self, prover, st):
         frm = st.gpr['rdi']
@@ -488,9 +488,9 @@ class MemchrLarge(Memchr):
         return params, assume + [S.ult(d, self.n)] + [S.or_(S.ule(d, const(64, j)), S.not_(self.at(const(64, j)))) for j in range(32)]
 
     def keep_unrolling(self, prev, now):
-        # The short alignment and tail loops consume a single vector. Their
-        # guard can see a pointer past the end. Induct on the four-load loop.
-        return len(now.loads) - len(prev.loads) == 1
+        # Short alignment loops in multi-loop kernels consume one vector while
+        # the main loop consumes 4+ vectors; single-loop chr_scan inducts at 1.
+        return False
 
     def contracts(self, img, entry):
         return {}
@@ -878,15 +878,21 @@ class CopyNo(Copy):
         return {}
 
     def loop_specs(self, img, entry):
-        # Detect the fused two-page streaming loop in copy_no_nt2 (outer step 8192,
-        # inner step pack4.BYTES over two 4096-byte stripes sharing one header).
+        # Detect custom multi-pointer loops in copy_no_nt2 (two-page streaming,
+        # 2 back-edges) and copy_no_bidir / copy_no_ntb (head+tail converging,
+        # 1 back-edge with +64/-64 pointer pairs).
         loops = _search.natural_loops(img, entry)
         out = {}
         for head, info in loops.items():
-            if len(info['backs']) != 2:
-                continue
             insns = info['insns']
             body = info['body']
+            if len(info['backs']) == 1:
+                spec = self._detect_bidir_loop(body, insns)
+                if spec is not None:
+                    out[head] = spec
+                continue
+            if len(info['backs']) != 2:
+                continue
             nt_stores = []
             loads = []
             decs = set()
@@ -935,6 +941,137 @@ class CopyNo(Copy):
                 continue
             out[head] = self._nt2_loop_spec(body, reg_dp, reg_sp, reg_j, reg_end2, step)
         return out
+
+    def _detect_bidir_loop(self, body, insns):
+        stores = {}
+        loads = {}
+        adds = {}
+        cmps = []
+        written = set()
+        store_mns = ('movntdq', 'vmovntdq', 'movdqa', 'vmovdqa', 'vmovdqa64', 'vmovdqa32', 'movdqu', 'vmovdqu', 'vmovdqu64', 'vmovdqu32')
+        load_mns = ('movdqu', 'movups', 'vmovdqu', 'vmovdqu64', 'vmovdqu32', 'vmovdqu8', 'vmovups')
+        for pc in sorted(body):
+            j = insns[pc]
+            mn = j['mnemonic']
+            ops = j['ops']
+            for r in j['regs']:
+                if r['access'] in ('Write', 'ReadWrite', 'CondWrite') and r['full'] in X.GPR:
+                    written.add(X.GPR[r['full']][0])
+            if mn in store_mns and ops and ops[0]['kind'] == 'Memory':
+                m = ops[0]['mem']
+                if m.get('base') in X.GPR and m.get('index') in (None, 'none'):
+                    stores.setdefault(X.GPR[m['base']][0], []).append((m.get('disp', 0), m['size']))
+            elif mn in load_mns and len(ops) >= 2 and ops[1]['kind'] == 'Memory':
+                m = ops[1]['mem']
+                if m.get('base') in X.GPR and m.get('index') in (None, 'none'):
+                    loads.setdefault(X.GPR[m['base']][0], []).append((m.get('disp', 0), m['size']))
+            elif mn == 'add' and len(ops) == 2 and ops[0]['kind'] == 'Register' and ops[0]['reg'] in X.GPR and ops[1]['kind'] == 'Immediate':
+                reg = X.GPR[ops[0]['reg']][0]
+                imm = ops[1]['imm']
+                if imm >= (1 << 63):
+                    imm -= (1 << 64)
+                adds[reg] = adds.get(reg, 0) + imm
+            elif mn == 'cmp' and len(ops) == 2 and all(o['kind'] == 'Register' and o['reg'] in X.GPR for o in ops):
+                cmps.append((X.GPR[ops[0]['reg']][0], X.GPR[ops[1]['reg']][0]))
+        if len(stores) != 2 or len(loads) != 2:
+            return None
+        dp_pos = [r for r, vs in stores.items() if adds.get(r) == 64 and sum(sz for _, sz in vs) == 64]
+        dp_neg = [r for r, vs in stores.items() if adds.get(r) == -64 and sum(sz for _, sz in vs) == 64]
+        sp_pos = [r for r, vs in loads.items() if adds.get(r) == 64 and sum(sz for _, sz in vs) == 64]
+        sp_neg = [r for r, vs in loads.items() if adds.get(r) == -64 and sum(sz for _, sz in vs) == 64]
+        if len(dp_pos) != 1 or len(dp_neg) != 1 or len(sp_pos) != 1 or len(sp_neg) != 1:
+            return None
+        reg_dp_lo, reg_dp_hi, reg_sp_lo, reg_sp_hi = dp_pos[0], dp_neg[0], sp_pos[0], sp_neg[0]
+        if written != {reg_dp_lo, reg_dp_hi, reg_sp_lo, reg_sp_hi}:
+            return None
+        if (reg_dp_lo, reg_dp_hi) not in cmps and (reg_dp_hi, reg_dp_lo) not in cmps:
+            return None
+        return self._bidir_loop_spec(body, reg_dp_lo, reg_dp_hi, reg_sp_lo, reg_sp_hi)
+
+    def _bidir_loop_spec(self, body, reg_dp_lo, reg_dp_hi, reg_sp_lo, reg_sp_hi):
+        d, s, n = self.d, self.s, self.n
+
+        def check(prover, st, hit, back=False):
+            if not back:
+                dp_lo0, dp_hi0 = st.gpr[reg_dp_lo], st.gpr[reg_dp_hi]
+                sp_lo0, sp_hi0 = st.gpr[reg_sp_lo], st.gpr[reg_sp_hi]
+                obs = [
+                    ('bidir base: dp_lo0 aligned to 64', [S.not_(S.is_zero(S.band(dp_lo0, const(64, 63))))]),
+                    ('bidir base: dp_hi0 aligned to 64', [S.not_(S.is_zero(S.band(dp_hi0, const(64, 63))))]),
+                    ('bidir base: dp_lo0 at or past d', [S.ult(dp_lo0, d)]),
+                    ('bidir base: dp_lo0 < dp_hi0', [S.ule(dp_hi0, dp_lo0)]),
+                    ('bidir base: dp_hi0 + 64 <= d + n', [S.ult(S.add(d, n), S.add(dp_hi0, const(64, 64)))]),
+                    ('bidir base: dp_hi0 + 64 >= d + n - 64', [S.ult(S.add(dp_hi0, const(64, 64)), S.sub(S.add(d, n), const(64, 64)))]),
+                    ('bidir base: sp_lo0 - s == dp_lo0 - d', [S.not_(S.eq(S.sub(sp_lo0, s), S.sub(dp_lo0, d)))]),
+                    ('bidir base: sp_hi0 - s == dp_hi0 - d', [S.not_(S.eq(S.sub(sp_hi0, s), S.sub(dp_hi0, d)))]),
+                ]
+                wv = self.wrong_values(st.stores)
+                if wv is not S.FALSE:
+                    obs.append(('bidir base: pre-loop stores write expected bytes', [wv]))
+                prover.later(prover.prove, st, obs, self.show())
+                return {'dp_lo0': dp_lo0, 'dp_hi0': dp_hi0, 'sp_lo0': sp_lo0, 'sp_hi0': sp_hi0,
+                        'w_lo0': S.sub(dp_lo0, d), 'w_hi0': S.sub(dp_hi0, d)}
+
+            ctx = hit['ctx']
+            dp_lo0, dp_hi0 = ctx['dp_lo0'], ctx['dp_hi0']
+            sp_lo0, sp_hi0 = ctx['sp_lo0'], ctx['sp_hi0']
+            w_lo0, w_hi0, k = ctx['w_lo0'], ctx['w_hi0'], ctx['k']
+            k_next = S.add(k, const(64, 64))
+            dp_lo_next = S.add(dp_lo0, k_next)
+            dp_hi_next = S.sub(dp_hi0, k_next)
+            ivs = self.intervals(st.stores)
+            lo_start = S.add(w_lo0, k)
+            hi_start = S.sub(w_hi0, k)
+            obs = [
+                ('bidir step: dp_lo == dp_lo0 + k + 64', [S.not_(S.eq(st.gpr[reg_dp_lo], dp_lo_next))]),
+                ('bidir step: dp_hi == dp_hi0 - k - 64', [S.not_(S.eq(st.gpr[reg_dp_hi], dp_hi_next))]),
+                ('bidir step: sp_lo == sp_lo0 + k + 64', [S.not_(S.eq(st.gpr[reg_sp_lo], S.add(sp_lo0, k_next)))]),
+                ('bidir step: sp_hi == sp_hi0 - k - 64', [S.not_(S.eq(st.gpr[reg_sp_hi], S.sub(sp_hi0, k_next)))]),
+                ('bidir step: k_next < K_LIMIT', [S.ule(const(64, K_LIMIT), k_next)]),
+                ('bidir step: dp_lo_next < dp_hi_next', [S.ule(dp_hi_next, dp_lo_next)]),
+                ('bidir step: dp_lo0 <= dp_lo_next', [S.ult(dp_lo_next, dp_lo0)]),
+                ('bidir step: dp_hi_next <= dp_hi0', [S.ult(dp_hi0, dp_hi_next)]),
+                ('bidir step: low stripe covered', self.uncovered(ivs, lo_start, S.add(lo_start, const(64, 64)))),
+                ('bidir step: high stripe covered', self.uncovered(ivs, hi_start, S.add(hi_start, const(64, 64)))),
+            ]
+            wv = self.wrong_values(st.stores)
+            if wv is not S.FALSE:
+                obs.append(('bidir step: stores write expected bytes', [wv]))
+            prover.later(prover.prove, st, obs, self.show())
+            return None
+
+        def havoc(prover, st, ctx):
+            dp_lo0, dp_hi0 = ctx['dp_lo0'], ctx['dp_hi0']
+            sp_lo0, sp_hi0 = ctx['sp_lo0'], ctx['sp_hi0']
+            w_lo0, w_hi0 = ctx['w_lo0'], ctx['w_hi0']
+            tag = 'bidir_%d_' % (prover.loops + 1)
+            k = S.concat(var(tag + 'k_hi', 58), const(6, 0))
+            ctx['k'] = k
+            dp_lo = S.add(dp_lo0, k)
+            dp_hi = S.sub(dp_hi0, k)
+            g = st.copy()
+            g.gpr[reg_dp_lo] = dp_lo
+            g.gpr[reg_dp_hi] = dp_hi
+            g.gpr[reg_sp_lo] = S.add(sp_lo0, k)
+            g.gpr[reg_sp_hi] = S.sub(sp_hi0, k)
+            g.regions[0] = (g.regions[0][0], S.mem_var(tag + 'dst'))
+            g.vec, g.k, g.flags = {}, {}, {}
+            g.cover = st.cover + self.intervals(st.stores) + [
+                (w_lo0, S.add(w_lo0, k), S.TRUE),
+                (S.sub(S.add(w_hi0, const(64, 64)), k), S.add(w_hi0, const(64, 64)), S.TRUE),
+            ]
+            g.pc = list(st.pc) + [
+                S.ult(k, const(64, K_LIMIT)),
+                S.is_zero(S.band(dp_lo0, const(64, 63))),
+                S.is_zero(S.band(dp_hi0, const(64, 63))),
+                S.ult(dp_lo, dp_hi),
+                S.ule(dp_lo0, dp_lo),
+                S.ule(dp_hi, dp_hi0),
+            ]
+            frame = {'gprs': frozenset({reg_dp_lo, reg_dp_hi, reg_sp_lo, reg_sp_hi}), 'vecs': 'all', 'ks': 'all', 'regions': {0: True}}
+            return g, frame
+
+        return _search.LoopSpec(body, check, havoc)
 
     def _nt2_loop_spec(self, body, reg_dp, reg_sp, reg_j, reg_end2, step):
         page_step = 4096 // step
@@ -1104,7 +1241,7 @@ class Compare:
         return e[3]
 
     def contracts(self, img, entry):
-        return {t: self.c_large for t in named_targets(img, entry, ('memcmp_large_', 'cmp_loop_'))}
+        return {t: self.c_large for t in named_targets(img, entry, ('memcmp_large_', 'cmp_loop_', 'cmp_scan_'))}
 
     def c_large(self, prover, st):
         lo = S.sub(st.front_lo, self.a) if st.front_lo is not None else const(64, 0)

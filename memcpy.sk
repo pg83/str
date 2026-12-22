@@ -121,6 +121,56 @@ inline copy_fwd<H, const nt: bool, const nt2: bool>(d: *mut u8[n], s: *u8[n], n:
         return d
 
 
+inline copy_fwd_ls(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= 2 * W:
+    store(d, load(s))
+    dp = align_down_mut(d, W) + W
+    sp = s + (dp - d)
+    end = d + n - W
+
+    @unroll(1)
+    while dp < end step dp += W, sp += W:
+        store_aligned(dp, load(sp))
+
+    store(end, load(s + n - W))
+    return d
+
+
+inline copy_bidir_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= 128:
+    dp_lo = align_down_mut(d, 64) + 64
+    sp_lo = s + (dp_lo - d)
+    dp_hi = align_down_mut(d + n - 1, 64) - 64
+    sp_hi = s + (dp_hi - d)
+    store(d, load<H64>(s))
+
+    @unroll(1)
+    while dp_lo < dp_hi step dp_lo += 64, sp_lo += 64, dp_hi -= 64, sp_hi -= 64:
+        where span(sp_lo, 64), span(sp_hi, 64):
+            stream(dp_lo, load<H64>(sp_lo))
+            stream(dp_hi, load<H64>(sp_hi))
+
+    if dp_lo == dp_hi where span(sp_lo, 64):
+        stream(dp_lo, load<H64>(sp_lo))
+
+    sfence()
+    store(d + n - 64, load<H64>(s + n - 64))
+    return d
+
+
+inline copy_backward_ls(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= 2 * W:
+    head = load(s)
+    tail_v = load(s + n - W)
+    dp = align_down_mut(d + n - 1, W) - W
+    sp = s + (dp - d)
+
+    @unroll(1)
+    while dp > d step dp -= W, sp -= W:
+        store_aligned(dp, load(sp))
+
+    store(d + n - W, tail_v)
+    store(d, head)
+    return d
+
+
 inline copy_backward(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void where n >= pack4.BYTES:
     head = load<pack4>(s)
     tail_v = load(s + n - W)
@@ -234,6 +284,12 @@ fn copy_no_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_fwd<vec, false, false>(d, s, n)
 
 
+@kernel(copy_no, 9..63)
+@returns(d)
+fn copy_no_ls(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_fwd_ls(d, s, n)
+
+
 @kernel(copy_of, 9..63)
 @returns(d)
 fn copy_of_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
@@ -246,6 +302,12 @@ fn copy_ob_loop(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_backward(d, s, n)
 
 
+@kernel(copy_ob, 9..63)
+@returns(d)
+fn copy_ob_ls(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_backward_ls(d, s, n)
+
+
 @kernel(copy_no, 9..63)
 @returns(d)
 fn copy_no_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
@@ -256,6 +318,12 @@ fn copy_no_nt(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
 @returns(d)
 fn copy_no_nt2(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
     return copy_fwd<H64, true, true>(d, s, n)
+
+
+@kernel(copy_no, 9..63)
+@returns(d)
+fn copy_no_ntb(d: *mut u8[n], s: *u8[n], n: usize) -> *mut void:
+    return copy_bidir_nt(d, s, n)
 
 
 @kernel(copy_of, 9..63)

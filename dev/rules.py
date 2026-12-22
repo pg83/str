@@ -132,15 +132,22 @@ TIKHONOV_ALPHA_PARAM = 25.0
 
 MODE_NEEDS = {
     'loop': frozenset(),
+    'ls': frozenset(),
     'rep': frozenset(),
     'nt': frozenset(),
     'nt2': frozenset(),
+    'ntb': frozenset(),
     'w256': frozenset(),
     'w512': frozenset({'AVX512'}),
+    'scan256': frozenset(),
+    'scan512': frozenset({'AVX512'}),
     'glibc': frozenset(),
     'sz': frozenset(),
 }
-MODE_PRIOR_RANK = {'loop': 0, 'w512': 0, 'w256': 1, 'rep': 2, 'nt': 3, 'nt2': 4, 'glibc': 5, 'sz': 6}
+MODE_PRIOR_RANK = {
+    'loop': 0, 'w512': 0, 'w256': 1, 'ls': 2, 'scan512': 2, 'scan256': 3,
+    'rep': 3, 'nt': 4, 'nt2': 5, 'ntb': 6, 'glibc': 7, 'sz': 8,
+}
 SZ_SCALAR_SLOTS = frozenset({'memcpy', 'memmove', 'memset', 'memcmp', 'memchr'})
 SZ_FAMILIES = frozenset(FAMILIES)
 
@@ -179,13 +186,19 @@ def kernel_mode(fam, name):
     if objective.is_sz(name):
         return 'sz'
     if fam in ('cmp', 'chr'):
+        if '_scan_' in name:
+            return 'scan512' if name.endswith('_evex512') else 'scan256'
         return 'w512' if name.endswith('_evex512') else 'w256'
     if '_rep' in name:
         return 'rep'
+    if '_ntb_' in name:
+        return 'ntb'
     if '_nt2_' in name:
         return 'nt2'
     if '_nt_' in name:
         return 'nt'
+    if '_ls_' in name:
+        return 'ls'
     return 'loop'
 
 def isa_of_kernel(name):
@@ -209,7 +222,7 @@ def canonical_rank(cand, known_bits=frozenset(), is_param=False, param_name=None
     u = isa_of_kernel(cand)
     is_gl = 1 if objective.is_glibc(cand) else 0
     is_rep = 1 if '_rep' in cand else 0
-    is_nt = 1 if ('_nt_' in cand or '_nt2_' in cand) else 0
+    is_nt = 1 if ('_nt_' in cand or '_nt2_' in cand or '_ntb_' in cand) else 0
     is_flags = 1 if cand.endswith('_flags') else 0
     order = ('evex512', 'evex', 'avx2', 'sse42', 'sse2', 'rep', 'glibc')
     u_rank = order.index(u) if u in order else 99
@@ -268,7 +281,7 @@ class Sources:
         self.base_needs = {}
         for name, unit in self.unit.items():
             needs = set(UNITS[unit])
-            if unit == 'evex512' and name.startswith(ZMM_STORE_PREFIXES) and '_nt_' not in name and '_nt2_' not in name:
+            if unit == 'evex512' and name.startswith(ZMM_STORE_PREFIXES) and '_nt_' not in name and '_nt2_' not in name and '_ntb_' not in name:
                 needs.add('ZMM')
             self.base_needs[name] = frozenset(needs)
 
@@ -461,7 +474,7 @@ def tikhonov_fit(X, y, w, alpha, penalize_intercept=False, alpha_intercept=None,
 
 def _mode_alpha_diag(vendor, mode):
     """Diagonal Tikhonov penalties for split Intel (36f) / AMD (29f) mode models."""
-    a_base = TIKHONOV_ALPHA_MODE_NT if mode in ('nt', 'nt2') else TIKHONOV_ALPHA_MODE
+    a_base = TIKHONOV_ALPHA_MODE_NT if mode in ('nt', 'nt2', 'ntb') else TIKHONOV_ALPHA_MODE
     a_tail = TIKHONOV_ALPHA_MODE_TAIL
 
     if vendor == 'amd':
@@ -579,9 +592,12 @@ def tikhonov_mode_forbidden(fam, mode, host, k):
     is_fill = fam == 'fill'
     is_copy_rep = fam in ('copy_no', 'copy_of')
 
-    if mode in ('nt', 'nt2'):
+    if mode in ('nt', 'nt2', 'ntb'):
 
-        if k <= l3s or (is_fill and is_amd and k + 2 <= l3):
+        if is_fill and (k <= l3s or (is_amd and k + 2 <= l3)):
+            return True
+
+        if not is_fill and k < l3s:
             return True
 
     if mode == 'rep':
@@ -683,14 +699,14 @@ def resolve_mode_kernel(fam, mode, host_bits, gcands, base_needs, prefer_evex=Fa
     """Map (fam, mode, host_bits, prefer_evex) to the canonical legal kernel."""
     mcands = [c for c in gcands if kernel_mode(fam, c) == mode and base_needs.get(c, frozenset()) <= host_bits]
     if not mcands:
-        if mode == 'nt2':
+        if mode in ('nt2', 'ntb'):
             mcands = [c for c in gcands if kernel_mode(fam, c) == 'nt' and base_needs.get(c, frozenset()) <= host_bits]
         if not mcands:
             mcands = [c for c in gcands if base_needs.get(c, frozenset()) <= host_bits]
     if mode == 'glibc':
         return mcands[0]
     if fam in ('cmp', 'chr') and 'AVX512' in host_bits:
-        want_u = 'evex512' if mode == 'w512' else 'evex'
+        want_u = 'evex512' if mode in ('w512', 'scan512') else 'evex'
         hit = [c for c in mcands if isa_of_kernel(c) == want_u]
         if hit:
             return hit[0]
@@ -891,7 +907,7 @@ def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_
             e512 = [c for c in mcands if isa_of_kernel(c) == 'evex512']
             if e256 and e512:
                 EX, Ey, Ew = [], [], []
-                k_lo = 20 if md in ('nt', 'nt2') else gen_lo
+                k_lo = 20 if md in ('nt', 'nt2', 'ntb') else gen_lo
                 need_both = needs.get(e256[0], frozenset()) | needs.get(e512[0], frozenset())
                 for m in train_machines:
                     if not (need_both <= hosts[m]['bits']):
@@ -1733,7 +1749,7 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             flat_intel = [v for row in fmodel.mode_weights_intel for v in row]
             flat_amd = [v for row in fmodel.mode_weights_amd for v in row]
             flat_generic = [v for row in fmodel.mode_weights_generic for v in row]
-            nt_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md in ('nt', 'nt2'))
+            nt_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md in ('nt', 'nt2', 'ntb'))
             rep_mask = sum(1 << idx for idx, md in enumerate(fmodel.modes) if md == 'rep')
             flags = tikhonov_family_flags(fam)
             text += _fmt_i16_array('tikhonov_%s_intel_w' % fam, flat_intel) + ['']
@@ -1900,10 +1916,16 @@ def _char_of_kernel(name):
     isa = isa_of_kernel(name)
     if name.endswith('_rep'):
         return 'rep', 'R'
+    if '_ntb_' in name:
+        return isa, 'B'
     if '_nt2_' in name:
         return isa, '2'
     if '_nt_' in name:
         return isa, 'N'
+    if '_ls_' in name:
+        return isa, 's'
+    if '_scan_' in name:
+        return isa, '1'
     if '_loop_' in name:
         return isa, 'L'
     if '_128_' in name:

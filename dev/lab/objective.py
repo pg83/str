@@ -329,7 +329,7 @@ def cand_facts(v):
 def rank(v, facts, order):
     jcc, unit, num = cand_facts(v)
     base = v.split('+')[0]
-    special = 1 if ('_nt_' in base or '_nt2_' in base) else 0
+    special = 1 if ('_nt_' in base or '_nt2_' in base or '_ntb_' in base) else 0
     if unit < 0:
         pref = 6
     else:

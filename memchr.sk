@@ -169,6 +169,20 @@ when isa < avx2:
             return simd_found_before(a + 48 + usize(ctz((load_aligned(a + 48) == v).bits())), end)
 
         return null
+
+
+    @kernel(chr, 4..63)
+    fn chr_scan(s: *u8[n_in], c: u8, n_in: usize) -> ?*mut void:
+        n = min(n_in, PTRDIFF_MAX)
+        v = splat(i8(c))
+        end = s + n
+        a = align_down(s + 32, 16)
+
+        @unroll(1)
+        while a < end step a += 16 if i = first(load_aligned(a) == v):
+            return simd_found_before(a + i, end)
+
+        return null
 else:
     @kernel(chr, 4..63)
     fn chr_loop(s: *u8[n_in], c: u8, n_in: usize) -> ?*mut void:
@@ -244,6 +258,34 @@ else:
 
                 if i = first(x == 0):
                     return simd_found_before(a + i, end)
+
+        return null
+
+
+    @kernel(chr, 4..63)
+    fn chr_scan(s: *u8[n_in], c: u8, n_in: usize) -> ?*mut void:
+        n = min(n_in, PTRDIFF_MAX)
+        v = splat(i8(c))
+        end = s + n
+
+        when W == 32:
+            a = align_down(s + 32, 32)
+
+            @unroll(1)
+            while a < end step a += 32 if i = first(load_aligned(a) == v):
+                return simd_found_before(a + i, end)
+        else:
+            from = align_down(s + 32, 16)
+            a0 = align_down(from, W)
+
+            if i = first((load_aligned(a0) == v).clear_low(from - a0)):
+                return simd_found_before(a0 + i, end)
+
+            a = a0 + W
+
+            @unroll(1)
+            while a < end step a += W if i = first(load_aligned(a) == v):
+                return simd_found_before(a + i, end)
 
         return null
 
