@@ -511,7 +511,10 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
                     m, raw_bits, r.facts, r.path.name,
                 ))
             raw_bits = r.facts
-            sig = tuple(r.meta.get(k) for k in hw_keys)
+            sig = tuple(
+                (int(r.meta[k], 0) & ~0xf) if (k == 'eax1' and r.meta.get(k)) else r.meta.get(k)
+                for k in hw_keys
+            )
             if hw_sig is not None and sig != hw_sig:
                 raise ValueError('%s: conflicting CPU/cache metadata across pooled runs (%s)' % (m, r.path.name))
             hw_sig = sig

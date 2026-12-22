@@ -94,17 +94,26 @@ def destroy_instance(iid):
     return False
 
 def search_offers(max_dph=0.35, cpu_regex='', full_only=False, min_cores=2, min_ram_gb=4):
-    body = {
-        'limit': 5000,
-        'type': 'on-demand',
-        'order': [['dph_total', 'asc']],
-        'dph_total': {'lte': max_dph},
-        'verified': {'in': [True, False]},
-        'rentable': {'eq': True},
-        'rented': {'eq': False},
-    }
+    # Query in narrow dph_total bands so Vast's 500-row API cap does not hide offers.
+    edges = [0.0, 0.06, 0.10, 0.15, 0.22, 0.32, 0.45, 0.65, 0.90, 1.25, 2.00]
+    cuts = [e for e in edges if e < max_dph] + [float(max_dph)]
+    seen = {}
 
-    offers = vapi('bundles/', method='POST', body=body).get('offers', [])
+    for lo, hi in zip(cuts, cuts[1:]):
+        body = {
+            'limit': 1000,
+            'type': 'on-demand',
+            'order': [['dph_total', 'asc']],
+            'dph_total': {'gte': lo, 'lte': hi},
+            'verified': {'in': [True, False]},
+            'rentable': {'eq': True},
+            'rented': {'eq': False},
+        }
+
+        for o in vapi('bundles/', method='POST', body=body).get('offers', []):
+            seen[o['id']] = o
+
+    offers = sorted(seen.values(), key=lambda x: x.get('dph_total', 999))
     rx = re.compile(cpu_regex, re.I) if cpu_regex else None
     out = []
 
@@ -210,6 +219,7 @@ def _parse_cpu_list(spec):
 def detect_topology(host, port):
     script = (
         'awk -F": *" \'/^model name/{print "MODEL=" $2; exit}\' /proc/cpuinfo; '
+        'grep -qw hypervisor /proc/cpuinfo && echo "HV=1" || echo "HV=0"; '
         'awk \'/^Cpus_allowed_list:/{print "ALLOWED=" $2; exit}\' /proc/self/status; '
         'cg=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo max); '
         'echo "CGROUP=$cg"; '
@@ -227,6 +237,7 @@ def detect_topology(host, port):
     )
     res = subprocess.run(ssh_base(host, port) + [script], capture_output=True, text=True, check=True, timeout=30)
     model = ''
+    hypervisor = False
     cgroup_cpus = None
     allowed_filter = None
     by_type = {}
@@ -240,6 +251,8 @@ def detect_topology(host, port):
 
         if line.startswith('MODEL='):
             model = line[6:].strip()
+        elif line.startswith('HV='):
+            hypervisor = line[3:].strip() == '1'
         elif line.startswith('ALLOWED='):
             allowed_filter = set(_parse_cpu_list(line[8:]))
         elif line.startswith('CGROUP='):
@@ -262,7 +275,7 @@ def detect_topology(host, port):
             sib_of[c] = ','.join(map(str, sorted(sibs))) if sibs else str(c)
             l3_of[c] = l3_s.strip()
     return {
-        'model': model, 'allowed': allowed, 'by_type': by_type, 'by_l2': by_l2,
+        'model': model, 'hypervisor': hypervisor, 'allowed': allowed, 'by_type': by_type, 'by_l2': by_l2,
         'has_smt': has_smt, 'sib_of': sib_of, 'l3_of': l3_of, 'cgroup_cpus': cgroup_cpus,
     }
 
@@ -311,7 +324,7 @@ def run_single(host, port, cpu_arg=None, workers_arg=None, timeout=1800):
         raise RuntimeError(f'bench exited {res.returncode}: {tail}')
     return res.stdout
 
-def probe_offer(offer_id, tag, runs=2, image=DEFAULT_IMAGE, disk=10, hybrid_split=True, slug_override=''):
+def probe_offer(offer_id, tag, runs=2, image=DEFAULT_IMAGE, disk=10, hybrid_split=True, slug_override='', reject_hv=False):
     import rules
     sigs_path = PROBE / 'sigs.json'
 
@@ -345,7 +358,10 @@ def probe_offer(offer_id, tag, runs=2, image=DEFAULT_IMAGE, disk=10, hybrid_spli
         model = topo['model']
         by_type = topo['by_type']
         base_slug = slug_override or fleet.clean_slug(model)
-        print(f'[{iid}] model={model!r} slug={base_slug} allowed={len(topo["allowed"])} cgroup={topo["cgroup_cpus"]} core_types={ {k: len(v) for k, v in by_type.items()} }', flush=True)
+        print(f'[{iid}] model={model!r} slug={base_slug} hv={int(topo["hypervisor"])} allowed={len(topo["allowed"])} cgroup={topo["cgroup_cpus"]} core_types={ {k: len(v) for k, v in by_type.items()} }', flush=True)
+
+        if reject_hv and topo['hypervisor']:
+            raise RuntimeError(f'rejecting hypervisor VM (hv=1) for {model!r} on offer {offer_id}')
         upload_probe(host, port)
         print(f'[{iid}] uploaded bench + workload.bin in {time.time() - t0:.1f}s', flush=True)
 
@@ -420,6 +436,7 @@ def main():
     p_run.add_argument('--image', default=DEFAULT_IMAGE)
     p_run.add_argument('--disk', type=int, default=10)
     p_run.add_argument('--no-hybrid-split', action='store_true')
+    p_run.add_argument('--no-hv', action='store_true', help='abort immediately if host reports hypervisor bit in /proc/cpuinfo')
     p_run.add_argument('--slug', default='')
 
     p_cl = sub.add_parser('cleanup', help='destroy all running Vast.ai instances')
@@ -458,6 +475,7 @@ def main():
         saved = probe_offer(
             args.offer, args.tag, runs=args.runs, image=args.image,
             disk=args.disk, hybrid_split=not args.no_hybrid_split, slug_override=args.slug,
+            reject_hv=args.no_hv,
         )
         print(f'Done: {len(saved)} validated probe(s) saved.')
         return 0

@@ -1145,15 +1145,19 @@ class LabTest(unittest.TestCase):
         self.assertEqual(rules.tikhonov_vendor({'bits': frozenset({'SSE42', 'AVX2', 'INTEL'})}), 'intel')
         self.assertEqual(rules.tikhonov_vendor({'bits': frozenset({'SSE42', 'AVX2', 'AMD'})}), 'amd')
         self.assertEqual(len(rules.tikhonov_mode_feat({'bits': frozenset(), 'l1_log2': 15, 'l2_log2': 18, 'l3_log2': 24, 'l3_share_log2': 20}, 12)), rules.TIKHONOV_INTEL_F)
-        # AVX512 hard legal_mask gate on w512 mode.
-        cmp_fm = rules.TikhonovFamilyModel(
-            'cmp', 7, ['cmp_loop_avx2', 'cmp_loop_evex512'], ['w256', 'w512'],
-            [[1000] + [0] * (rules.TIKHONOV_INTEL_F - 1), [0] * rules.TIKHONOV_INTEL_F],
+        # AVX512 hard legal_mask gate on w_lo / w256 / w512 modes.
+        chr_fm = rules.TikhonovFamilyModel(
+            'chr', 7, ['chr_loop_avx2', 'chr_loop_evex', 'chr_loop_evex512'], ['w_lo', 'w256', 'w512'],
+            [[1000] + [0] * (rules.TIKHONOV_INTEL_F - 1), [500] + [0] * (rules.TIKHONOV_INTEL_F - 1), [0] * rules.TIKHONOV_INTEL_F],
             {}, rules.TIKHONOV_SEG_PEN,
-            {'cmp_loop_avx2': frozenset({'SSE42', 'AVX2'}), 'cmp_loop_evex512': frozenset({'SSE42', 'AVX2', 'AVX512'})},
+            {
+                'chr_loop_avx2': frozenset({'SSE42', 'AVX2'}),
+                'chr_loop_evex': frozenset({'SSE42', 'AVX2', 'AVX512'}),
+                'chr_loop_evex512': frozenset({'SSE42', 'AVX2', 'AVX512'}),
+            },
         )
-        self.assertEqual(cmp_fm.legal_mask(frozenset({'SSE42', 'AVX2'})), 1)
-        self.assertEqual(cmp_fm.legal_mask(frozenset({'SSE42', 'AVX2', 'AVX512'})), 3)
+        self.assertEqual(chr_fm.legal_mask(frozenset({'SSE42', 'AVX2'})), 1)
+        self.assertEqual(chr_fm.legal_mask(frozenset({'SSE42', 'AVX2', 'AVX512'})), 6)
 
         # 3. Microarch features (ZEN5, HV, s_l3t) and monotonic FSRM in valid_cpu_bitsets().
         bsets = rules.valid_cpu_bitsets()

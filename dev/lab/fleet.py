@@ -339,8 +339,15 @@ def write_fleet_xz(src_path, dst_path):
         dst_path.write_bytes(lzma.compress(read_raw_bytes(src_path), preset=6))
 
 
+def _hw_key_val(meta, k):
+    v = meta.get(k)
+    if k == 'eax1' and v:
+        return int(v, 0) & ~0xf
+    return v
+
+
 def hw_signature(run):
-    return (run.facts,) + tuple(run.meta.get(k) for k in HW_KEYS)
+    return (run.facts,) + tuple(_hw_key_val(run.meta, k) for k in HW_KEYS)
 
 
 def format_status(runs, hosts, label, gap=None):
@@ -484,7 +491,7 @@ def import_paths(input_paths, fleet_dir=None, forced_slug=None, apply=False,
                 if run.facts != ref_run.facts:
                     diffs.append('facts %#x vs %#x' % (ref_run.facts, run.facts))
                 for k in HW_KEYS:
-                    if run.meta.get(k) != ref_run.meta.get(k):
+                    if _hw_key_val(run.meta, k) != _hw_key_val(ref_run.meta, k):
                         diffs.append('%s %s vs %s' % (k, ref_run.meta.get(k), run.meta.get(k)))
                 raise SystemExit(
                     'hardware mismatch within slug %s (%s vs %s): %s\n'

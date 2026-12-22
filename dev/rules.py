@@ -138,17 +138,25 @@ MODE_NEEDS = {
     'nt': frozenset(),
     'nt2': frozenset(),
     'ntb': frozenset(),
-    'w256': frozenset(),
+    'w_lo': frozenset(),
+    'w256': frozenset({'AVX512'}),
     'w512': frozenset({'AVX512'}),
-    'scan256': frozenset(),
-    'scan512': frozenset({'AVX512'}),
+    'scan': frozenset(),
     'glibc': frozenset(),
     'sz': frozenset(),
 }
+MODE_FORBIDS = {
+    'w_lo': frozenset({'AVX512'}),
+}
 MODE_PRIOR_RANK = {
-    'loop': 0, 'w512': 0, 'w256': 1, 'ls': 2, 'scan512': 2, 'scan256': 3,
+    'loop': 0, 'w_lo': 0, 'w512': 0, 'w256': 1, 'ls': 2, 'scan': 2,
     'rep': 3, 'nt': 4, 'nt2': 5, 'ntb': 6, 'glibc': 7, 'sz': 8,
 }
+
+
+def mode_is_legal(mode, bits):
+    """True when host capability bits satisfy MODE_NEEDS and avoid MODE_FORBIDS."""
+    return MODE_NEEDS[mode] <= bits and not (MODE_FORBIDS.get(mode, frozenset()) & bits)
 SZ_SCALAR_SLOTS = frozenset({'memcpy', 'memmove', 'memset', 'memcmp', 'memchr'})
 SZ_FAMILIES = frozenset(FAMILIES)
 
@@ -186,10 +194,16 @@ def kernel_mode(fam, name):
         return 'glibc'
     if objective.is_sz(name):
         return 'sz'
-    if fam in ('cmp', 'chr'):
+    if fam == 'cmp':
+        return 'scan' if '_scan_' in name else 'loop'
+    if fam == 'chr':
         if '_scan_' in name:
-            return 'scan512' if name.endswith('_evex512') else 'scan256'
-        return 'w512' if name.endswith('_evex512') else 'w256'
+            return 'scan'
+        if name.endswith('_evex512'):
+            return 'w512'
+        if name.endswith('_evex'):
+            return 'w256'
+        return 'w_lo'
     if '_rep' in name:
         return 'rep'
     if '_ntb_' in name:
@@ -715,11 +729,6 @@ def resolve_mode_kernel(fam, mode, host_bits, gcands, base_needs, prefer_evex=Fa
             mcands = [c for c in gcands if base_needs.get(c, frozenset()) <= host_bits]
     if mode == 'glibc':
         return mcands[0]
-    if fam in ('cmp', 'chr') and 'AVX512' in host_bits:
-        want_u = 'evex512' if mode in ('w512', 'scan512') else 'evex'
-        hit = [c for c in mcands if isa_of_kernel(c) == want_u]
-        if hit:
-            return hit[0]
     if prefer_evex:
         ev = [c for c in mcands if isa_of_kernel(c) == 'evex']
         e5 = [c for c in mcands if isa_of_kernel(c) == 'evex512']
@@ -782,7 +791,7 @@ class TikhonovFamilyModel:
     def legal_mask(self, bits):
         mask = 0
         for idx, md in enumerate(self.modes):
-            if MODE_NEEDS[md] <= bits:
+            if mode_is_legal(md, bits):
                 mask |= (1 << idx)
         return mask
 
@@ -842,10 +851,10 @@ def _fit_vendor_mode_weights(fam, gcands, modes, ks, hosts, wls, vendor_ms, need
             h = _strip_vendor_bits(hosts[m]) if vendor == 'generic' else hosts[m]
             mbits = h['bits']
 
-            if not (MODE_NEEDS[md] <= mbits):
+            if not mode_is_legal(md, mbits):
                 continue
 
-            if sum(1 for x in modes if MODE_NEEDS[x] <= mbits) < 2:
+            if sum(1 for x in modes if mode_is_legal(x, mbits)) < 2:
                 continue
 
             for k in ks:
@@ -1825,12 +1834,14 @@ def make(root=ROOT, fleet_dir=None, exclude=(), bootstrap=False, fleet_files=Non
             text.append('    legal_mask = 0')
             for idx, md in enumerate(fmodel.modes):
                 mneeds = sorted(MODE_NEEDS[md], key=src.bits.get)
-                if not mneeds:
+                mforbids = sorted(MODE_FORBIDS.get(md, frozenset()), key=src.bits.get)
+                conds = ['(f.bits & u32(STR_%s)) != 0' % bit for bit in mneeds]
+                conds += ['(f.bits & u32(STR_%s)) == 0' % bit for bit in mforbids]
+                if not conds:
                     text.append('    legal_mask |= %d' % (1 << idx))
                 else:
-                    cond = ' and '.join('(f.bits & u32(STR_%s)) != 0' % bit for bit in mneeds)
                     text += [
-                        '    if %s:' % cond,
+                        '    if %s:' % ' and '.join(conds),
                         '        legal_mask |= %d' % (1 << idx),
                     ]
             text += [
