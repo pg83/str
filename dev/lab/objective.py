@@ -15,6 +15,7 @@ from pathlib import Path
 UNITS = ('sse2', 'rep', 'sse42', 'avx2', 'evex', 'evex512')
 FORMAT_VER = 3
 GLIBC_SUFFIX = '_glibc'
+SZ_SUFFIX = '_sz'
 LOOKS = 2
 RES_BAND = 0.004
 HYSTERESIS = 0.25
@@ -31,6 +32,14 @@ _SIGS_MEM_CACHE = {}
 
 def is_glibc(name):
     return name.endswith(GLIBC_SUFFIX)
+
+
+def is_sz(name):
+    return name.endswith(SZ_SUFFIX)
+
+
+def is_external(name):
+    return is_glibc(name) or is_sz(name)
 
 
 def _compiler_source_fingerprint(root):
@@ -71,8 +80,10 @@ def load_kernel_sigs(root, sigs_path=None):
     r = Path(root).resolve()
     libc_p = r / '.build/lab/sysroot/usr/lib/libc.a'
     libc_key = (libc_p.stat().st_size, libc_p.stat().st_mtime_ns) if libc_p.is_file() else None
+    libsz_p = r / '.build/lab/libsz.a'
+    libsz_key = (libsz_p.stat().st_size, libsz_p.stat().st_mtime_ns) if libsz_p.is_file() else None
     src_fp = _compiler_source_fingerprint(r)
-    mkey = (str(r), src_fp, libc_key)
+    mkey = (str(r), src_fp, libc_key, libsz_key)
     if mkey in _SIGS_MEM_CACHE:
         return _SIGS_MEM_CACHE[mkey]
 
@@ -80,7 +91,9 @@ def load_kernel_sigs(root, sigs_path=None):
     if cache_file.is_file():
         try:
             cached = json.loads(cache_file.read_text())
-            if cached.get('_src_fp') == src_fp and cached.get('_libc_key') == (list(libc_key) if libc_key else None):
+            if (cached.get('_src_fp') == src_fp
+                    and cached.get('_libc_key') == (list(libc_key) if libc_key else None)
+                    and cached.get('_libsz_key') == (list(libsz_key) if libsz_key else None)):
                 manifest = cached['manifest']
                 _SIGS_MEM_CACHE[mkey] = manifest
                 return manifest
@@ -103,12 +116,13 @@ def load_kernel_sigs(root, sigs_path=None):
             _sys.executable, str(r / 'dev/strcc.py'), str(r), '-D', 'STR_TEST',
             '-I', str(cfg), '-o', str(liba), '--out', str(td / 'post'),
         ], check=True, stdout=subprocess.DEVNULL)
-        manifest, _, _ = sigs_mod.build_manifest(liba, libc_p if libc_key else None)
+        manifest, _, _, _ = sigs_mod.build_manifest(liba, libc_p if libc_key else None, libsz_p if libsz_key else None)
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(json.dumps({
             '_src_fp': src_fp,
             '_libc_key': list(libc_key) if libc_key else None,
+            '_libsz_key': list(libsz_key) if libsz_key else None,
             'manifest': manifest,
         }) + '\n')
     except OSError:
@@ -609,7 +623,8 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
                 )
                 for c in best_comp
             }
-            ours_cands = [c for c in best_comp if not is_glibc(c)]
+            ours_cands = [c for c in best_comp if not is_external(c)]
+            sz_cands = [c for c in best_comp if is_sz(c)]
             if ours_cands:
                 best_ours = min(ours_cands, key=cost.get)
                 wls_ours[m][slot] = {
@@ -621,7 +636,7 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
                     for c in ours_cands
                 }
             gl_cands = [c for c in best_comp if is_glibc(c)]
-            if len(gl_cands) == 1 and ours_cands:
+            if len(gl_cands) == 1 and (ours_cands or sz_cands):
                 g = gl_cands[0]
                 vs_glibc[m][slot] = {
                     c: (
@@ -629,7 +644,7 @@ def machine_wls_full(runs, bit_map, res=RES_BAND, z=2.0):
                         math.sqrt(max(0.0, var(c, g))),
                         max(0.0, (cost[c] - cost[g]) - z * math.sqrt(max(0.0, var(c, g)))),
                     )
-                    for c in ours_cands
+                    for c in ours_cands + sz_cands
                 }
     return hosts, wls_ours, wls_all, vs_glibc
 

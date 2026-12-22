@@ -75,6 +75,24 @@ def resolve_sysroot(explicit=''):
     return arch.ensure_sysroot(BUILD / 'sysroot', BUILD / 'pkgs')
 
 
+def resolve_libsz(explicit='', sysroot=None):
+    if explicit:
+        path = Path(explicit).resolve()
+        if not path.is_file():
+            raise SystemExit('%s does not exist' % path)
+        return path
+    sys.path.insert(0, str(HERE))
+    import sz as sz_mod
+    pkg = sz_mod.fetch_tarball(BUILD / 'pkgs' / sz_mod.SZ_TARBALL)
+    sz_dir = BUILD / 'stringzilla'
+    if not (sz_dir / 'include/stringzilla/stringzilla.h').is_file():
+        sz_mod.extract_headers(pkg, sz_dir)
+    out = BUILD / 'libsz.a'
+    if not out.is_file():
+        sz_mod.build_archive(sysroot or resolve_sysroot(), sz_dir, out)
+    return out
+
+
 def extra_linux_headers(sysroot):
     if (sysroot / 'usr/include/linux/errno.h').exists():
         return None
@@ -170,6 +188,12 @@ def verify_bench_binary(binary):
         raise ValueError('%s: .text not 4K-aligned executable (%#x, align=%d, flags=%s)' % (binary, text_va, text_al, text_fl))
     if libc_va + libc_sz > text_va:
         raise ValueError('%s: .text.libc (%#x..%#x) does not precede .text (%#x)' % (binary, libc_va, libc_va + libc_sz, text_va))
+    if '.text.sz' in sections:
+        sz_va, _, sz_sz, sz_al, sz_fl = sections['.text.sz']
+        if 'X' not in sz_fl or sz_va % 4096 != 0 or sz_al < 4096:
+            raise ValueError('%s: .text.sz not 4K-aligned executable (%#x, align=%d, flags=%s)' % (binary, sz_va, sz_al, sz_fl))
+        if sz_va < libc_va + libc_sz or sz_va + sz_sz > text_va:
+            raise ValueError('%s: .text.sz (%#x..%#x) not between .text.libc and .text' % (binary, sz_va, sz_va + sz_sz))
 
     for name in ('str_memcpy', 'str_table', *BENCH_HOT_FNS, *GLIBC_HOT_FNS):
         if name not in symbols:
@@ -212,7 +236,7 @@ def verify_bench_binary(binary):
     return {'sections': sections, 'symbols': symbols}
 
 
-def link_static(sysroot, binary, source, archive, flags=(), extra_sources=()):
+def link_static(sysroot, binary, source, archive, flags=(), extra_sources=(), extra_archives=()):
     """Link a native bench or dispatch probe with the lab's static libc."""
     inc_flags = ['-isystem', clang_includes(), '-isystem', sysroot / 'usr/include']
     extra_hdr = extra_linux_headers(sysroot)
@@ -227,7 +251,7 @@ def link_static(sysroot, binary, source, archive, flags=(), extra_sources=()):
            '-I', HERE, *flags, '-static', '-nostdlib', '-fuse-ld=lld',
            '-Wl,-T,%s' % (HERE / 'bench.lds'),
            lib / 'crt1.o', lib / 'crti.o', source, HERE / 'stubs.c',
-           lib / 'libc.a', lib / 'libm-2.43.a', archive, *extra_sources, lib / 'crtn.o', '-o', binary])
+           lib / 'libc.a', lib / 'libm-2.43.a', *extra_archives, archive, *extra_sources, lib / 'crtn.o', '-o', binary])
 
 
 def build(args):
@@ -238,6 +262,7 @@ def build(args):
         sys.path.insert(0, str(HERE))
     import sigs as sigs_mod
     sysroot = resolve_sysroot(getattr(args, 'sysroot', ''))
+    libsz = resolve_libsz(getattr(args, 'libsz', ''), sysroot=sysroot)
     archive = Path(args.libstr).resolve() if getattr(args, 'libstr', '') else (BUILD / 'libstr.a')
     if not getattr(args, 'libstr', ''):
         print('library: %s' % archive)
@@ -271,16 +296,16 @@ def build(args):
         sigs_c = Path(args.sigs_c).resolve()
     else:
         sigs_c = BUILD / 'sigs.c'
-        manifest, our_info, gl_info = sigs_mod.build_manifest(archive, sysroot / 'usr/lib/libc.a')
+        manifest, our_info, gl_info, sz_info = sigs_mod.build_manifest(archive, sysroot / 'usr/lib/libc.a', libsz)
         workload_sig = hashlib.sha256(workload.read_bytes()).hexdigest()
-        sigs_mod.write_sigs_c(sigs_c, manifest, our_info, gl_info, workload_sig=workload_sig)
+        sigs_mod.write_sigs_c(sigs_c, manifest, our_info, gl_info, workload_sig=workload_sig, sz_info=sz_info)
         (BUILD / 'sigs.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
-        print('sigs: %d our + %d cpuid + %d glibc (code_sig=%s)' % (
-            len(manifest['ours']), len(manifest['cpuid']), len(manifest['glibc']), manifest['code_sig'][:12],
+        print('sigs: %d our + %d cpuid + %d glibc + %d sz (code_sig=%s)' % (
+            len(manifest['ours']), len(manifest['cpuid']), len(manifest['glibc']), len(manifest['sz']), manifest['code_sig'][:12],
         ))
 
     binary = BUILD / 'bench'
-    link_static(sysroot, binary, HERE / 'bench.c', archive, ['-I', ROOT, '-I', BUILD, '-D', 'STR_TEST'], extra_sources=(sigs_c,))
+    link_static(sysroot, binary, HERE / 'bench.c', archive, ['-I', ROOT, '-I', BUILD, '-D', 'STR_TEST'], extra_sources=(sigs_c,), extra_archives=(libsz,))
     verify_bench_binary(binary)
     print('bench: %s' % binary)
     return 0
@@ -472,6 +497,64 @@ def report(args):
             w_str = '%s (%+.2f%% raw ±%.2f%%)' % (w['what'], w['raw'], w['se']) if w else '-'
             print('max lag vs glibc (z=2.0): max_lcb=%+.2f%%, max_raw=%+.2f%%, slower=%d/%d, sum_lcb=%+.2f%% | worst: %s'
                   % (lag_all['max_lcb'], lag_all['max_raw'], lag_all['slower'], lag_all['total'], lag_all['sum_lcb'], w_str))
+
+    # Print WLS tournament summary vs glibc and vs StringZilla when T-pairs are present.
+    dev_dir = str(ROOT / 'dev')
+    if dev_dir not in sys.path:
+        sys.path.insert(0, dev_dir)
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import objective
+    import rules
+    run_obj = objective.Run(Path(args.out))
+    if run_obj.pairs:
+        src = rules.Sources(ROOT)
+        shipped = shipped_for_host(host, lines, args.out)
+        hosts_w, _, wls_all, vs_glibc = objective.machine_wls_full([run_obj], src.bits, z=2.0)
+        m = next(iter(hosts_w))
+        sz_deltas, gl_deltas = [], []
+        by_grp_sz, by_grp_gl = {}, {}
+        sz_losses = []
+        for slot in sorted(run_obj.pairs):
+            pick = objective.strip_jcc(shipped.get(slot, ''))
+            row_gl = vs_glibc[m].get(slot, {})
+            if pick not in row_gl:
+                continue
+            grp = slot.split('.')[0] if '.' in slot else 'small'
+            dg, seg, lcbg = row_gl[pick]
+            gl_deltas.append((dg, seg, lcbg))
+            by_grp_gl.setdefault(grp, []).append(dg)
+            sz_name = next((c for c in row_gl if objective.is_sz(c)), None)
+            if sz_name is not None:
+                dsz, sesz, _ = row_gl[sz_name]
+                # Direct WLS delta str vs StringZilla (cost[pick] - cost[sz]) via pooled pair graph
+                # approximated from vs_glibc difference; exact SE comes from WLS variance.
+                rel_sz = dg - dsz
+                sz_deltas.append((rel_sz, slot, pick, sz_name, dg, dsz))
+                by_grp_sz.setdefault(grp, []).append(rel_sz)
+                if rel_sz > 0.02:
+                    sz_losses.append((rel_sz, slot, pick, dg, dsz))
+        if gl_deltas:
+            gm_gl = 100.0 * math.expm1(sum(x[0] for x in gl_deltas) / len(gl_deltas))
+            w_gl = sum(1 for d, se, _ in gl_deltas if se > 0 and d / se <= -2.0)
+            l_gl = sum(1 for _, _, lcb in gl_deltas if lcb > 0.0)
+            t_gl = len(gl_deltas) - w_gl - l_gl
+            print('tournament vs glibc (%d slots): geomean %+.2f%% (%dW/%dT/%dL)' % (len(gl_deltas), gm_gl, w_gl, t_gl, l_gl))
+            print('  by group: ' + '  '.join(
+                '%s=%+.2f%%' % (g, 100.0 * math.expm1(sum(xs) / len(xs)))
+                for g, xs in sorted(by_grp_gl.items())
+            ))
+        if sz_deltas:
+            gm_sz = 100.0 * math.expm1(sum(x[0] for x in sz_deltas) / len(sz_deltas))
+            print('tournament vs StringZilla (%d slots): geomean %+.2f%%' % (len(sz_deltas), gm_sz))
+            print('  by group: ' + '  '.join(
+                '%s=%+.2f%%' % (g, 100.0 * math.expm1(sum(xs) / len(xs)))
+                for g, xs in sorted(by_grp_sz.items())
+            ))
+            for rel_sz, slot, pick, dg, dsz in sorted(sz_losses, reverse=True)[:8]:
+                print('  slower than SZ: %-14s %+6.2f%% (ours=%s %+.1f%% vs glibc, SZ %+.1f%% vs glibc)' % (
+                    slot, 100.0 * math.expm1(rel_sz), pick, 100.0 * math.expm1(dg), 100.0 * math.expm1(dsz),
+                ))
     return 0
 
 
@@ -499,6 +582,8 @@ def shipped_for_host(host, lines, path=''):
         bits.add('FZRM')
     if int(meta['l3_incl']):
         bits.add('L3_INCL')
+    if meta.get('vendor') == '0x756e6547:0x49656e69:0x6c65746e':
+        bits.add('INTEL')
     l3_share_kb = objective.l3_share_kb_of(int(meta['l2_kb']), int(meta['l3_kb']), int(meta['l3_sharing']), int(meta['ecx1'], 0))
     h = {
         'bits': frozenset(bits),
@@ -748,6 +833,7 @@ def main():
     b.add_argument('-I', dest='includes', action='append', default=[], help='extra module search directory or .sk file for strcc.py')
     b.add_argument('--bootstrap', action='store_true', help='generate capability-prior configs.sk without reading fleet')
     b.add_argument('--libstr', default='', help='pre-built libstr.a archive (with -D STR_TEST) from build.py')
+    b.add_argument('--libsz', default='', help='pre-built StringZilla libsz.a archive from build.py')
     b.add_argument('--sigs-c', default='', help='pre-generated sigs.c from dev/lab/sigs.py')
     b.add_argument('--workload-in', default='', help='pre-generated workload.bin from build.py')
     b.add_argument('--workload', action='store_true', help='generate the workload again')

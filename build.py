@@ -8,6 +8,7 @@ import build
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev"))
 from lab import arch as lab_arch
+from lab import sz as lab_sz_mod
 from proof import targets as proof_targets
 
 build.flags.allow({
@@ -197,18 +198,49 @@ libstr_lab = command(
     color="cyan",
 )
 
+lab_sz_pkg = command(
+    name="lab_sz_pkg",
+    local=True,
+    inputs=["$(S)/dev/lab/sz.py"],
+    outputs=[f"$(B)/lab/pkgs/{lab_sz_mod.SZ_TARBALL}"],
+    cmd=["python3", "$(S)/dev/lab/sz.py", "fetch", f"$(B)/lab/pkgs/{lab_sz_mod.SZ_TARBALL}"],
+    descr="FE",
+    color="blue",
+)
+
+lab_sz_src = command(
+    name="lab_sz_src",
+    deps=[lab_sz_pkg],
+    inputs=["$(S)/dev/lab/sz.py", f"$(B)/lab/pkgs/{lab_sz_mod.SZ_TARBALL}"],
+    outputs=["$(B)/lab/stringzilla"],
+    cmd=["python3", "$(S)/dev/lab/sz.py", "extract", f"$(B)/lab/pkgs/{lab_sz_mod.SZ_TARBALL}", "--out", "$(B)/lab/stringzilla"],
+    descr="AR",
+    color="yellow",
+)
+
+lab_sz = command(
+    name="lab_sz",
+    deps=[lab_sysroot, lab_sz_src],
+    inputs=["$(S)/dev/lab/sz.py", "$(S)/dev/lab/sz_shim.c", "$(S)/dev/lab/lab.py", "$(B)/lab/sysroot", "$(B)/lab/stringzilla"],
+    outputs=["$(B)/lab/libsz.a"],
+    cmd=["python3", "$(S)/dev/lab/sz.py", "build", "--sysroot", "$(B)/lab/sysroot", "--sz-dir", "$(B)/lab/stringzilla", "--out", "$(B)/lab/libsz.a"],
+    descr="CC",
+    color="cyan",
+)
+
 lab_sigs = command(
     name="lab_sigs",
-    deps=[libstr_lab, lab_sysroot, lab_workload],
+    deps=[libstr_lab, lab_sysroot, lab_sz, lab_workload],
     inputs=[
-        "$(B)/lab/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
-        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
+        "$(B)/lab/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/libsz.a", "$(B)/lab/workload.bin",
+        "$(S)/dev/lab/sigs.py", "$(S)/dev/lab/sz.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
     ],
     outputs=["$(B)/lab/sigs.c", "$(B)/lab/sigs.json"],
     cmd=[
         "python3", "$(S)/dev/lab/sigs.py",
         "--libstr", "$(B)/lab/libstr.a",
         "--libc", "$(B)/lab/sysroot/usr/lib/libc.a",
+        "--libsz", "$(B)/lab/libsz.a",
         "--workload", "$(B)/lab/workload.bin",
         "--c-out", "$(B)/lab/sigs.c",
         "--json", "$(B)/lab/sigs.json",
@@ -219,17 +251,18 @@ lab_sigs = command(
 
 lab = command(
     name="lab",
-    deps=[libstr_lab, lab_sigs, lab_sysroot, lab_workload],
+    deps=[libstr_lab, lab_sigs, lab_sysroot, lab_sz, lab_workload],
     inputs=[
-        "$(B)/lab/libstr.a", "$(B)/lab/sigs.c", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
+        "$(B)/lab/libstr.a", "$(B)/lab/libsz.a", "$(B)/lab/sigs.c", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
         "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
-        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/arch.py",
+        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/arch.py", "$(S)/dev/lab/sz.py",
     ],
     outputs=["$(B)/lab/bench"],
     cmd=[
         "python3", "$(S)/dev/lab/lab.py", "build",
         "--sysroot", "$(B)/lab/sysroot",
         "--libstr", "$(B)/lab/libstr.a",
+        "--libsz", "$(B)/lab/libsz.a",
         "--sigs-c", "$(B)/lab/sigs.c",
         "--workload-in", "$(B)/lab/workload.bin",
         "--out", "$(B)/lab",
@@ -240,16 +273,17 @@ lab = command(
 
 lab_probe_sigs = command(
     name="lab_probe_sigs",
-    deps=[libstr_probe, lab_sysroot, lab_workload],
+    deps=[libstr_probe, lab_sysroot, lab_sz, lab_workload],
     inputs=[
-        "$(B)/lab_probe/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
-        "$(S)/dev/lab/sigs.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
+        "$(B)/lab_probe/libstr.a", "$(B)/lab/sysroot", "$(B)/lab/libsz.a", "$(B)/lab/workload.bin",
+        "$(S)/dev/lab/sigs.py", "$(S)/dev/lab/sz.py", "$(S)/dev/elf.py", "$(S)/dev/x86.py", "$(S)/dev/lab/objective.py", "$(S)/dev/opt/mangle.py",
     ],
     outputs=["$(B)/lab_probe/sigs.c", "$(B)/lab_probe/sigs.json"],
     cmd=[
         "python3", "$(S)/dev/lab/sigs.py",
         "--libstr", "$(B)/lab_probe/libstr.a",
         "--libc", "$(B)/lab/sysroot/usr/lib/libc.a",
+        "--libsz", "$(B)/lab/libsz.a",
         "--workload", "$(B)/lab/workload.bin",
         "--c-out", "$(B)/lab_probe/sigs.c",
         "--json", "$(B)/lab_probe/sigs.json",
@@ -260,17 +294,18 @@ lab_probe_sigs = command(
 
 lab_probe = command(
     name="lab_probe",
-    deps=[libstr_probe, lab_probe_sigs, lab_sysroot, lab_workload],
+    deps=[libstr_probe, lab_probe_sigs, lab_sysroot, lab_sz, lab_workload],
     inputs=[
-        "$(B)/lab_probe/libstr.a", "$(B)/lab_probe/sigs.c", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
+        "$(B)/lab_probe/libstr.a", "$(B)/lab/libsz.a", "$(B)/lab_probe/sigs.c", "$(B)/lab/sysroot", "$(B)/lab/workload.bin",
         "$(S)/dev/lab/str_abi.h", "$(S)/dev/lab/bench.c", "$(S)/dev/lab/bench.lds", "$(S)/dev/lab/stubs.c",
-        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/arch.py",
+        "$(S)/dev/lab/lab.py", "$(S)/dev/lab/arch.py", "$(S)/dev/lab/sz.py",
     ],
     outputs=["$(B)/lab_probe/bench", "$(B)/lab_probe/workload.bin"],
     cmd=[
         "python3", "$(S)/dev/lab/lab.py", "build",
         "--sysroot", "$(B)/lab/sysroot",
         "--libstr", "$(B)/lab_probe/libstr.a",
+        "--libsz", "$(B)/lab/libsz.a",
         "--sigs-c", "$(B)/lab_probe/sigs.c",
         "--workload-in", "$(B)/lab/workload.bin",
         "--out", "$(B)/lab_probe",

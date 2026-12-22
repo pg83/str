@@ -138,8 +138,11 @@ MODE_NEEDS = {
     'w256': frozenset(),
     'w512': frozenset({'AVX512'}),
     'glibc': frozenset(),
+    'sz': frozenset(),
 }
-MODE_PRIOR_RANK = {'loop': 0, 'w512': 0, 'w256': 1, 'rep': 2, 'nt': 3, 'nt2': 4, 'glibc': 5}
+MODE_PRIOR_RANK = {'loop': 0, 'w512': 0, 'w256': 1, 'rep': 2, 'nt': 3, 'nt2': 4, 'glibc': 5, 'sz': 6}
+SZ_SCALAR_SLOTS = frozenset({'memcpy', 'memmove', 'memset', 'memcmp', 'memchr'})
+SZ_FAMILIES = frozenset(FAMILIES)
 
 # ANSI colors for --raw / --smooth terminal views (1 char per bucket, no emoji).
 ANSI_RESET = '\033[0m'
@@ -152,6 +155,7 @@ ANSI_COLORS = {
     'evex512': '\033[35;1m',
     'rep': '\033[33;1m',
     'glibc': '\033[31;1m',
+    'sz': '\033[36;1m',
 }
 
 # Standard synthetic cache grid used for bundle-fixed verification (superset of check_dispatch.py).
@@ -172,6 +176,8 @@ def kernel_mode(fam, name):
     """Extract orthogonal algorithm mode from a size-class kernel name."""
     if objective.is_glibc(name):
         return 'glibc'
+    if objective.is_sz(name):
+        return 'sz'
     if fam in ('cmp', 'chr'):
         return 'w512' if name.endswith('_evex512') else 'w256'
     if '_rep' in name:
@@ -1312,6 +1318,7 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
             used_cands.update(raw_c)
     want_ours = want_sigs.get('ours', {})
     want_glibc = want_sigs.get('glibc', {})
+    want_sz = want_sigs.get('sz', {})
     for cand in sorted(used_cands):
         got = run.kernel_sigs.get(cand)
         if got is None:
@@ -1328,6 +1335,13 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
                     stale_ksigs.append('%s(unknown glibc sym %s)' % (cand, gsym))
                 elif gsha != exp_g['sha256']:
                     stale_ksigs.append('%s/%s(run=%s!=now=%s)' % (cand, gsym, gsha[:10], exp_g['sha256'][:10]))
+        elif objective.is_sz(cand):
+            if want_sz:
+                exp_s = want_sz.get(gsym)
+                if exp_s is None:
+                    stale_ksigs.append('%s(unknown sz sym %s)' % (cand, gsym))
+                elif gsha != exp_s['sha256']:
+                    stale_ksigs.append('%s/%s(run=%s!=now=%s)' % (cand, gsym, gsha[:10], exp_s['sha256'][:10]))
         else:
             exp_o = want_ours.get(cand)
             if exp_o is None:
@@ -1342,6 +1356,13 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
     bits = {name for name, val in src.bits.items() if run.facts & val}
     is_jcc = 'JCC' in bits
     exp_map = src.expected_slots(bits)
+    has_sz = any(objective.is_sz(c) for cs in run.cands.values() for c in cs)
+    if has_sz:
+        for slot, exp in exp_map.items():
+            if slot in SZ_SCALAR_SLOTS:
+                exp.add(slot + objective.SZ_SUFFIX)
+            elif '.' in slot and slot.split('.', 1)[0] in SZ_FAMILIES:
+                exp.add(slot.split('.', 1)[0] + objective.SZ_SUFFIX)
 
     if host_wls is None:
         try:
@@ -1464,7 +1485,9 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None, sigs_path=None):
     want_sigs = objective.load_kernel_sigs(src.root, sigs_path=sigs_path)
     wl_sigs = collections.defaultdict(list)
     gl_sigs = collections.defaultdict(list)
+    sz_sigs = collections.defaultdict(list)
     gl_sym_shas = collections.defaultdict(lambda: collections.defaultdict(list))
+    sz_sym_shas = collections.defaultdict(lambda: collections.defaultdict(list))
     for r in runs:
         errors.extend(validate_run(src, r, wls.get(r.machine), expected_sigs=want_sigs))
         ws = r.meta.get('workload_sig', '')
@@ -1473,19 +1496,31 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None, sigs_path=None):
         gs = r.meta.get('glibc_sig', '')
         if gs:
             gl_sigs[gs].append(r.path.name)
+        ss = r.meta.get('sz_sig', '')
+        if ss:
+            sz_sigs[ss].append(r.path.name)
         for cname, (gsym, _, gsha) in r.kernel_sigs.items():
             if objective.is_glibc(cname):
                 gl_sym_shas[gsym][gsha].append(r.path.name)
+            elif objective.is_sz(cname):
+                sz_sym_shas[gsym][gsha].append(r.path.name)
     if len(wl_sigs) > 1:
         summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(wl_sigs.items()))
         errors.append('conflicting workload_sig across fleet runs: %s' % summary)
     if len(gl_sigs) > 1:
         summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(gl_sigs.items()))
         errors.append('conflicting glibc_sig across fleet runs: %s' % summary)
+    if len(sz_sigs) > 1:
+        summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(sz_sigs.items()))
+        errors.append('conflicting sz_sig across fleet runs: %s' % summary)
     for gsym, by_sha in sorted(gl_sym_shas.items()):
         if len(by_sha) > 1:
             summary = '; '.join('%s (%d)' % (k[:12], len(v)) for k, v in sorted(by_sha.items()))
             errors.append('conflicting glibc ASM hash for %s across fleet: %s' % (gsym, summary))
+    for ssym, by_sha in sorted(sz_sym_shas.items()):
+        if len(by_sha) > 1:
+            summary = '; '.join('%s (%d)' % (k[:12], len(v)) for k, v in sorted(by_sha.items()))
+            errors.append('conflicting StringZilla ASM hash for %s across fleet: %s' % (ssym, summary))
     if errors:
         raise ValueError('fleet validation failed:\n  ' + '\n  '.join(errors))
 
@@ -1878,6 +1913,8 @@ def _char_of_kernel(name):
 
     if objective.is_glibc(name):
         return 'glibc', 'G'
+    if objective.is_sz(name):
+        return 'sz', 'z'
     isa = isa_of_kernel(name)
     if name.endswith('_rep'):
         return 'rep', 'R'

@@ -6,4 +6,8 @@ SECTIONS {
     *libm*.a:*(.text .text.*)
     . = ALIGN(4096);
   }
+  .text.sz : ALIGN(4096) {
+    *libsz.a:*(.text .text.*)
+    . = ALIGN(4096);
+  }
 } INSERT BEFORE .text;

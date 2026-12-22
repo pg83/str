@@ -46,7 +46,7 @@ BUCKET_ORDER = (
     '<= 512 B', '513 B-4 KiB', '4-64 KiB', '64 KiB-1 MiB', '1-16 MiB',
 )
 IMPL_ORDER = (
-    'str', 'glibc', 'str-oracle',
+    'str', 'glibc', 'stringzilla', 'str-oracle',
     'str-evex512', 'str-evex', 'str-avx2', 'str-sse42', 'str-sse2',
     'str-loop', 'str-rep', 'str-nt',
 )
@@ -189,28 +189,35 @@ def format_regimes(regimes):
     return out
 
 def pick_variant_candidate(slot, row, variant):
-    """Pick the best measured candidate in row matching an ISA or mode variant."""
+    """Pick the best measured candidate in row matching an ISA, mode, or external baseline variant."""
 
     if not row:
         return None
 
+    if variant == 'stringzilla':
+        return next((c for c in row if objective.is_sz(c)), None)
+
+    ours = {c: v for c, v in row.items() if not objective.is_external(c)}
+    if not ours:
+        return None
+
     if variant == 'str-oracle':
-        return min(row, key=lambda c: row[c][0])
+        return min(ours, key=lambda c: ours[c][0])
 
     if variant.startswith('str-') and variant[4:] in ('sse2', 'sse42', 'avx2', 'evex', 'evex512'):
         want = variant[4:]
-        cands = [c for c in row if rules.isa_of_kernel(c) == want]
-        return min(cands, key=lambda c: row[c][0]) if cands else None
+        cands = [c for c in ours if rules.isa_of_kernel(c) == want]
+        return min(cands, key=lambda c: ours[c][0]) if cands else None
 
     if '.' in slot and variant in ('str-loop', 'str-rep', 'str-nt'):
         fam = slot.split('.')[0]
         want = variant[4:]
 
         if want == 'nt':
-            cands = [c for c in row if rules.kernel_mode(fam, c) in ('nt', 'nt2')]
+            cands = [c for c in ours if rules.kernel_mode(fam, c) in ('nt', 'nt2')]
         else:
-            cands = [c for c in row if rules.kernel_mode(fam, c) == want]
-        return min(cands, key=lambda c: row[c][0]) if cands else None
+            cands = [c for c in ours if rules.kernel_mode(fam, c) == want]
+        return min(cands, key=lambda c: ours[c][0]) if cands else None
     return None
 
 def build_dataset(root=ROOT, fleet_dir=None, fleet_files=None, z=2.0):
@@ -308,15 +315,15 @@ def build_dataset(root=ROOT, fleet_dir=None, fleet_files=None, z=2.0):
                 if p0 in row:
                     d, se, lcb = row[p0]
                     sig = 1 if lcb > 0.0 else (-1 if d + z * se < 0.0 else 0)
-                    cells.append([mi, impl_to_idx['str'], qi, round(1.0 + d, 5), round(se, 5), sig, pick])
-            # Additional variants (oracle + fixed ISA + fixed mode).
+                    cells.append([mi, impl_to_idx['str'], qi, round(math.exp(d), 5), round(se, 5), sig, pick])
+            # Additional variants (StringZilla + oracle + fixed ISA + fixed mode).
             for vname in IMPL_ORDER[2:]:
                 cand = pick_variant_candidate(slot, row, vname)
 
                 if cand is not None:
                     d, se, lcb = row[cand]
                     sig = 1 if lcb > 0.0 else (-1 if d + z * se < 0.0 else 0)
-                    cells.append([mi, impl_to_idx[vname], qi, round(1.0 + d, 5), round(se, 5), sig, cand])
+                    cells.append([mi, impl_to_idx[vname], qi, round(math.exp(d), 5), round(se, 5), sig, cand])
 
     archs = len({(m['vendor'], m['arch']) for m in machines})
     return {
@@ -479,7 +486,7 @@ const WORKLOAD_LABELS = {
 };
 
 const IMPL_LABELS = {
-  str: 'str (Tikhonov)', glibc: 'glibc 2.43', 'str-oracle': 'str (oracle)',
+  str: 'str (Tikhonov)', glibc: 'glibc 2.43', stringzilla: 'StringZilla 5.3.2', 'str-oracle': 'str (oracle)',
   'str-evex512': 'str EVEX-512', 'str-evex': 'str EVEX-256', 'str-avx2': 'str AVX2',
   'str-sse42': 'str SSE4.2', 'str-sse2': 'str SSE2',
   'str-loop': 'str loop', 'str-rep': 'str rep', 'str-nt': 'str nt/nt2',
@@ -520,9 +527,10 @@ function resetDefaults() {
   }
 
   sel.view = { cpu: true, impl: false };
+  const hasSz = implIdx['stringzilla'] !== undefined && D.cells.some(c => c[1] === implIdx['stringzilla']);
 
   for (const [v] of groups.impl.values) {
-      sel.impl[v] = (v === 'str' || v === 'glibc');
+      sel.impl[v] = (v === 'str' || v === 'glibc' || (hasSz && v === 'stringzilla'));
   }
 }
 
@@ -936,8 +944,11 @@ function render() {
           }
 
           const tag = sig < 0 ? 'WIN' : sig > 0 ? 'LOSS' : 'tie';
+          const szI = implIdx['stringzilla'];
+          const szc = szI !== undefined ? cellMap[st.mi][szI].get(qi) : null;
+          const szLine = szc ? `\nvs StringZilla: ${fmtPct(ratio / szc[0])} (SZ vs glibc: ${fmtPct(szc[0])})` : '';
           td.onmousemove = ev => showTip(ev,
-            `${st.m.label} · ${q.label}\nkernel: ${kern}\nvs glibc: ${fmtPct(ratio)} +- ${(se * 100).toFixed(2)}% (${tag} at z=${D.z})`
+            `${st.m.label} · ${q.label}\nkernel: ${kern}\nvs glibc: ${fmtPct(ratio)} +- ${(se * 100).toFixed(2)}% (${tag} at z=${D.z})${szLine}`
           );
           td.onmouseleave = hideTip;
         } else {

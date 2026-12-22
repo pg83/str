@@ -1302,6 +1302,102 @@ class LabTest(unittest.TestCase):
         st_grid = lab.cell_lag_stats(m, z=2.0, kind='grid')
         self.assertEqual(st_grid['total'], 2)
 
+    def test_stringzilla_baseline_candidates(self):
+        import objective
+        import rules
+
+        self.assertTrue(objective.is_sz('copy_no_sz'))
+        self.assertTrue(objective.is_external('copy_no_sz'))
+        self.assertTrue(objective.is_external('copy_no_glibc'))
+        self.assertFalse(objective.is_external('copy_no_loop_evex'))
+        self.assertEqual(rules.kernel_mode('copy_no', 'copy_no_sz'), 'sz')
+
+        src = rules.Sources(DEV.parent)
+        sigs_m = objective.load_kernel_sigs(DEV.parent)
+        f_avx2 = src.bits['SSE42'] | src.bits['AVX2'] | src.bits['ERMS']
+        bits = {name for name, val in src.bits.items() if f_avx2 & val}
+        exp_map = src.expected_slots(bits)
+        gl_sym, gl_info = (next(iter(sigs_m['glibc'].items()))
+                           if sigs_m['glibc'] else ('__glibc_stub', {'size': 64, 'sha256': 'e' * 64}))
+        sz_sym, sz_info = (next(iter(sigs_m['sz'].items()))
+                           if sigs_m.get('sz') else ('sz_b_copy_haswell', {'size': 64, 'sha256': 'f' * 64}))
+
+        lines = [
+            'H facts=%#x config=avx2' % f_avx2,
+            'F key=format_ver value=%d' % objective.FORMAT_VER,
+            'F key=code_sig value=%s' % sigs_m['code_sig'],
+            'F key=ours_sig value=%s' % sigs_m['ours_sig'],
+            'F key=glibc_sig value=%s' % (sigs_m['glibc_sig'] or ('0' * 64)),
+            'F key=sz_sig value=%s' % (sigs_m.get('sz_sig') or ('1' * 64)),
+            'F key=workload_sig value=' + 'b' * 64,
+            'F key=started value=1700000001',
+            'F key=vendor value=0x756e6547:0x49656e69:0x6c65746e',
+            'F key=eax1 value=0x000306c3',
+            'F key=ecx1 value=0x7ffafbff',
+            'F key=ebx7 value=0x00000229',
+            'F key=ecx7 value=0x00000000',
+            'F key=edx7 value=0x00000000',
+            'F key=eax7_1 value=0x00000000',
+            'F key=eax1a value=0x00000000',
+            'F key=ecx81 value=0x00000021',
+            'F key=eax821 value=0x00000000',
+            'F key=l1d_kb value=32',
+            'F key=l2_kb value=256',
+            'F key=l3_kb value=8192',
+            'F key=l3_sharing value=8',
+            'F key=cache_flags value=0x2',
+            'F key=fsrm value=0',
+            'F key=fsrs value=0',
+            'F key=fzrm value=0',
+            'F key=l3_incl value=1',
+            'V done bad=0',
+        ]
+        for cfn, cinfo in sorted(sigs_m['cpuid'].items()):
+            lines.append('K name=%s sym=%s size=%d sha=%s' % (cfn, cinfo['sym'], cinfo['size'], cinfo['sha256']))
+        emitted = set()
+        for slot, cands in sorted(exp_map.items()):
+            cs = list(sorted(cands))
+            if slot in rules.SZ_SCALAR_SLOTS:
+                cs.append(slot + objective.SZ_SUFFIX)
+            elif '.' in slot and slot.split('.', 1)[0] in rules.SZ_FAMILIES:
+                cs.append(slot.split('.', 1)[0] + objective.SZ_SUFFIX)
+            lines.append('C slot=%s where=grid cands=%s' % (slot, ','.join(cs)))
+            if slot not in src.params:
+                for c in cs:
+                    if c in emitted:
+                        continue
+                    emitted.add(c)
+                    if objective.is_glibc(c):
+                        lines.append('K name=%s sym=%s size=%d sha=%s' % (c, gl_sym, gl_info['size'], gl_info['sha256']))
+                    elif objective.is_sz(c):
+                        lines.append('K name=%s sym=%s size=%d sha=%s' % (c, sz_sym, sz_info['size'], sz_info['sha256']))
+                    else:
+                        oinfo = sigs_m['ours'][c]
+                        lines.append('K name=%s sym=%s size=%d sha=%s' % (c, oinfo['sym'], oinfo['size'], oinfo['sha256']))
+            if len(cs) < 2:
+                continue
+            ref = cs[0]
+            lines.append('W slot=%s where=class winner=%s best=%s ties=- decided=%d challengers=%d' % (slot, ref, ref, len(cs) - 1, len(cs) - 1))
+            for ch in cs[1:]:
+                d = -50000 if objective.is_sz(ch) else (20000 if objective.is_glibc(ch) else 5000)
+                lines.append('T slot=%s where=class stage=1 cand=%s leader=%s runs=20 ratio_ppm=%d se_ppm=500 verdict=slower' % (slot, ch, ref, d))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rp = Path(tmp) / 'sz-host.txt'
+            rp.write_text('\n'.join(lines) + '\n')
+            run = objective.Run(rp)
+            errs = rules.validate_run(src, run, expected_sigs=sigs_m)
+            self.assertEqual(errs, [])
+            hosts, wls_ours, wls_all, vs_glibc = objective.machine_wls_full([run], src.bits, z=2.0)
+            m = 'sz-host'
+            # StringZilla must never enter wls_ours, even when faster than our kernels,
+            # while remaining available in wls_all and vs_glibc for reporting/dashboards.
+            self.assertNotIn('copy_no_sz', wls_ours[m]['copy_no.12'])
+            self.assertNotIn('memcpy_sz', wls_ours[m]['memcpy'])
+            self.assertIn('copy_no_sz', wls_all[m]['copy_no.12'])
+            self.assertIn('copy_no_sz', vs_glibc[m]['copy_no.12'])
+            self.assertIn('memcpy_sz', vs_glibc[m]['memcpy'])
+
     def test_must_tail_enforcement(self):
         from opt import codegen, module as opt_module, pipeline, source as opt_source
 
