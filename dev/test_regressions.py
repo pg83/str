@@ -1322,12 +1322,16 @@ class LabTest(unittest.TestCase):
         sz_sym, sz_info = (next(iter(sigs_m['sz'].items()))
                            if sigs_m.get('sz') else ('sz_b_copy_haswell', {'size': 64, 'sha256': 'f' * 64}))
 
+        import sigs as sigs_mod
+        gl_sig = sigs_m['glibc_sig'] or ('0' * 64)
+        code_sig = sigs_mod.combine_code_sig(sigs_m['ours_sig'], gl_sig)
+
         lines = [
             'H facts=%#x config=avx2' % f_avx2,
             'F key=format_ver value=%d' % objective.FORMAT_VER,
-            'F key=code_sig value=%s' % sigs_m['code_sig'],
+            'F key=code_sig value=%s' % code_sig,
             'F key=ours_sig value=%s' % sigs_m['ours_sig'],
-            'F key=glibc_sig value=%s' % (sigs_m['glibc_sig'] or ('0' * 64)),
+            'F key=glibc_sig value=%s' % gl_sig,
             'F key=sz_sig value=%s' % (sigs_m.get('sz_sig') or ('1' * 64)),
             'F key=workload_sig value=' + 'b' * 64,
             'F key=started value=1700000001',
