@@ -11,7 +11,7 @@ Because SIMD edge cases and page boundaries are easy to get wrong, verification 
 
 ## Benchmarks vs. glibc 2.43
 
-Measured across **61 x86-64 CPUs (38 microarchitectures)** under active L3/SMT background load with mandatory read-after-write ([interactive fleet explorer](https://view.homelab.cam/view/4c19e30688e9a02a1009c4eef4029665dd1e52a73cb0371c474c12658a0a9a00/)).
+Measured across **61 x86-64 CPUs (38 microarchitectures)** under active L3/SMT background load with mandatory read-after-write ([interactive fleet explorer](https://view.homelab.cam/view/b487aa0431c42503b3c434316f89316270dc460a57367aa2f0ff868987fa474f/)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-61cpu-dark.svg">

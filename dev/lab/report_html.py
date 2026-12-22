@@ -340,23 +340,31 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <title>str Fleet Benchmark Explorer (vs glibc 2.43)</title>
 <style>
 :root {
-  --fg: #14181f; --title: #0b0e14; --bg: #ffffff; --muted: #667085;
-  --link: #0066cc; --link-hover: #d9480f;
-  --pill-bg: #eef1f5; --pill-fg: #14181f; --pill-act-bg: #ffcb80; --pill-act-fg: #14181f;
-  --pill-pas-bg: #efe3d2; --pill-hov-bg: #ffe0b2; --pill-hov-fg: #14181f;
-  --stripe: #f7f9fc; --hilite: #e8f0fe; --border: #dce2ea;
-  --bar-fast: #2b8a3e; --bar-fast2: #69db7c; --bar-slow: #e03131; --bar-slow2: #ffa8a8;
-  --bar-ref: #868e96; --tip-bg: #11161f; --tip-fg: #f8f9fa; --card-bg: #f8fafc;
+  --fg: #000000; --title: #000000; --bg: #ffffff; --muted: #888888;
+  --link: #0088ff; --link-hover: #ff4400;
+  --pill-bg: #eeeeee; --pill-fg: #000000; --pill-act-bg: #ffcb80; --pill-act-fg: #000000;
+  --pill-pas-bg: #eeddcc; --pill-hov-bg: #ffddbb; --pill-hov-fg: #000000;
+  --stripe: #f8f8f8; --hilite: #eeeeee; --border: #dddddd;
+  --bar-color1: oklch(calc(0.9 - 0.6) 0.1 calc(90 - 60));
+  --bar-color2: oklch(calc(0.9 - 0.4) 0.1 calc(90 - 40));
+  --bar-color3: oklch(calc(0.9 - 0.1) 0.1 calc(90 - 20));
+  --bar-color4: oklch(0.9 0.1 90);
+  --bar-fast: #2b8a3e; --bar-slow: #d9480f; --bar-ref: #888888;
+  --tip-bg: #000000; --tip-fg: #ffffff; --card-bg: #f8f8f8;
 }
 
 [data-theme="dark"] {
-  --fg: #d5dde5; --title: #ffffff; --bg: #071e2b; --muted: #8aa2b5;
-  --link: #74c0fc; --link-hover: #ffd43b;
-  --pill-bg: #153447; --pill-fg: #e6eef5; --pill-act-bg: #0b7285; --pill-act-fg: #ffffff;
-  --pill-pas-bg: #264857; --pill-hov-bg: #1098ad; --pill-hov-fg: #ffffff;
-  --stripe: #0a2738; --hilite: #113a52; --border: #1b4157;
-  --bar-fast: #40c057; --bar-fast2: #2b8a3e; --bar-slow: #ff6b6b; --bar-slow2: #c92a2a;
-  --bar-ref: #7c93a6; --tip-bg: #020c12; --tip-fg: #f1f5f9; --card-bg: #0b2839;
+  --fg: #cccccc; --title: #ffffff; --bg: #04293a; --muted: #778899;
+  --link: #88ccff; --link-hover: #ffffff;
+  --pill-bg: #444444; --pill-fg: #ffffff; --pill-act-bg: #008888; --pill-act-fg: #ffffff;
+  --pill-pas-bg: #556666; --pill-hov-bg: #ffffff; --pill-hov-fg: #000000;
+  --stripe: #042e41; --hilite: #064663; --border: #0e415a;
+  --bar-color1: oklch(calc(0.4 + 0.6) 0.1 calc(250 - 180));
+  --bar-color2: oklch(calc(0.4 + 0.4) 0.1 calc(250 - 120));
+  --bar-color3: oklch(calc(0.4 + 0.2) 0.1 calc(250 - 60));
+  --bar-color4: oklch(0.4 0.1 250);
+  --bar-fast: #40c057; --bar-slow: #ff922b; --bar-ref: #778899;
+  --tip-bg: #444444; --tip-fg: #ffffff; --card-bg: #042e41;
 }
 
 * { box-sizing: border-box; }
@@ -453,7 +461,7 @@ tr:hover .s-rm { visibility: visible; }
 
 <h2>Detailed Comparison</h2>
 <div class="hint" style="margin:0 0 6px 0">
-  Cells show % delta vs glibc 2.43 (negative = faster). Green = faster, red = slower; bold = statistically significant at z = 2.0. Hover any cell for exact kernel, SE, and CPU geometry.
+  Cells show % delta vs glibc 2.43 (negative = faster). Color uses ClickHouse's green (&lt;= 0% / best) -&gt; yellow (2x) -&gt; red (10x) scale; bold = statistically significant at z = 2.0 (or row best in Implementation view). Hover any cell for exact kernel, SE, and CPU geometry.
 </div>
 <div class="details-wrap"><table class="details-tbl"><thead id="det-head"></thead><tbody id="det-body"></tbody></table></div>
 
@@ -671,35 +679,31 @@ function fmtPct1(ratio) {
   return (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
 }
 
-function cellColor(ratio, sig) {
-  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-  const pct = (ratio - 1.0) * 100.0;
+function cellColor(ratio) {
+  let r = 0, g = 0, b = 0;
 
-  if (Math.abs(pct) < 0.05) {
-      return [dark ? '#113040' : '#f1f3f5', dark ? '#c8d6e5' : '#495057'];
+  if (ratio !== null && ratio !== undefined) {
+    if (ratio <= 1.0) {
+      g = 255;
+    } else if (ratio <= 2.0) {
+      g = 255;
+      r = (ratio - 1.0) * 255;
+    } else if (ratio <= 10.0) {
+      g = ((10.0 - ratio) / 8.0) * 255;
+      r = 255;
+    } else {
+      r = (1.0 - ((ratio - 10.0) / ((ratio - 10.0) + 1000.0))) * 255;
+    }
   }
 
-  if (pct < 0) {
-    const t = Math.min(1, Math.abs(pct) / 25.0);
-
-    if (dark) {
-      const g = Math.round(55 + t * 95), r = Math.round(18 + (1 - t) * 20), b = Math.round(35 + (1 - t) * 25);
-      return [`rgb(${r},${g},${b})`, '#e6fcf5'];
-    }
-
-    const r = Math.round(235 - t * 145), g = Math.round(249 - t * 35), b = Math.round(237 - t * 130);
-    return [`rgb(${r},${g},${b})`, '#0b3d17'];
-  } else {
-    const t = Math.min(1, pct / 25.0);
-
-    if (dark) {
-      const r = Math.round(70 + t * 125), g = Math.round(24 + (1 - t) * 25), b = Math.round(28 + (1 - t) * 20);
-      return [`rgb(${r},${g},${b})`, '#fff5f5'];
-    }
-
-    const r = Math.round(252 - t * 15), g = Math.round(235 - t * 135), b = Math.round(232 - t * 135);
-    return [`rgb(${r},${g},${b})`, '#5c0c0c'];
+  if (document.documentElement.getAttribute('data-theme') === 'dark') {
+    r /= 1.5;
+    g /= 1.5;
+    b /= 1.5;
   }
+
+  const fg = (ratio === null || ratio === undefined || ratio > 10.0) ? '#ffffff' : '#000000';
+  return [`rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`, fg];
 }
 
 function machineTooltip(m) {
@@ -772,7 +776,7 @@ function render() {
   const wlr = losses ? (wins / losses).toFixed(1) + ':1' : (wins ? 'inf' : '-');
   const kpiHtml = [
     [cpuCount ? `${fasterCpus} / ${cpuCount}` : '0', 'CPUs faster than glibc', fasterCpus === cpuCount && cpuCount ? 'fast-txt' : ''],
-    [totN ? fmtPct(fleetGm) : '-', `Fleet geomean (${(1 / fleetGm).toFixed(3)}x)`, fleetGm < 1 ? 'fast-txt' : 'slow-txt'],
+    [totN ? fmtPct(fleetGm) : '-', `Fleet geomean (${(1 / fleetGm).toFixed(3)}x)`, fleetGm < 0.99995 ? 'fast-txt' : fleetGm > 1.00005 ? 'slow-txt' : ''],
     [`${wins}W / ${ties}T / ${losses}L`, `Cells at z=${D.z} (W:L ${wlr})`, ''],
     [`${qs.length}`, 'Selected workload slots', ''],
   ].map(([v, l, cls]) => `<div class="kpi"><div class="kpi-val ${cls}">${v}</div><div class="kpi-lbl">${l}</div></div>`).join('');
@@ -825,7 +829,7 @@ function render() {
 
       track.appendChild(mid); track.appendChild(bar); tdb.appendChild(track);
 
-      const tdv = document.createElement('td'); tdv.className = 's-num ' + (pct < 0 ? 'fast-txt' : 'slow-txt');
+      const tdv = document.createElement('td'); tdv.className = 's-num ' + (pct < -0.005 ? 'fast-txt' : pct > 0.005 ? 'slow-txt' : '');
       tdv.textContent = fmtPct(st.gm);
       const tdw = document.createElement('td'); tdw.className = 's-wtl';
       tdw.textContent = `${st.mw} / ${st.mt} / ${st.mls}`;
@@ -865,7 +869,7 @@ function render() {
         if (c) {
           const [ratio, se, sig, kern] = c;
           td.textContent = fmtPct1(ratio);
-          const [bg, fg] = cellColor(ratio, sig);
+          const [bg, fg] = cellColor(ratio);
           td.style.background = bg; td.style.color = fg;
 
           if (sig !== 0) {
@@ -924,25 +928,34 @@ function render() {
     }
 
     rows.sort((a, b) => a.gm - b.gm);
-    const maxR = Math.max(1.25, ...rows.map(r => r.gm));
+    const bestGm = rows.length ? rows[0].gm : 1.0;
+    const maxRatio = 10000;
     const tbl = document.createElement('table');
     tbl.className = 'summary-tbl';
-    tbl.innerHTML = '<thead><tr><th style="text-align:right">Implementation</th><th>Relative time vs glibc 2.43 (lower is better)</th><th style="text-align:right">Ratio</th><th style="text-align:right">Delta</th><th>Coverage</th></tr></thead>';
+    tbl.innerHTML = '<thead><tr><th style="text-align:right">Implementation</th><th>Relative time to best (ClickHouse 4-scale log bar, lower is better)</th><th style="text-align:right">vs Best</th><th style="text-align:right">vs glibc</th><th>Coverage</th></tr></thead>';
     const tb = document.createElement('tbody');
     const maxCells = machs.length * qs.length;
 
     for (const r of rows) {
       const tr = document.createElement('tr');
+      const rel = r.gm / bestGm;
+      const pct = (rel / maxRatio) * 100;
       const tdn = document.createElement('td'); tdn.className = 's-name';
       tdn.textContent = IMPL_LABELS[r.iname] || r.iname;
       const tdb = document.createElement('td'); tdb.className = 's-bar-cell';
-      const track = document.createElement('div'); track.className = 'bar-track';
-      const bar = document.createElement('div'); bar.className = 'bar-fill';
-      bar.style.width = Math.min(100, (r.gm / maxR) * 100) + '%';
-      bar.style.background = r.iname === 'glibc' ? 'var(--bar-ref)' : (r.gm < 1.0 ? 'var(--bar-fast)' : 'var(--bar-slow)');
-      track.appendChild(bar); tdb.appendChild(track);
-      const tdr = document.createElement('td'); tdr.className = 's-num'; tdr.textContent = r.gm.toFixed(3) + 'x';
-      const tdv = document.createElement('td'); tdv.className = 's-num ' + (r.gm < 1 ? 'fast-txt' : r.gm > 1 ? 'slow-txt' : '');
+      const bar = document.createElement('div');
+      bar.style.height = '16px';
+      bar.style.width = '100%';
+      bar.style.background = `linear-gradient(to right,
+        var(--bar-color1) 0%, var(--bar-color1) ${Math.min(100, pct)}%,
+        var(--bar-color2) ${Math.min(100, pct)}%, var(--bar-color2) ${Math.min(100, pct * 10)}%,
+        var(--bar-color3) ${Math.min(100, pct * 10)}%, var(--bar-color3) ${Math.min(100, pct * 100)}%,
+        var(--bar-color4) ${Math.min(100, pct * 100)}%, var(--bar-color4) ${Math.min(100, pct * 1000)}%,
+        transparent ${Math.min(100, pct * 1000)}%, transparent 100%)`;
+      tdb.appendChild(bar);
+      const tdr = document.createElement('td'); tdr.className = 's-num'; tdr.textContent = '\u00d7' + rel.toFixed(3);
+      const gmPct = (r.gm - 1) * 100;
+      const tdv = document.createElement('td'); tdv.className = 's-num ' + (gmPct < -0.005 ? 'fast-txt' : gmPct > 0.005 ? 'slow-txt' : '');
       tdv.textContent = fmtPct(r.gm);
       const tdc = document.createElement('td'); tdc.className = 's-wtl';
       tdc.textContent = `${r.n}/${maxCells} (${r.w}W/${r.t}T/${r.ls}L)`;
@@ -971,8 +984,7 @@ function render() {
       const tq = document.createElement('td'); tq.className = 'qname'; tq.textContent = q.label;
       tr.appendChild(tq);
 
-      for (const r of rows) {
-        const td = document.createElement('td'); td.className = 'cell';
+      const stats = rows.map(r => {
         let lsum = 0, n = 0, w = 0, ls = 0;
 
         for (const [, mi] of machs) {
@@ -991,13 +1003,27 @@ function render() {
           }
         }
 
-        if (n > 0) {
-          const gm = Math.exp(lsum / n);
-          td.textContent = fmtPct1(gm);
-          const [bg, fg] = cellColor(gm, 0);
+        return n > 0 ? { gm: Math.exp(lsum / n), n, w, ls } : null;
+      });
+      const rowBest = stats.reduce((acc, s) => (s && s.gm < acc ? s.gm : acc), Infinity);
+
+      for (let ri = 0; ri < rows.length; ri++) {
+        const r = rows[ri];
+        const s = stats[ri];
+        const td = document.createElement('td'); td.className = 'cell';
+
+        if (s) {
+          const rel = s.gm / rowBest;
+          td.textContent = fmtPct1(s.gm);
+          const [bg, fg] = cellColor(rel);
           td.style.background = bg; td.style.color = fg;
+
+          if (rel <= 1.00001) {
+              td.style.fontWeight = '700';
+          }
+
           td.onmousemove = ev => showTip(ev,
-            `${IMPL_LABELS[r.iname] || r.iname} · ${q.label}\nGeomean across ${n} CPU(s): ${fmtPct(gm)} (${gm.toFixed(3)}x)\n${w} wins / ${n - w - ls} ties / ${ls} losses vs glibc`
+            `${IMPL_LABELS[r.iname] || r.iname} · ${q.label}\nGeomean across ${s.n} CPU(s): ${fmtPct(s.gm)} (\u00d7${rel.toFixed(3)} of row best)\n${s.w} wins / ${s.n - s.w - s.ls} ties / ${s.ls} losses vs glibc`
           );
           td.onmouseleave = hideTip;
         } else {
