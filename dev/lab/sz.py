@@ -103,6 +103,16 @@ def extract_headers(tarball_path, out_dir):
                 shutil.copyfileobj(src, f)
     if not (out / 'include/stringzilla/stringzilla.h').is_file():
         raise SystemExit('%s: missing include/stringzilla/stringzilla.h after extract' % tarball_path)
+    # Work around upstream StringZilla v5.3.2 bug in find/westmere.h:
+    # target("sse4.2,bmi,lzcnt") lets Clang emit VEX BMI1 `andn` in the inlined
+    # SWAR tail, causing SIGILL on Westmere / Sandy Bridge / Ivy Bridge CPUs.
+    wm_find = out / 'include/stringzilla/find/westmere.h'
+    txt = wm_find.read_text(encoding='utf-8')
+    txt = txt.replace('target("sse4.2,bmi,lzcnt")', 'target("sse4.2")')
+    txt = txt.replace('target("sse4.2", "bmi", "lzcnt")', 'target("sse4.2")')
+    txt = txt.replace('_tzcnt_u32(', '__builtin_ctz((unsigned)')
+    txt = txt.replace('_lzcnt_u32(', '__builtin_clz((unsigned)')
+    wm_find.write_text(txt, encoding='utf-8')
     return out
 
 

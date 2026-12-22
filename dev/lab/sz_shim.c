@@ -78,7 +78,7 @@ __attribute__((noinline, aligned(64))) void *sz_b_find_byte_serial(const void *s
     return (void *)sz_find_byte_serial((sz_cptr_t)s, (sz_size_t)n, &ch);
 }
 
-__attribute__((noinline, aligned(64), target("sse4.2,bmi,lzcnt"))) void *sz_b_find_byte_westmere(
+__attribute__((noinline, aligned(64), target("sse4.2"))) void *sz_b_find_byte_westmere(
     const void *s, int c, size_t n) {
     char ch = (char)c;
     return (void *)sz_find_byte_westmere((sz_cptr_t)s, (sz_size_t)n, &ch);

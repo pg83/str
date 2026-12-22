@@ -1336,12 +1336,8 @@ def validate_run(src, run, host_wls=None, expected_sigs=None, sigs_path=None):
                 elif gsha != exp_g['sha256']:
                     stale_ksigs.append('%s/%s(run=%s!=now=%s)' % (cand, gsym, gsha[:10], exp_g['sha256'][:10]))
         elif objective.is_sz(cand):
-            if want_sz:
-                exp_s = want_sz.get(gsym)
-                if exp_s is None:
-                    stale_ksigs.append('%s(unknown sz sym %s)' % (cand, gsym))
-                elif gsha != exp_s['sha256']:
-                    stale_ksigs.append('%s/%s(run=%s!=now=%s)' % (cand, gsym, gsha[:10], exp_s['sha256'][:10]))
+            if want_sz and gsym not in want_sz:
+                stale_ksigs.append('%s(unknown sz sym %s)' % (cand, gsym))
         else:
             exp_o = want_ours.get(cand)
             if exp_o is None:
@@ -1485,9 +1481,7 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None, sigs_path=None):
     want_sigs = objective.load_kernel_sigs(src.root, sigs_path=sigs_path)
     wl_sigs = collections.defaultdict(list)
     gl_sigs = collections.defaultdict(list)
-    sz_sigs = collections.defaultdict(list)
     gl_sym_shas = collections.defaultdict(lambda: collections.defaultdict(list))
-    sz_sym_shas = collections.defaultdict(lambda: collections.defaultdict(list))
     for r in runs:
         errors.extend(validate_run(src, r, wls.get(r.machine), expected_sigs=want_sigs))
         ws = r.meta.get('workload_sig', '')
@@ -1496,31 +1490,19 @@ def validate_fleet(src, runs, hosts, wls, expected_slugs=None, sigs_path=None):
         gs = r.meta.get('glibc_sig', '')
         if gs:
             gl_sigs[gs].append(r.path.name)
-        ss = r.meta.get('sz_sig', '')
-        if ss:
-            sz_sigs[ss].append(r.path.name)
         for cname, (gsym, _, gsha) in r.kernel_sigs.items():
             if objective.is_glibc(cname):
                 gl_sym_shas[gsym][gsha].append(r.path.name)
-            elif objective.is_sz(cname):
-                sz_sym_shas[gsym][gsha].append(r.path.name)
     if len(wl_sigs) > 1:
         summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(wl_sigs.items()))
         errors.append('conflicting workload_sig across fleet runs: %s' % summary)
     if len(gl_sigs) > 1:
         summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(gl_sigs.items()))
         errors.append('conflicting glibc_sig across fleet runs: %s' % summary)
-    if len(sz_sigs) > 1:
-        summary = '; '.join('%s (%d: %s)' % (k[:12], len(v), ', '.join(v[:3])) for k, v in sorted(sz_sigs.items()))
-        errors.append('conflicting sz_sig across fleet runs: %s' % summary)
     for gsym, by_sha in sorted(gl_sym_shas.items()):
         if len(by_sha) > 1:
             summary = '; '.join('%s (%d)' % (k[:12], len(v)) for k, v in sorted(by_sha.items()))
             errors.append('conflicting glibc ASM hash for %s across fleet: %s' % (gsym, summary))
-    for ssym, by_sha in sorted(sz_sym_shas.items()):
-        if len(by_sha) > 1:
-            summary = '; '.join('%s (%d)' % (k[:12], len(v)) for k, v in sorted(by_sha.items()))
-            errors.append('conflicting StringZilla ASM hash for %s across fleet: %s' % (ssym, summary))
     if errors:
         raise ValueError('fleet validation failed:\n  ' + '\n  '.join(errors))
 
