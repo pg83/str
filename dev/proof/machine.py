@@ -550,7 +550,7 @@ def load(m, st, addr, n, rip, conds=None):
         if ro is not None:
             return ro
     if sec is not None and not gmem:
-        for dsym in ('str_table', 'memmem_fn', 'strstr_fn'):
+        for dsym in ('str_table', 'memmem_fn', 'strstr_fn', 'bcmp_fn'):
             if dsym in m.image.symbols:
                 tb = m.image.symbols[dsym]
                 if tb <= addr.val and addr.val + n <= tb + m.image.object_sizes.get(dsym, 0):

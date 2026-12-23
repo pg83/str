@@ -839,17 +839,17 @@ fn str_dispatch():
     else:
         str_build_table(&chosen_cfg.table, &f, b)
 
-    memmem_fn, strstr_fn = block:
+    memmem_fn, strstr_fn, bcmp_fn = block:
         if (f.bits & u32(STR_AVX512 | STR_ZMM)) == u32(STR_AVX512 | STR_ZMM):
-            break (memmem_scan_evex512, strstr_scan_evex512)
+            break (memmem_scan_evex512, strstr_scan_evex512, bcmp_scan_evex512)
 
         if (f.bits & u32(STR_AVX512)) != 0:
-            break (memmem_scan_evex, strstr_scan_evex)
+            break (memmem_scan_evex, strstr_scan_evex, bcmp_scan_evex)
 
         if (f.bits & u32(STR_AVX2)) != 0:
-            break (memmem_scan_avx2, strstr_scan_avx2)
+            break (memmem_scan_avx2, strstr_scan_avx2, bcmp_scan_avx2)
 
-        break (memmem_scan_sse2, strstr_scan_sse2)
+        break (memmem_scan_sse2, strstr_scan_sse2, bcmp_scan_sse2)
 
     str_table = chosen_cfg.table
     chosen_ready = 1

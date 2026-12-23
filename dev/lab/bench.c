@@ -2126,6 +2126,15 @@ static double compare_pair(const char *slot, const char *where, int stage, const
         double r = 0;
         uint64_t bseed = a->seed + (uint64_t)(blocks + 1) * 0x9e3779b97f4a7c15ull;
         uint64_t ta[2], tb[2];
+
+        /* Untimed lead-in on bseed absorbs the one-time cold-window fault and makes the
+         * ABBA palindrome execute all 4 ordered transitions {A|A, B|A, B|B, A|B} identically
+         * for both coin flips of `first`. */
+        if (a->work == WORK_CLASS) {
+            class_run_arm(&worker_cm, first ? b : a, bseed, 0);
+            class_run_arm(&worker_cm, first ? a : b, bseed, 0);
+        }
+
         uint64_t m0 = mono_ns(), c0 = now_ns();
 
         for (int pair = 0; pair < 2; pair++) {
@@ -4171,6 +4180,12 @@ static void run_accept_one(void *ctx, int idx) {
         double r = 0;
         uint64_t bseed = t->a.seed + (uint64_t)(blocks + 1) * 0x9e3779b97f4a7c15ull;
         uint64_t b_ours = 0, b_other = 0, b_stand = 0;
+
+        if (is_class) {
+            class_run_arm(&worker_cm, first ? &t->b : &t->a, bseed, 0);
+            class_run_arm(&worker_cm, first ? &t->a : &t->b, bseed, 0);
+        }
+
         uint64_t m0 = mono_ns(), c0 = now_ns();
 
         if (!is_class && !stand_after) {

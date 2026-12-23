@@ -919,7 +919,7 @@ def _fit_class_models(src, hosts, wls, train_machines, needs, seg_pens, include_
             gl = fam + objective.GLIBC_SUFFIX
             gcands.append(gl)
             needs[gl] = frozenset()
-        modes = sorted({kernel_mode(fam, c) for c in gcands}, key=lambda x: MODE_PRIOR_RANK.get(x, 9))
+        modes = sorted({kernel_mode(fam, c) for c in gcands}, key=lambda x: (MODE_PRIOR_RANK.get(x, 9), x))
         ks = list(range(gen_lo, TIKHONOV_K_HI))
         sp_entry = seg_pens.get(fam, (TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN, TIKHONOV_SEG_PEN))
 

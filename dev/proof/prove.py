@@ -1176,6 +1176,40 @@ class MemcmpLarge(Compare):
         return {}
 
 
+class BcmpScan(Compare):
+    table_slots = ('memcmp',)
+
+    def contracts(self, img, entry):
+        return {}
+
+    def c_memcmp(self, prover, st, slot='memcmp'):
+        out = [
+            ('memcmp is given a', [S.not_(S.eq(st.gpr['rdi'], self.a))]),
+            ('memcmp is given b', [S.not_(S.eq(st.gpr['rsi'], self.b))]),
+            ('memcmp is given n', [S.not_(S.eq(st.gpr['rdx'], self.n))]),
+        ]
+        return tail_call(self, prover, st, out)
+
+    def obligations(self, st):
+        r = S.extract(st.gpr['rax'], 31, 0)
+        z0 = S.is_zero(r)
+        no_diff = Alt([[[z0] + x for x in part] for part in
+                       self.alt_parts(self.some_diff(const(64, 0), self.n, st, [z0], down=True))])
+        out = [('no difference in [0, n) when bcmp returns 0', no_diff)]
+        offs = {}
+        for a, nb, _, _ in st.loads:
+            if not isinstance(nb, int):
+                raise Failure('symbolic load width in bcmp_scan')
+            o = S.sub(a, self.owner(a))
+            for j in range(nb):
+                x = S.add(o, const(64, j))
+                offs[x.id] = x
+        all_eq = [S.or_(S.not_(S.ult(x, self.n)), S.not_(self.differ(x))) for x in offs.values()]
+        out.append(('a non-zero answer implies some byte in [0, n) differs',
+                    [S.not_(z0)] + all_eq))
+        return out, self.show()
+
+
 def accepts_copied_prefix(kernel):
     return kernel.removeprefix('jcc.') == 'strcpy_long_evex512'
 
@@ -2610,7 +2644,7 @@ class OverStrtok(OverStrtokR):
 SPECS = {'strlen': Strlen, 'strlen_tail': StrlenTail, 'memchr': Memchr, 'memchr_large': MemchrLarge, 'strnlen': Strnlen, 'strnlen_large': StrnlenLarge,
          'memset': Fill, 'fill_large': FillLarge, 'memcpy': Copy,
          'memmove': Move, 'copy_large': CopyLarge, 'copy_no': CopyNo, 'copy_of': CopyOf, 'copy_ob': CopyOb,
-         'memcmp': Compare, 'memcmp_large': MemcmpLarge, 'strcmp': StrCompare, 'strcmp_tail': StrCompare, 'strcpy': StrCopy, 'strcpy_long': StrCopyLong, 'strcat': StrCat, 'strspn': Span, 'strcspn': Cspan, 'strspn_long': SpanLong, 'strcspn_long': CspanLong, 'truffle_scan': TruffleScan, 'truffle_scan32': TruffleScan32,
+         'memcmp': Compare, 'memcmp_large': MemcmpLarge, 'bcmp_scan': BcmpScan, 'strcmp': StrCompare, 'strcmp_tail': StrCompare, 'strcpy': StrCopy, 'strcpy_long': StrCopyLong, 'strcat': StrCat, 'strspn': Span, 'strcspn': Cspan, 'strspn_long': SpanLong, 'strcspn_long': CspanLong, 'truffle_scan': TruffleScan, 'truffle_scan32': TruffleScan32,
          'bcmp': OverBcmp, 'bcopy': OverBcopy, 'bzero': OverBzero, 'explicit_bzero': OverBzero, 'mempcpy': OverMempcpy, 'strncat': OverStrncat, 'strlcpy': OverStrlcpy, 'strlcat': OverStrlcat, 'strpbrk': OverStrpbrk, 'strsep': OverStrsep, 'strtok_r': OverStrtokR,
          'strtok': OverStrtok}
 

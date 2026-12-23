@@ -21,15 +21,15 @@ const BYTE_RANK: []u8 = [
 
 const CANDIDATE: usize = 8
 const BUDGET: usize = 256
-const RARE_THRESHOLD: usize = 256
+const RARE_THRESHOLD: usize = 512
 
 
 inline pick_rare_pair(n: *u8, nl: usize) -> (usize, usize):
-    lim = min(nl, 255)
+    lim = min(nl - 1, 255)
     i1 = usize(0)
     b1 = n[0]
     r1 = BYTE_RANK[usize(b1)]
-    i2 = lim - 1
+    i2 = nl - 1
     b2 = n[i2]
     r2 = BYTE_RANK[usize(b2)]
 
@@ -38,7 +38,7 @@ inline pick_rare_pair(n: *u8, nl: usize) -> (usize, usize):
         b1, b2 = (b2, b1)
         r1, r2 = (r2, r1)
 
-    for i in 1..(lim - 1):
+    for i in 1..lim:
         b = n[i]
         r = BYTE_RANK[usize(b)]
 
@@ -116,11 +116,21 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
     for i in 0..l:
         sp[n[i]] = u8(min(l - 1 - i, 255))
 
-    # Pick rarest byte for adaptive SIMD memchr prefiltering on known-length haystacks.
+    # Pick rarest byte for adaptive SIMD memchr prefiltering.
     ri = usize(0)
     rb = n[0]
     rr = BYTE_RANK[usize(rb)]
-    pre_lim = min(l, 255)
+
+    if l > 1:
+        be = n[l - 1]
+        re = BYTE_RANK[usize(be)]
+
+        if re < rr:
+            ri = l - 1
+            rb = be
+            rr = re
+
+    pre_lim = min(l - 1, 255)
 
     for i in 1..pre_lim:
         b = n[i]
@@ -131,7 +141,7 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
             rb = b
             rr = r
 
-    pre_on = not grow
+    pre_on = true
     skips = usize(0)
     skipped = usize(0)
     mem = 0
@@ -141,11 +151,11 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
             if not grow:
                 return null
 
-            if pz = str_table.memchr(end, 0, l | 63):
+            if pz = str_table.memchr(end, 0, l | 4095):
                 end = pz
                 grow = false
             else:
-                end += l | 63
+                end += l | 4095
 
         if pre_on and not mem:
             avail = usize(end - h) - (l - 1)
@@ -159,7 +169,11 @@ fn two_way(hay: *u8, end_in: *u8, n: *u8, l: usize, grow_in: bool) -> ?*u8:
                 if skips >= 50 and skipped < skips * 8:
                     pre_on = false
             else:
-                return null
+                if not grow:
+                    return null
+
+                h = end - (l - 1)
+                break iter
 
         k = usize(shift[h[l - 1]])
 
@@ -275,12 +289,37 @@ inline memmem_pair_two<T>(h: *u8, last: *u8, n: *u8, nl: usize) -> ?*u8:
     return null
 
 
-inline memmem_drain(h: *u8, n: *u8, nl: usize, m: mask, work: *mut usize) -> ?*u8:
-    for i in bits(m):
-        if memmem_eq(h + i, n, nl):
-            return h + i
+inline memmem_eq_work(p: *u8, n: *u8, nl: usize, work: *mut usize) -> bool:
+    likely if nl <= 8:
+        if nl >= 4:
+            if load<u32>(p) == load<u32>(n) and load<u32>(p + nl - 4) == load<u32>(n + nl - 4):
+                return true
+        else if load<u16>(p) == load<u16>(n) and p[2] == n[2]:
+            return true
 
         *work += CANDIDATE + nl
+        return false
+
+    if load<u64>(p) != load<u64>(n) or load<u64>(p + nl - 8) != load<u64>(n + nl - 8):
+        *work += CANDIDATE + 16
+        return false
+
+    if nl <= 16:
+        return true
+
+    i = usize(8)
+    end = nl - 8
+
+    while i < end step i += 8 if load<u64>(p + i) != load<u64>(n + i):
+        *work += CANDIDATE + 16 + i
+        return false
+
+    return true
+
+
+inline memmem_drain(h: *u8, n: *u8, nl: usize, m: mask, work: *mut usize) -> ?*u8:
+    for i in bits(m) if memmem_eq_work(h + i, n, nl, work):
+        return h + i
 
     return null
 
@@ -380,17 +419,30 @@ kernel memmem_scan(hay: *void, hl: usize, needle: *void, nl: usize) -> ?*mut voi
     span = hl - nl
     last = h + span
 
-    if span < 15:
-        return (*mut void)(memmem_scalar_scan(h, last, n, nl))
+    when isa == evex512:
+        if span < 64:
+            k = low_mask<v64>(span + 1)
+            off = nl - 1
+            fv = splat<v64>(i8(n[0]))
+            lv = splat<v64>(i8(n[off]))
+            m = ((mload<v64>(h, k) ^ fv) | (mload<v64>(h + off, k) ^ lv)).zero_mask(k)
 
-    when W == 32:
-        if span < 31:
-            return (*mut void)(memmem_pair_two<v16>(h, last, n, nl))
-    else when W == 64 if span < 63:
-        if span < 31:
-            return (*mut void)(memmem_pair_two<v16>(h, last, n, nl))
+            if nl == 2:
+                if m:
+                    return (*mut void)(h + usize(tzcnt(m)))
 
-        return (*mut void)(memmem_pair_two<v32>(h, last, n, nl))
+                return null
+
+            for i in bits(m) if memmem_eq(h + i, n, nl):
+                return (*mut void)(h + i)
+
+            return null
+    else:
+        if span < 15:
+            return (*mut void)(memmem_scalar_scan(h, last, n, nl))
+
+        when W == 32 if span < 31:
+            return (*mut void)(memmem_pair_two<v16>(h, last, n, nl))
 
     if nl != 2:
         tail memmem_long(h, hl, n, nl)
@@ -492,17 +544,15 @@ inline strstr_drain_head(h: *u8, n: *u8, m_in: mask, work: *mut usize) -> (bool,
     return (false, null)
 
 
-inline strstr_drain_rare(h: *u8, n: *u8, nl: usize, m_in: mask, work: *mut usize) -> (bool, ?*u8):
+inline strstr_drain_rare(h: *u8, n: *u8, nl: usize, i1: usize, m_in: mask, work: *mut usize) -> (bool, ?*u8):
     for i in bits(m_in):
         p = h + i
 
-        if not *p:
+        if not p[i1]:
             return (true, null)
 
-        if memmem_eq(p, n, nl):
+        if memmem_eq_work(p, n, nl, work):
             return (true, p)
-
-        *work += CANDIDATE + nl
 
     return (false, null)
 
@@ -535,21 +585,21 @@ fn strstr_page_scan(h_in: *u8, n: *u8, nl: usize, pair: usize, slack: usize) -> 
     while h <= lim2 step h += 2 * W, p1 += 2 * W, p2 += 2 * W block iter:
         h1 = h + W
 
-        where in_page(h, W), in_page(h1, W), in_page(p1, W), in_page(p2, W), in_page(p1 + W, W), in_page(p2 + W, W):
-            hv0 = load(h)
-            hv1 = load(h1)
+        where in_page(p1, W), in_page(p2, W), in_page(p1 + W, W), in_page(p2 + W, W):
+            x1a = load(p1)
+            x1b = load(p1 + W)
 
             m0, m1 = block when isa.EVEX:
-                d0 = hv0.min_u8((load(p1) ^ rv1) | (load(p2) ^ rv2))
-                d1 = hv1.min_u8((load(p1 + W) ^ rv1) | (load(p2 + W) ^ rv2))
+                d0 = x1a.min_u8((x1a ^ rv1) | (load(p2) ^ rv2))
+                d1 = x1b.min_u8((x1b ^ rv1) | (load(p2 + W) ^ rv2))
 
                 likely if not (d0.min_u8(d1) == 0).any():
                     break iter
 
                 break (d0 == 0, d1 == 0)
             else:
-                a0 = ((load(p1) == rv1) & (load(p2) == rv2)) | (hv0 == 0)
-                a1 = ((load(p1 + W) == rv1) & (load(p2 + W) == rv2)) | (hv1 == 0)
+                a0 = ((x1a == rv1) & (load(p2) == rv2)) | (x1a == 0)
+                a1 = ((x1b == rv1) & (load(p2 + W) == rv2)) | (x1b == 0)
 
                 likely if not (a0 | a1).any():
                     break iter
@@ -557,13 +607,13 @@ fn strstr_page_scan(h_in: *u8, n: *u8, nl: usize, pair: usize, slack: usize) -> 
                 break (a0, a1)
 
             if m0.any():
-                done, found = strstr_drain_rare(h, n, nl, m0, &work)
+                done, found = strstr_drain_rare(h, n, nl, i1, m0, &work)
 
                 if done:
                     return (0, found)
 
             if m1.any():
-                done, found = strstr_drain_rare(h1, n, nl, m1, &work)
+                done, found = strstr_drain_rare(h1, n, nl, i1, m1, &work)
 
                 if done:
                     return (0, found)
@@ -571,16 +621,16 @@ fn strstr_page_scan(h_in: *u8, n: *u8, nl: usize, pair: usize, slack: usize) -> 
             if work > slack + usize((h + 2 * W) - h_in):
                 return (1, h + 2 * W)
 
-    while h <= lim1 step h += W, p1 += W, p2 += W where in_page(h, W), in_page(p1, W), in_page(p2, W):
-        hv = load(h)
+    while h <= lim1 step h += W, p1 += W, p2 += W where in_page(p1, W), in_page(p2, W):
+        x1 = load(p1)
 
         m = block when isa.EVEX:
-            break hv.min_u8((load(p1) ^ rv1) | (load(p2) ^ rv2)) == 0
+            break x1.min_u8((x1 ^ rv1) | (load(p2) ^ rv2)) == 0
         else:
-            break ((load(p1) == rv1) & (load(p2) == rv2)) | (hv == 0)
+            break ((x1 == rv1) & (load(p2) == rv2)) | (x1 == 0)
 
         if m.any():
-            done, found = strstr_drain_rare(h, n, nl, m, &work)
+            done, found = strstr_drain_rare(h, n, nl, i1, m, &work)
 
             if done:
                 return (0, found)
@@ -596,8 +646,28 @@ fn strstr_long(h_in: *u8, n: *u8) -> ?*mut u8:
     h = h_in
     nl = str_table.strlen(n)
 
-    if nl >= 2048:
-        return (*mut u8)(two_way(h, h, n, nl, true))
+    if nl >= 256:
+        if nl > (1 << 28):
+            return (*mut u8)(two_way(h, h, n, nl, true))
+
+        chunk = select(nl < 1024, usize(16384), nl * 16)
+
+        loop:
+            seg = str_table.strnlen(h, chunk)
+
+            if seg < nl:
+                return null
+
+            if fp = memmem_scan(h, seg, n, nl):
+                return (*mut u8)(fp)
+
+            if seg < chunk:
+                return null
+
+            h += seg - (nl - 1)
+
+    if str_table.strnlen(h, nl) < nl:
+        return null
 
     i1, i2 = pick_rare_pair(n, nl)
     pair = i1 | (i2 << 8)

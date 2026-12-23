@@ -162,13 +162,12 @@ SETMAX = {
 DERIVED = {
     s: 'str_' + s
     for s in (
-        'bcmp', 'bcopy', 'bzero', 'explicit_bzero', 'mempcpy',
+        'bcopy', 'bzero', 'explicit_bzero', 'mempcpy',
         'strncat', 'strlcpy', 'strlcat', 'strpbrk', 'strsep',
         'strtok_r', 'strtok',
     )
 }
 DERIVED_DEPS = {
-    'bcmp': ('memcmp',),
     'bcopy': ('memmove',),
     'bzero': ('memset',),
     'explicit_bzero': ('memset',),
@@ -254,7 +253,10 @@ SMOKE = (
     ('fill_loop_evex', 'fill_loop_evex', 'fill_large', ('--induct', '--class-lo', '9', '--align', '0')),
     ('fill_rep', 'fill_rep', 'fill_large', ('--induct', '--classes', '1')),
     ('fill_nt_avx2', 'fill_nt_avx2', 'fill_large', ('--induct', '--classes', '1')),
-    ('derived_bcmp', 'str_bcmp', 'bcmp', ('--induct', '--classes', '1')),
+    ('bcmp_scan_sse2', 'bcmp_scan_sse2', 'bcmp_scan', ('--induct', '--classes', '1')),
+    ('bcmp_scan_avx2', 'bcmp_scan_avx2', 'bcmp_scan', ('--induct', '--classes', '1')),
+    ('bcmp_scan_evex', 'bcmp_scan_evex', 'bcmp_scan', ('--induct', '--classes', '1')),
+    ('bcmp_scan_evex512', 'bcmp_scan_evex512', 'bcmp_scan', ('--induct', '--classes', '1')),
     ('derived_mempcpy', 'str_mempcpy', 'mempcpy', ('--induct', '--classes', '1')),
     ('derived_strlcpy', 'str_strlcpy', 'strlcpy', ('--induct', '--classes', '1')),
     ('derived_bzero', 'str_bzero', 'bzero', ('--induct', '--classes', '1')),

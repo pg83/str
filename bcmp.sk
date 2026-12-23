@@ -1,6 +1,111 @@
-# bcmp.
+# bcmp: equality-only comparison across SSE2, AVX2, EVEX-256, and EVEX-512.
+
+
+inline bcmp_small_lt16(a: *u8[n], b: *u8[n], n: usize) -> i32 where n > 0:
+    if n >= 8:
+        return i32(((load<u64>(a) ^ load<u64>(b)) | (load<u64>(a + n - 8) ^ load<u64>(b + n - 8))) != 0)
+
+    if n >= 4:
+        return i32(((load<u32>(a) ^ load<u32>(b)) | (load<u32>(a + n - 4) ^ load<u32>(b + n - 4))) != 0)
+
+    if n >= 2:
+        return i32(((load<u16>(a) ^ load<u16>(b)) | (load<u16>(a + n - 2) ^ load<u16>(b + n - 2))) != 0)
+
+    return i32(a[0] ^ b[0])
+
+
+inline bcmp_nz16(x: v16) -> i32:
+    when isa.EVEX:
+        return i32((x != 0).bits())
+    else:
+        return i32((x == 0).bits() ^ 0xffff)
+
+
+when isa >= avx2 inline bcmp_nz32(x: v32) -> i32:
+    when isa.EVEX:
+        return i32((x != 0).bits())
+    else:
+        return i32(not x.testz(x))
+
+
+kernel bcmp_scan(pa: *void, pb: *void, n: usize) -> i32:
+    a: *u8 = pa
+    b: *u8 = pb
+
+    when isa < avx2:
+        if n - 1 < 16:
+            likely if both_in_page(a, b, 16):
+                m = u32((load<v16>(a) == load<v16>(b)).bits()) ^ 0xffffu32
+                return i32(m & ((1u32 << u32(n)) - 1u32))
+
+            if n == 16:
+                return bcmp_nz16(load<v16>(a) ^ load<v16>(b))
+
+            return bcmp_small_lt16(a, b, n)
+
+        if not n:
+            return 0
+
+        if n <= 32:
+            return bcmp_nz16((load<v16>(a) ^ load<v16>(b)) | (load<v16>(a + n - 16) ^ load<v16>(b + n - 16)))
+
+        if n <= 64:
+            x = (load<v16>(a) ^ load<v16>(b)) | (load<v16>(a + 16) ^ load<v16>(b + 16))
+            y = (load<v16>(a + n - 32) ^ load<v16>(b + n - 32)) | (load<v16>(a + n - 16) ^ load<v16>(b + n - 16))
+            return bcmp_nz16(x | y)
+    else:
+        if n - 1 < 32:
+            likely if both_in_page(a, b, 32):
+                m = block when isa.EVEX:
+                    break u32((load<v32>(a) != load<v32>(b)).bits())
+                else:
+                    break u32((load<v32>(a) == load<v32>(b)).bits()) ^ 0xffff_ffffu32
+
+                return i32(bzhi(m, u32(n)))
+
+            if n >= 16:
+                return bcmp_nz16((load<v16>(a) ^ load<v16>(b)) | (load<v16>(a + n - 16) ^ load<v16>(b + n - 16)))
+
+            return bcmp_small_lt16(a, b, n)
+
+        if not n:
+            return 0
+
+        if n <= 64:
+            return bcmp_nz32((load<v32>(a) ^ load<v32>(b)) | (load<v32>(a + n - 32) ^ load<v32>(b + n - 32)))
+
+        when isa == evex512:
+            if n <= 128:
+                x = (load<v64>(a) ^ load<v64>(b)) | (load<v64>(a + n - 64) ^ load<v64>(b + n - 64))
+                return i32((x != 0).any())
+
+            if n <= 256:
+                x = (load<v64>(a) ^ load<v64>(b)) | (load<v64>(a + 64) ^ load<v64>(b + 64))
+                y = (load<v64>(a + n - 128) ^ load<v64>(b + n - 128)) | (load<v64>(a + n - 64) ^ load<v64>(b + n - 64))
+                return i32(((x | y) != 0).any())
+        else:
+            if n <= 128:
+                x = (load<v32>(a) ^ load<v32>(b)) | (load<v32>(a + 32) ^ load<v32>(b + 32))
+                y = (load<v32>(a + n - 64) ^ load<v32>(b + n - 64)) | (load<v32>(a + n - 32) ^ load<v32>(b + n - 32))
+                return bcmp_nz32(x | y)
+
+            if n <= 256:
+                x = (load<v32>(a) ^ load<v32>(b)) | (load<v32>(a + 32) ^ load<v32>(b + 32))
+                y = (load<v32>(a + 64) ^ load<v32>(b + 64)) | (load<v32>(a + 96) ^ load<v32>(b + 96))
+
+                if bcmp_nz32(x | y):
+                    return 1
+
+                u = (load<v32>(a + n - 128) ^ load<v32>(b + n - 128)) | (load<v32>(a + n - 96) ^ load<v32>(b + n - 96))
+                v = (load<v32>(a + n - 64) ^ load<v32>(b + n - 64)) | (load<v32>(a + n - 32) ^ load<v32>(b + n - 32))
+                return bcmp_nz32(u | v)
+
+    tail str_table.memcmp(a, b, n)
+
+
+var bcmp_fn: fn(*void, *void, usize) -> i32 = bcmp_scan_sse2
 
 
 @export_c(str_bcmp)
 fn str_bcmp(a: *void, b: *void, n: usize) -> i32:
-    tail str_memcmp(a, b, n)
+    tail bcmp_fn(a, b, n)

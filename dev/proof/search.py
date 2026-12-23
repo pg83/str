@@ -702,11 +702,11 @@ class TwoWay:
         self.calls += 1
         pres = P.table_slot_preserved(prover.mach.image, slot)
         if S.is_const(ch) and ch.val == 0:
-            # Call site 1 (grow loop): memchr(end, 0, l | 63) on NUL-terminated hay (grow == 1).
+            # Call site 1 (grow loop): memchr(end, 0, l | 4095) on NUL-terminated hay (grow == 1).
             prover.prove(st, [
                 ('grow memchr only in strstr mode', [S.not_(S.eq(self.grow_in, const(64, 1)))]),
                 ('grow memchr starts inside hay[0..hl]', [S.not_(S.ule(off, self.hl))]),
-                ('grow memchr count is l | 63', [S.not_(S.eq(cnt, S.bor(self.l, const(64, 63))))]),
+                ('grow memchr count is l | 4095', [S.not_(S.eq(cnt, S.bor(self.l, const(64, 4095))))]),
             ], self.show() + [off, cnt])
             rem = S.sub(self.hl, off)
             # Outcome A: NUL at hay + hl lies within cnt bytes (rem < cnt) -> returns hay + hl.
@@ -719,31 +719,98 @@ class TwoWay:
             X.call_return(miss, const(64, 0), 'c%d_m_' % self.calls, preserved=pres)
             prover.works[-1].append(hit)
             return False
-        # Call site 2 (adaptive prefilter): memchr(h + ri, rb, avail) in grow == 0 mode.
-        # h = p - ri, avail = (hl - (h - hay)) - (l - 1).
+        # Call site 2 (adaptive prefilter): memchr(h + ri, rb, avail) where avail = (end - h) - (l - 1).
         ri, rb = st.tw_ri, st.tw_rb
-        h_off = S.sub(off, ri)
+        r_h = self._tw['outer'][0]
+        h_ptr = st.gpr[r_h]
+        # Note: `call` pushed the 8B return address onto rsp before entering c_memchr, so frame slots shift by +8.
+        end_ptr = read_u64(st.regions[-1][1], self._slot_off(st, self._tw['end_save_disp'] + 8))
+        h_off = self._hoff(h_ptr)
+        e_off = self._hoff(end_ptr)
+        off_clean = S.add(h_off, ri)
+        cnt_clean = S.sub(S.sub(e_off, h_off), S.sub(self.l, const(64, 1)))
+        hi_clean = S.sub(e_off, S.sub(self.l, const(64, 1)))
+        # Sound Modus Ponens cut: separate end_off bounds (which may contain `l | 4095` from grow)
+        # from the pure 64-bit interval arithmetic `fits(h_off + ri, (e_off - h_off) - (l - 1), hl)`.
+        st_id = st.copy()
+        st_id.pc = []
+        prover.prove(st_id, [
+            ('prefilter ring id: off == h_off + ri', [S.not_(S.eq(off, off_clean))]),
+            ('prefilter ring id: cnt == (e_off - h_off) - (l - 1)', [S.not_(S.eq(cnt, cnt_clean))]),
+            ('prefilter ring id: h_off + cnt == e_off - (l - 1)', [S.not_(S.eq(S.add(h_off, cnt_clean), hi_clean))]),
+        ], [self.hay, h_off, e_off, ri, self.l])
         prover.prove(st, [
             ('prefilter memchr byte is rb == N[ri]', [S.not_(S.eq(ch, rb))]),
-            ('prefilter memchr reads inside hay[0..hl)', [S.not_(fits(off, cnt, self.hl))]),
-            ('prefilter memchr covers up to hl - l + 1', [S.not_(S.eq(S.add(h_off, cnt), S.add(S.sub(self.hl, self.l), const(64, 1))))]),
-        ], self.show() + [off, cnt, ri])
-        # Outcome A: not found -> no byte in [off, off + cnt) equals rb.
-        # Instantiate at t = w - h_off: if w_valid and h_off <= w, then w - h_off < cnt => H[w + ri] != rb.
+            ('prefilter window 0 <= h_off <= e_off <= hl',
+             [S.not_(S.and_(S.ule(h_off, e_off), S.ule(e_off, self.hl)))]),
+            ('prefilter window length l <= e_off - h_off', [S.not_(S.ule(self.l, S.sub(e_off, h_off)))]),
+            ('prefilter ri < l', [S.not_(S.ult(ri, self.l))]),
+        ], self.show() + [h_off, e_off, ri])
+        # Abstract e_off -> fresh ev and d = ev - h_off so fits() never blasts 5-var carry chains.
+        ev = var('pe%d' % self.calls, 64)
+        dv = var('pd%d' % self.calls, 64)
+        ev_cnt = S.sub(S.sub(ev, h_off), S.sub(self.l, const(64, 1)))
+        ev_hi = S.sub(ev, S.sub(self.l, const(64, 1)))
+        lm1 = S.sub(self.l, const(64, 1))
+        st_id2 = st.copy()
+        st_id2.pc = []
+        prover.prove(st_id2, [
+            ('prefilter ring id: ev - (h_off + ri) == (ev - h_off) - ri',
+             [S.not_(S.eq(S.sub(ev, off_clean), S.sub(S.sub(ev, h_off), ri)))]),
+            ('prefilter ring id: h_off + (ev - h_off) == ev',
+             [S.not_(S.eq(S.add(h_off, S.sub(ev, h_off)), ev))]),
+        ], [h_off, ev, ri])
+        # Step 1 (3 vars {dv, l, ri}): ri < l <= dv => ri <= dv and dv - (l - 1) <= dv - ri.
+        st_c1 = st.copy()
+        st_c1.pc = [S.ult(ri, self.l), S.ule(self.l, dv)]
+        prover.prove(st_c1, [
+            ('prefilter dv bound: ri <= dv', [S.not_(S.ule(ri, dv))]),
+            ('prefilter dv bound: dv - (l - 1) <= dv - ri', [S.not_(S.ule(S.sub(dv, lm1), S.sub(dv, ri)))]),
+        ], [dv, self.l, ri])
+        # Step 2 (3 vars {h_off, ev, ri}): h_off <= ev and ri <= ev - h_off => h_off + ri <= ev.
+        st_c2 = st.copy()
+        st_c2.pc = [S.ule(h_off, ev), S.ule(ri, S.sub(ev, h_off))]
+        prover.prove(st_c2, [
+            ('prefilter off <= ev', [S.not_(S.ule(off_clean, ev))]),
+        ], [h_off, ev, ri])
+        # Step 3 (monotonicity of fits): off <= ev and cnt <= ev - off and ev <= hl => fits(off, cnt, hl).
+        xo, xc = var('po%d' % self.calls, 64), var('pc%d' % self.calls, 64)
+        st_c3 = st.copy()
+        st_c3.pc = [S.ule(xo, ev), S.ule(xc, S.sub(ev, xo)), S.ule(ev, self.hl)]
+        prover.prove(st_c3, [
+            ('prefilter memchr reads inside hay[0..hl)', [S.not_(fits(xo, xc, self.hl))]),
+        ], [xo, xc, ev, self.hl])
+        # Step 4 (hi bound in two 3-var steps): h_off <= ev - (l - 1) <= hl - l + 1 and l <= hl.
+        st_c4a = st.copy()
+        st_c4a.pc = [S.ule(h_off, ev), S.ule(self.l, S.sub(ev, h_off))]
+        prover.prove(st_c4a, [
+            ('prefilter l <= ev and h_off <= ev - (l - 1)',
+             [S.not_(S.and_(S.ule(self.l, ev), S.ule(h_off, ev_hi)))]),
+        ], [h_off, ev, self.l])
+        st_c4b = st.copy()
+        st_c4b.pc = [S.ule(self.l, ev), S.ule(ev, self.hl)]
+        prover.prove(st_c4b, [
+            ('prefilter memchr h_off + cnt <= hl - l + 1',
+             [S.not_(S.and_(S.ule(self.l, self.hl),
+                            S.ule(ev_hi, S.add(S.sub(self.hl, self.l), const(64, 1)))))]),
+        ], [ev, self.l, self.hl])
+        # Outcome A: not found -> no byte in [off, off + cnt) equals rb, so no match starts in [h_off, hi_clean).
         miss = st.copy()
-        t_w = S.sub(self.w, h_off)
-        miss.pc.append(S.or_(S.not_(self.w_valid), S.ult(self.w, h_off), S.not_(S.eq(self.hbyte(S.add(self.w, ri)), rb))))
-        miss.pc.append(self.m_at(ri))
+        miss.pc += [
+            S.ule(h_off, e_off), S.ule(e_off, self.hl), S.ule(self.l, S.sub(e_off, h_off)),
+            S.or_(S.not_(self.w_valid), S.ult(self.w, h_off), S.ule(hi_clean, self.w),
+                  S.not_(S.eq(self.hbyte(S.add(self.w, ri)), rb))),
+            self.m_at(ri),
+        ]
         X.call_return(miss, const(64, 0), 'c%d_pm_' % self.calls, preserved=pres)
-        # Outcome B: found at hay + h_next + ri (h_off <= h_next <= hl - l), no rb in [h_off + ri, h_next + ri).
-        # Defining h_next as a fresh variable cancels h_off in h + (pf - (h + ri)) => hay + h_next,
-        # avoiding 3-operand 64-bit carry-chain blowup in Bitwuzla.
+        # Outcome B: found at hay + h_next + ri (h_off <= h_next <= e_off - l), no rb in [h_off + ri, h_next + ri).
         h_next = var('hn%d' % self.calls, 64)
-        adv = S.sub(h_next, h_off)
         hit = st
         hit.pc += [
             S.ule(h_off, h_next),
-            S.ult(adv, cnt),
+            S.ule(self.l, e_off),
+            S.ule(e_off, self.hl),
+            S.ule(h_next, S.sub(e_off, self.l)),
             S.ule(self.l, self.hl),
             S.ule(h_next, S.sub(self.hl, self.l)),
             S.eq(self.hbyte(S.add(h_next, ri)), rb),
@@ -912,6 +979,11 @@ class TwoWay:
         # pre_on slot: loaded right after jae target of outer head (+0x356 -> +0x360)
         j_jae = info['insns'][head + j0['len'] + j1['len'] + info['insns'][head + j0['len'] + j1['len']]['len']]
         after_jae = j_jae['branch_target']
+        j_es = info['insns'][after_jae]
+        if not (j_es['mnemonic'] == 'mov' and j_es['ops'][0]['kind'] == 'Memory'
+                and j_es['ops'][0]['mem'].get('base') == 'rsp'):
+            raise P.Failure('two_way: could not locate end_save_disp at %#x' % after_jae)
+        end_save_disp = j_es['ops'][0]['mem'].get('disp', 0)
         # scan forward for `movq disp(%rsp), %r; testl`
         pc = after_jae
         pre_disp = None
@@ -968,6 +1040,7 @@ class TwoWay:
         outer_written = set(self._written_gprs(info)) | set(P.CALLER_GPRS) | {r_h, r_end, r_grow}
         grow_written = set(self._written_gprs(ginfo)) | set(P.CALLER_GPRS) | {r_grow}
         self._tw['outer'] = (r_h, r_end, r_grow, mem_disp, pre_disp, sorted(outer_slots), frozenset(outer_written))
+        self._tw['end_save_disp'] = end_save_disp
         self._tw['outer_const'] = (r_ms, p_disp, mem0_disp)
         self._tw['grow'] = (r_grow, grow_end_disp, frozenset(grow_written))
         self._tw['right'] = (r_rk, r_rflag, self._written_gprs(rinfo))
@@ -1045,7 +1118,7 @@ class TwoWay:
         tag = 'rare_%s' % ('step' if back else 'base')
         obs = [
             ('%s: 1 <= i < lim <= l' % tag, [S.not_(S.and_(S.ule(const(64, 1), i), S.ult(i, lim), S.ule(lim, self.l)))]),
-            ('%s: ri < i' % tag, [S.not_(S.ult(ri, i))]),
+            ('%s: ri < l' % tag, [S.not_(S.ult(ri, self.l))]),
             ('%s: rb == N[ri]' % tag, [S.not_(S.eq(rb, self.nbyte(ri)))]),
         ]
         prover.prove(st, obs, self.show() + [i, ri, lim])
@@ -1061,7 +1134,7 @@ class TwoWay:
         i, ri, rb, lim = g.gpr[r_i], g.gpr[r_ri], S.extract(g.gpr[r_rb], 7, 0), g.gpr[r_lim]
         g.pc = list(st.pc) + [
             S.ule(const(64, 1), i), S.ult(i, lim), S.ule(lim, self.l),
-            S.ult(ri, i), S.eq(rb, self.nbyte(ri)),
+            S.ult(ri, self.l), S.eq(rb, self.nbyte(ri)),
         ]
         frame = {'gprs': written, 'vecs': frozenset(), 'ks': frozenset(), 'regions': {}}
         return g, frame
@@ -1070,6 +1143,10 @@ class TwoWay:
 
     def _slot_off(self, st, disp):
         return S.add(X.offset_from(st.gpr['rsp'], X.RSP0), const(64, disp))
+
+    def _hoff(self, ptr):
+        o = X.offset_from(ptr, self.hay)
+        return o if o is not None else S.sub(ptr, self.hay)
 
     def _outer_state(self, st):
         r_h, r_end, r_grow, mem_disp, pre_disp, _, _ = self._tw['outer']
@@ -1083,21 +1160,20 @@ class TwoWay:
 
     def _outer_basic_inv(self, st, h, end, grow, mem, pre_on):
         p_orig = st.tw_p_orig
-        h_off = S.sub(h, self.hay)
-        e_off = S.sub(end, self.hay)
+        h_off = self._hoff(h)
+        e_off = self._hoff(end)
         mem_ok = S.is_zero(mem) if not st.tw_periodic else S.or_(S.is_zero(mem), S.eq(mem, S.sub(self.l, p_orig)))
         return [
             ('0 <= h_off <= end_off <= hl', S.and_(S.ule(h_off, e_off), S.ule(e_off, self.hl))),
             ('grow in {0, 1}', S.or_(S.is_zero(grow), S.eq(grow, const(32, 1)))),
             ('grow == 0 => end == hay + hl', S.or_(S.not_(S.is_zero(grow)), S.eq(e_off, self.hl))),
             ('grow == 1 => grow_in == 1', S.or_(S.is_zero(grow), S.eq(self.grow_in, const(64, 1)))),
-            ('pre_on != 0 => grow == 0', S.or_(S.is_zero(pre_on), S.is_zero(grow))),
             ('mem valid', mem_ok),
         ]
 
     def _chk_outer(self, prover, st, hit, back):
         h, end, grow, mem, pre_on = self._outer_state(st)
-        h_off = S.sub(h, self.hay)
+        h_off = self._hoff(h)
         ms, p_orig = st.tw_ms, st.tw_p_orig
         tag = 'outer_%s' % ('step' if back else 'base')
         obs = [('%s: %s' % (tag, nm), [S.not_(c)]) for nm, c in self._outer_basic_inv(st, h, end, grow, mem, pre_on)]
@@ -1135,16 +1211,16 @@ class TwoWay:
         # Prove basic pointer/register invariants cleanly (only adding shift[c_last] <= min_l on bad-char shift).
         st_basic = st.copy()
         if h_mid is not None and not hasattr(st, 'tw_right_k'):
-            hm_off0 = S.sub(h_mid, self.hay)
+            hm_off0 = self._hoff(h_mid)
             c_last0 = self.hbyte(S.add(hm_off0, S.sub(self.l, const(64, 1))))
             st_basic.pc = st.pc + [S.ule(self._shift_byte(st.regions[-1][1], st.tw_shift_off, c_last0), st.tw_min_l)]
         prover.prove(st_basic, obs, self.show() + [h_off, mem])
         st_ih = st.copy()
         extra = []
-        gh_off = S.sub(hit['g'].tw_h_entry, self.hay)
+        gh_off = self._hoff(hit['g'].tw_h_entry)
         extra.append(S.or_(S.not_(self.w_valid), S.ule(gh_off, self.w)))
         if h_mid is not None:
-            hm_off = S.sub(h_mid, self.hay)
+            hm_off = self._hoff(h_mid)
             d_w = S.sub(self.w, hm_off)
             if not hasattr(st, 'tw_right_k'):
                 # (A) Bad-character shift: h' = h_mid + shift[H[h_mid + l - 1]], mem' = 0.
@@ -1299,8 +1375,8 @@ class TwoWay:
         end = read_u64(st.regions[-1][1], self._slot_off(st, end_disp))
         grow = S.extract(st.gpr[r_grow], 31, 0)
         tag = 'grow_%s' % ('step' if back else 'base')
-        h_off = S.sub(h, self.hay)
-        e_off = S.sub(end, self.hay)
+        h_off = self._hoff(h)
+        e_off = self._hoff(end)
         obs = [
             ('%s: 0 <= h_off <= end_off <= hl' % tag, [S.not_(S.and_(S.ule(h_off, e_off), S.ule(e_off, self.hl)))]),
             ('%s: end - h < l' % tag, [S.not_(S.ult(S.sub(e_off, h_off), self.l))]),
@@ -1325,7 +1401,7 @@ class TwoWay:
         end_v = S.add(self.hay, e_off)
         g.regions[-1] = (X.RSP0, write_u64(st.regions[-1][1], self._slot_off(g, end_disp), end_v))
         h = g.gpr[r_h]
-        h_off = S.sub(h, self.hay)
+        h_off = self._hoff(h)
         grow = S.extract(g.gpr[r_grow], 31, 0)
         g.pc = list(st.pc) + [
             S.ule(h_off, e_off), S.ule(e_off, self.hl),
@@ -1345,15 +1421,26 @@ class TwoWay:
         h, k, fl = st.gpr[r_h], st.gpr[r_rk], S.extract(st.gpr[r_rflag], 7, 0)
         mem = read_u64(st.regions[-1][1], self._slot_off(st, mem_disp))
         ms = st.tw_ms
-        h_off = S.sub(h, self.hay)
+        h_off = self._hoff(h)
         tag = 'right_%s' % ('step' if back else 'base')
         obs = [
             ('%s: ms <= k < l' % tag, [S.not_(S.and_(S.ule(ms, k), S.ult(k, self.l)))]),
             ('%s: mem <= k' % tag, [S.not_(S.ule(mem, k))]),
             ('%s: flag == 1' % tag, [S.not_(S.eq(fl, const(8, 1)))]),
-            ('%s: h + l <= hay + hl' % tag, [S.not_(S.ule(S.add(h_off, self.l), self.hl))]),
         ]
         if not back:
+            # Sound cut through saved end_off so Bitwuzla never bit-blasts `l | 4095` inside `h_off + l <= hl`.
+            end_ptr = read_u64(st.regions[-1][1], self._slot_off(st, self._tw['end_save_disp']))
+            e_off = self._hoff(end_ptr)
+            obs += [
+                ('right_base: 0 <= h_off <= e_off <= hl', [S.not_(S.and_(S.ule(h_off, e_off), S.ule(e_off, self.hl)))]),
+                ('right_base: l <= e_off - h_off', [S.not_(S.ule(self.l, S.sub(e_off, h_off)))]),
+            ]
+            ev = var('rbe_%d' % prover.loops, 64)
+            st_cut = st.copy()
+            st_cut.pc = [S.ule(h_off, ev), S.ule(ev, self.hl), S.ule(self.l, S.sub(ev, h_off))]
+            prover.prove(st_cut, [('right_base: h + l <= hay + hl', [S.not_(S.ule(S.add(h_off, self.l), self.hl))])],
+                         [h_off, ev, self.l, self.hl])
             # On entry: k = max(ms, mem). For qj in [ms, k), qj < mem => H[h_off + qj] == N[qj] from outer mem IH!
             st_ih = st.copy()
             # Outer mem IH holds for st.tw_h_entry (note if prefilter ran, mem was 0, so mem > 0 => h == tw_h_entry!).
@@ -1364,6 +1451,7 @@ class TwoWay:
                          S.not_(S.eq(self.hbyte(S.add(h_off, self.qj)), self.nbyte(self.qj)))]))
             prover.prove(st_ih, obs, self.show() + [h_off, k, ms, mem])
             return None
+        obs.append(('%s: h + l <= hay + hl' % tag, [S.not_(S.ule(S.add(h_off, self.l), self.hl))]))
         gk = hit['g'].gpr[r_rk]
         st_ih = st.copy()
         st_ih.pc = st.pc + [S.or_(S.not_(S.and_(S.ule(ms, self.qj), S.ult(self.qj, gk))),
@@ -1383,7 +1471,7 @@ class TwoWay:
             g.gpr[r] = var(pfx + r, 64)
         g.flags = {}
         h, k, fl = g.gpr[r_h], g.gpr[r_rk], S.extract(g.gpr[r_rflag], 7, 0)
-        h_off = S.sub(h, self.hay)
+        h_off = self._hoff(h)
         mem = read_u64(g.regions[-1][1], self._slot_off(g, mem_disp))
         ms = g.tw_ms
         g.tw_h_mid = h
@@ -1404,7 +1492,7 @@ class TwoWay:
         h, k = st.gpr[r_h], st.gpr[r_lk]
         mem = read_u64(st.regions[-1][1], self._slot_off(st, mem_disp))
         ms = st.tw_ms
-        h_off = S.sub(h, self.hay)
+        h_off = self._hoff(h)
         tag = 'left_%s' % ('step' if back else 'base')
         obs = [
             ('%s: k <= ms' % tag, [S.not_(S.ule(k, ms))]),
@@ -1437,7 +1525,7 @@ class TwoWay:
             g.gpr[r] = var(pfx + r, 64)
         g.flags = {}
         h, k = g.gpr[r_h], g.gpr[r_lk]
-        h_off = S.sub(h, self.hay)
+        h_off = self._hoff(h)
         mem = read_u64(g.regions[-1][1], self._slot_off(g, mem_disp))
         ms = g.tw_ms
         g.tw_h_mid = h
@@ -1461,10 +1549,10 @@ class TwoWay:
         # Instantiate outer completeness IH + right/left/mem invariants at free sj!
         extra = []
         if hasattr(st, 'tw_h_entry'):
-            gh_off = S.sub(st.tw_h_entry, self.hay)
+            gh_off = self._hoff(st.tw_h_entry)
             extra.append(S.or_(S.not_(self.w_valid), S.ule(gh_off, self.w)))
         if hasattr(st, 'tw_left_k'):
-            hm_off = S.sub(st.tw_h_mid, self.hay)
+            hm_off = self._hoff(st.tw_h_mid)
             # Note: at retq the epilogue has already restored rsp, so read the saved outer-loop mem value.
             mem = st.tw_mem_entry
             ms = st.tw_ms
@@ -1705,7 +1793,31 @@ class MemmemBase:
                 seen.add(k)
                 ranges.append((o, nb))
         min_nb = 16 if getattr(self, '_require_h_load', False) else 1
-        for a, nb, _, _ in st.loads:
+        # Collapse masked 64B/32B loads (recorded as consecutive 1-byte loads at one rip) into a single range.
+        by_rip = {}
+        for idx_l, (a, nb, rip, _) in enumerate(st.loads):
+            if nb == 1:
+                by_rip.setdefault(rip, []).append(a)
+        masked_starts = {}
+        for rip, addrs in by_rip.items():
+            if len(addrs) in (16, 32, 64):
+                a0 = X.offset_from(addrs[0], self.hay)
+                if a0 is not None:
+                    masked_starts[rip] = (a0, len(addrs))
+        loaded_masked = set(masked_starts.values())
+        for a, nb, rip, _ in st.loads:
+            if nb == 1 and rip in masked_starts:
+                a0, mnb = masked_starts[rip]
+                if a is by_rip[rip][0]:
+                    o = S.sub(a0, i1)
+                    if (S.add(o, i2).id, mnb) in {(x.id, y) for x, y in loaded_masked} or (
+                        any(x.id == S.add(o, i2).id and y == mnb for x, y in loaded_masked)
+                    ):
+                        k = (o.id, mnb)
+                        if k not in seen:
+                            seen.add(k)
+                            ranges.append((o, mnb))
+                continue
             if not isinstance(nb, int) or nb < min_nb or nb > 64:
                 continue
             a_off = X.offset_from(a, self.hay)
@@ -1834,15 +1946,17 @@ class MemmemBase:
                 obs.append(('%s: early match w < base + ctz(b_cur)' % tag, list(w_cond) + [S.not_(S.ult(self.w, p_last))]))
                 early_bounds.append((p_last, S.add(base_off, const(64, w_win))))
                 tz_zero_by_base.setdefault(base_off.id, []).append((base_off, b_orig, w_win))
-            elif hasattr(self, 'h_no_nul') and self.solver.check(*st.pc, self.h_no_nul(p_last), *w_cond,
-                                                                 S.not_(S.ult(self.w, p_last)), timeout=2) == 'unsat':
-                # Early NUL at p_last: H[p_last] == 0 and p_last <= hl => p_last == hl => w < p_last.
-                nf = self.h_no_nul(p_last)
-                nul_facts.append(nf)
-                obs.append(('%s: early NUL w < base + ctz(b_cur)' % tag,
-                            [nf] + list(w_cond) + [S.not_(S.ult(self.w, p_last))]))
-                early_bounds.append((p_last, S.add(base_off, const(64, w_win))))
-                tz_zero_by_base.setdefault(base_off.id, []).append((base_off, b_orig, w_win))
+            elif hasattr(self, 'h_no_nul'):
+                p_nul = S.add(p_last, self.i1) if getattr(self, '_nul_at_i1', False) else p_last
+                if self.solver.check(*st.pc, self.h_no_nul(p_nul), *w_cond,
+                                     S.not_(S.ult(self.w, p_last)), timeout=2) == 'unsat':
+                    # Early NUL at p_nul: H[p_nul] == 0 and p_nul <= hl => p_nul == hl => w < p_last.
+                    nf = self.h_no_nul(p_nul)
+                    nul_facts.append(nf)
+                    obs.append(('%s: early NUL w < base + ctz(b_cur)' % tag,
+                                [nf] + list(w_cond) + [S.not_(S.ult(self.w, p_last))]))
+                    early_bounds.append((p_last, S.add(base_off, const(64, w_win))))
+                    tz_zero_by_base.setdefault(base_off.id, []).append((base_off, b_orig, w_win))
         tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
         clean_pc = [c for c in st.pc if not (S.variables(c) & tz_drop)]
         # Step 2: Partition symbolic w disjointly across concrete scanned windows (0.01s per window!).
@@ -2106,10 +2220,10 @@ class MemmemBase:
             i, lim, i1, i2 = st.gpr[r_i], st.gpr[r_lim], st.gpr[r_i1], st.gpr[r_i2]
             tag = 'pick_rare_%s' % ('step' if back else 'base')
             prover.prove(st, [
-                ('%s: 1 <= i < lim < min(nl, 255)' % tag,
-                 [S.not_(S.and_(S.ule(const(64, 1), i), S.ult(i, lim), S.ult(lim, self.nl), S.ult(lim, const(64, 255))))]),
-                ('%s: i1 <= lim' % tag, [S.not_(S.ule(i1, lim))]),
-                ('%s: i2 <= lim' % tag, [S.not_(S.ule(i2, lim))]),
+                ('%s: 1 <= i < lim <= min(nl - 1, 255)' % tag,
+                 [S.not_(S.and_(S.ule(const(64, 1), i), S.ult(i, lim), S.ult(lim, self.nl), S.ule(lim, const(64, 255))))]),
+                ('%s: i1 < nl' % tag, [S.not_(S.ult(i1, self.nl))]),
+                ('%s: i2 < nl' % tag, [S.not_(S.ult(i2, self.nl))]),
             ], self.show() + [i, lim, i1, i2])
             return None
 
@@ -2119,8 +2233,8 @@ class MemmemBase:
             havoc_regs(g, pfx, gprs, vecs, ks)
             i, lim, i1, i2 = g.gpr[r_i], g.gpr[r_lim], g.gpr[r_i1], g.gpr[r_i2]
             g.pc = list(st.pc) + [
-                S.ule(const(64, 1), i), S.ult(i, lim), S.ult(lim, self.nl), S.ult(lim, const(64, 255)),
-                S.ule(i1, lim), S.ule(i2, lim),
+                S.ule(const(64, 1), i), S.ult(i, lim), S.ult(lim, self.nl), S.ule(lim, const(64, 255)),
+                S.ult(i1, self.nl), S.ult(i2, self.nl),
             ]
             return g, {'gprs': gprs, 'vecs': vecs, 'ks': ks, 'regions': {}}
 
@@ -2214,7 +2328,7 @@ class MemmemBase:
                 base_off = S.sub(get_base(st), self.hay)
                 span = S.sub(self.hl, self.nl)
                 # Prove mask != 0 and every set bit k satisfies base_off + k <= span (clean bound without carrying SIMD expr!).
-                # Compute highest allowed lane width w_win <= mbits: if base_off + 15 <= span and bits >= 16 are 0, w_win = 16; etc.
+                # Compute highest allowed lane width w_win <= mbits; for EVEX-512 masked span < 64, use symbolic span - base_off + 1.
                 w_win = mbits
                 for cand in (16, 32):
                     if cand < mbits:
@@ -2222,6 +2336,30 @@ class MemmemBase:
                         if prover.solver.check(*st.pc, S.not_(S.is_zero(S.band(b_now, const(mbits, hi))))) == 'unsat':
                             w_win = cand
                             break
+                sym_masked = (
+                    prover.solver.check(*st.pc, S.not_(S.ule(S.add(base_off, const(64, w_win - 1)), span)), timeout=2) != 'unsat'
+                )
+                if sym_masked:
+                    rem_lim = S.add(S.sub(span, base_off), const(64, 1))
+                    # low_mask(rem_lim) = ~0 >> (mbits - rem_lim) (valid for 1 <= rem_lim <= mbits without shift-by-64 UB).
+                    low_m = S.lshr(const(mbits, (1 << mbits) - 1),
+                                   S.sub(const(mbits, mbits), S.extract(rem_lim, mbits - 1, 0)))
+                    obs = [
+                        ('%s: mask != 0' % tag, [S.is_zero(b_now)]),
+                        ('%s: 1 <= span - base + 1 <= %d' % (tag, mbits),
+                         [S.not_(S.and_(S.ule(base_off, span), S.ult(S.sub(span, base_off), const(64, mbits))))]),
+                        ('%s: mask high bits zero (>= span - base + 1)' % tag,
+                         [S.not_(S.is_zero(S.band(b_now, S.bnot(low_m))))]),
+                    ]
+                    prover.prove(st, obs, self.show() + [base_off, b_now])
+                    b_t = var('tz_b_%x' % head, mbits)
+                    n_t = var('tz_n_%x' % head, mbits)
+                    lm_t = S.lshr(const(mbits, (1 << mbits) - 1), S.sub(const(mbits, mbits), n_t))
+                    st_b = st.copy()
+                    st_b.pc = [S.not_(S.is_zero(b_t)), S.ule(const(mbits, 1), n_t), S.ule(n_t, const(mbits, mbits)),
+                               S.is_zero(S.band(b_t, S.bnot(lm_t)))]
+                    prover.prove(st_b, [('%s: ctz(b) < n' % tag, [S.not_(S.ult(X.tzcnt(b_t), n_t))])], [b_t, n_t])
+                    return (b_now, base_off, mbits, rem_lim, low_m)
                 hi_mask = ((1 << mbits) - 1) ^ ((1 << w_win) - 1)
                 obs = [
                     ('%s: mask != 0' % tag, [S.is_zero(b_now)]),
@@ -2236,8 +2374,8 @@ class MemmemBase:
                 st_b = st.copy()
                 st_b.pc = [S.not_(S.is_zero(b_t))] + ([S.is_zero(S.band(b_t, const(mbits, hi_mask)))] if hi_mask else [])
                 prover.prove(st_b, [('%s: ctz(b) < %d' % (tag, w_win), [S.not_(S.ult(X.tzcnt(b_t), const(mbits, w_win)))])], [b_t])
-                return (b_now, base_off, w_win)
-            b_orig, base_off, w_win = hit['ctx']
+                return (b_now, base_off, w_win, None, None)
+            b_orig, base_off, w_win, rem_lim, low_m = hit['ctx']
             b_prev = get_mask(hit['g'])
             b_expected = S.band(b_prev, S.sub(b_prev, const(mbits, 1)))
             c_prev = X.tzcnt(b_prev)
@@ -2270,7 +2408,7 @@ class MemmemBase:
             return None
 
         def hav(prover, st, ctx):
-            b_orig, base_off, w_win = ctx
+            b_orig, base_off, w_win, rem_lim, low_m = ctx
             g = st.copy()
             pfx = 'tz%d_' % prover.loops
             havoc_regs(g, pfx, gprs, vecs, ks)
@@ -2283,13 +2421,16 @@ class MemmemBase:
             scalar_pc = [c for c in st.pc if not (S.variables(c) & self._arr_names)]
             simd_pc = [c for c in st.pc if S.variables(c) & self._arr_names]
             g.saved_simd_pc = getattr(st, 'saved_simd_pc', ()) + tuple(simd_pc)
+            tz_lim = rem_lim if rem_lim is not None else const(64, w_win)
             g.pc = scalar_pc + [
                 S.not_(S.is_zero(b_cur)),
                 S.is_zero(S.band(b_cur, S.bnot(bo))),
-                S.ult(S.zext(X.tzcnt(b_cur), 64) if mbits < 64 else X.tzcnt(b_cur), const(64, w_win)),
+                S.ult(S.zext(X.tzcnt(b_cur), 64) if mbits < 64 else X.tzcnt(b_cur), tz_lim),
                 S.or_(S.not_(S.and_(self.w_valid, in_win(base_off), bit_set(bo, dw))), bit_set(b_cur, dw)),
             ]
-            if hi_mask:
+            if low_m is not None:
+                g.pc.append(S.is_zero(S.band(bo, S.bnot(low_m))))
+            elif hi_mask:
                 g.pc.append(S.is_zero(S.band(bo, const(mbits, hi_mask))))
             g.saved_ranges = tuple(self._candidate_ranges(st))
             g.tz_mask_vars = getattr(st, 'tz_mask_vars', frozenset()) | S.variables(bo) | S.variables(b_cur)
@@ -3046,8 +3187,10 @@ class StrstrBase(MemmemBase):
         return c
 
     def _no_nul_obs(self, st, tag, target_off, extra_cond=()):
-        """Prove extra_cond => target_off <= hl using drained tzcnt windows and scanned SIMD windows."""
-        cond = list(extra_cond) + [S.ult(self.hl, target_off)]
+        """Prove extra_cond => target_off + nul_off <= hl using drained tzcnt windows and scanned SIMD windows."""
+        nul_off = self.i1 if getattr(self, '_nul_at_i1', False) else const(64, 0)
+        chk_off = S.add(target_off, nul_off) if getattr(self, '_nul_at_i1', False) else target_off
+        cond = list(extra_cond) + [S.ult(self.hl, chk_off)]
         if self.solver.check(*st.pc, *cond, timeout=2) == 'unsat':
             return [(tag, cond)]
         tz_links = getattr(st, 'tz_links', ())
@@ -3057,20 +3200,28 @@ class StrstrBase(MemmemBase):
         for bo, b_orig, b_cur, base_off, w_win, mbits in tz_links:
             c_cur = X.tzcnt(b_cur)
             c64 = S.zext(c_cur, 64) if mbits < 64 else c_cur
-            p_last = S.add(base_off, c64)
+            n_base = S.add(base_off, nul_off) if getattr(self, '_nul_at_i1', False) else base_off
+            p_last = S.add(n_base, c64)
             b_next = S.band(b_cur, S.sub(b_cur, const(mbits, 1)))
             if self.solver.check(*st.pc, S.not_(S.is_zero(b_next)), timeout=2) == 'unsat':
-                # Pure BV: drained mask with p_last != hl contradicts bit_set(b_cur, hl - base_off)!
+                # Pure BV: drained mask with p_last != hl contradicts bit_set(b_cur, hl - n_base)!
                 obs.append(('%s: drained mask b_next == 0' % tag, [S.not_(S.is_zero(b_next))]))
                 need_simd = self.solver.check(*st.pc, *extra_cond, S.eq(self.hl, p_last), timeout=2) != 'unsat'
                 obs.append(('%s: drained p_last != hl' % tag,
                             (saved_simd if need_simd else []) + list(extra_cond) + [S.eq(self.hl, p_last)]))
                 obs.append(('%s: drained window excludes hl' % tag,
-                            list(extra_cond) + [S.ule(base_off, self.hl), S.ult(S.sub(self.hl, base_off), const(64, w_win))]))
+                            list(extra_cond) + [S.ule(n_base, self.hl), S.ult(S.sub(self.hl, n_base), const(64, w_win))]))
                 drained_bases.add(base_off.id)
         ranges = self._candidate_ranges(st)
         fast_ranges = [(o, nb) for o, nb in ranges if o.id not in drained_bases]
-        gap = list(cond) + [S.not_(S.ult(S.sub(self.hl, o), const(64, nb))) for o, nb in ranges]
+        def n_win(o):
+            if not getattr(self, '_nul_at_i1', False):
+                return o
+            # Avoid nested (a_off - i1) + i1 carry chains when o came directly from p1 = h + i1.
+            if o.op == 'sub' and o.args[1].id == nul_off.id:
+                return o.args[0]
+            return S.add(o, nul_off)
+        gap = list(cond) + [S.not_(S.ult(S.sub(self.hl, n_win(o)), const(64, nb))) for o, nb in ranges]
         gap_ok = False
         if ranges:
             tz_drop = self._arr_names | getattr(st, 'tz_mask_vars', frozenset())
@@ -3086,10 +3237,11 @@ class StrstrBase(MemmemBase):
                 obs.append(('%s (gap: hl covered by scanned windows)' % tag, gap))
                 gap_ok = True
         if gap_ok:
-            excl = [S.not_(S.ult(S.sub(self.hl, o), const(64, nb))) for o, nb in ranges if o.id in drained_bases]
+            excl = [S.not_(S.ult(S.sub(self.hl, n_win(o)), const(64, nb))) for o, nb in ranges if o.id in drained_bases]
             simd_only = [c for c in st.pc if (S.variables(c) & self._arr_names) and not (S.variables(c) & getattr(st, 'tz_mask_vars', frozenset()))] + saved_simd
             for widx, (o, nb) in enumerate(fast_ranges):
-                hits = [S.and_(S.eq(self.hl, S.add(o, const(64, j))), S.is_zero(self.hbyte(S.add(o, const(64, j)))))
+                no = n_win(o)
+                hits = [S.and_(S.eq(self.hl, S.add(no, const(64, j))), S.is_zero(self.hbyte(S.add(no, const(64, j)))))
                         for j in range(nb)]
                 hit_chunks = [hits[i:i + 16] for i in range(0, len(hits), 16)]
                 if simd_only and all(self.solver.check(*simd_only, S.or_(*ch), timeout=2) == 'unsat' for ch in hit_chunks):
@@ -3099,7 +3251,7 @@ class StrstrBase(MemmemBase):
                     self.solver.prover.prove(st_win, win_obs, self.show())
                 else:
                     obs.append(('%s (hit window %d)' % (tag, widx), saved_simd + list(cond) + list(excl) + [S.or_(*hits)]))
-                excl.append(S.not_(S.ult(S.sub(self.hl, o), const(64, nb))))
+                excl.append(S.not_(S.ult(S.sub(self.hl, no), const(64, nb))))
             return obs
         obs.append((tag, saved_simd + cond))
         return obs
@@ -3112,10 +3264,24 @@ class StrstrBase(MemmemBase):
         j1 = info['insns'][head + j0['len']]
         if j1['mnemonic'] == 'cmp':
             m = j1['ops'][0]['mem']
+            disp = m.get('disp', 0)
         else:
             m = j1['ops'][1]['mem']
+            disp = m.get('disp', 0)
+            if j1['mnemonic'] == 'lea' and j1['ops'][0]['kind'] == 'Register':
+                r_p = X.GPR[j1['ops'][0]['reg']][0]
+                pc_cur = head + j0['len'] + j1['len']
+                for _ in range(3):
+                    jc = info['insns'].get(pc_cur)
+                    if not jc:
+                        break
+                    if jc['mnemonic'] == 'cmp' and jc['ops'][0]['kind'] == 'Memory':
+                        cm = jc['ops'][0]['mem']
+                        if cm.get('base') == r_p or cm.get('index') == r_p:
+                            disp += cm.get('disp', 0)
+                            break
+                    pc_cur += jc['len']
         r_h = X.GPR[m['base']][0] if X.GPR[m['index']][0] == r_idx else X.GPR[m['index']][0]
-        disp = m.get('disp', 0)
         gprs, vecs, ks, disps = written_in_body(info)
 
         def get_base(st):
@@ -3130,17 +3296,22 @@ class StrstrBase(MemmemBase):
         def in_win(base_off, x):
             return S.and_(S.ule(base_off, x), S.ult(S.sub(x, base_off), const(64, self.W)))
 
+        def nul_shift():
+            return self.i1 if getattr(self, '_nul_at_i1', False) else const(64, 0)
+
         def chk(prover, st, hit, back):
             tag = 'stz_%x_%s' % (head, 'step' if back else 'base')
             b_now = get_mask(st)
             w_win = self.W
             hi_mask = ((1 << mbits) - 1) ^ ((1 << w_win) - 1)
+            nsh = nul_shift()
             if not back:
                 base_ptr = get_base(st)
                 base_off = S.sub(base_ptr, self.hay)
+                n_base = S.add(base_off, nsh) if getattr(self, '_nul_at_i1', False) else base_off
                 obs = [
                     ('%s: mask != 0' % tag, [S.is_zero(b_now)]),
-                    ('%s: base_off <= hl' % tag, [S.not_(S.ule(base_off, self.hl))]),
+                    ('%s: base_off + nul_off <= hl' % tag, [S.not_(S.ule(n_base, self.hl))]),
                 ]
                 if in_page_nl:
                     obs.append(('%s: base + nl + W <= page_end' % tag,
@@ -3148,8 +3319,8 @@ class StrstrBase(MemmemBase):
                 if hi_mask:
                     obs.append(('%s: mask high bits zero (>= %d)' % (tag, w_win),
                                 [S.not_(S.is_zero(S.band(b_now, const(mbits, hi_mask))))]))
-                # NUL coverage: if hl == base_off + j, bit j of b_now must be 1.
-                nul_miss = [S.and_(S.eq(self.hl, S.add(base_off, const(64, j))), S.is_zero(extract_bit(b_now, j)))
+                # NUL coverage: if hl == n_base + j, bit j of b_now must be 1.
+                nul_miss = [S.and_(S.eq(self.hl, S.add(n_base, const(64, j))), S.is_zero(extract_bit(b_now, j)))
                             for j in range(w_win)]
                 obs.append(('%s: NUL byte covered by mask' % tag, [S.or_(*nul_miss)]))
                 prover.prove(st, obs, self.show() + [base_off, b_now])
@@ -3182,10 +3353,11 @@ class StrstrBase(MemmemBase):
             c_prev = X.tzcnt(b_prev)
             c64 = S.zext(c_prev, 64) if mbits < 64 else c_prev
             p_off = S.add(base_off, c64)
+            np_off = S.add(p_off, nsh) if getattr(self, '_nul_at_i1', False) else p_off
             prover.prove(st, [
                 ('%s: mask != 0' % tag, [S.is_zero(b_now)]),
                 ('%s: mask == b_prev & (b_prev - 1)' % tag, [S.not_(S.eq(b_now, b_expected))]),
-                ('%s: non-NUL candidate p != hl' % tag, [S.eq(self.hl, p_off)]),
+                ('%s: non-NUL candidate p + nul_off != hl' % tag, [S.eq(self.hl, np_off)]),
             ], self.show() + [base_off, b_prev, b_now])
             dw_bv = var('dw_bv', mbits)
             st_bv = st.copy()
@@ -3211,6 +3383,8 @@ class StrstrBase(MemmemBase):
 
         def hav(prover, st, ctx):
             b_orig, base_off, w_win = ctx
+            nsh = nul_shift()
+            n_base = S.add(base_off, nsh) if getattr(self, '_nul_at_i1', False) else base_off
             g = st.copy()
             pfx = 'stz%d_' % prover.loops
             havoc_regs(g, pfx, gprs, vecs, ks)
@@ -3219,8 +3393,9 @@ class StrstrBase(MemmemBase):
             hi_mask = ((1 << mbits) - 1) ^ ((1 << w_win) - 1)
             c64 = S.zext(X.tzcnt(b_cur), 64) if mbits < 64 else X.tzcnt(b_cur)
             p_cur = S.add(base_off, c64)
+            np_cur = S.add(p_cur, nsh) if getattr(self, '_nul_at_i1', False) else p_cur
             dw = S.sub(self.w, base_off)
-            dw_nul = S.sub(self.hl, base_off)
+            dw_nul = S.sub(self.hl, n_base)
             scalar_pc = [c for c in st.pc if not (S.variables(c) & self._arr_names)]
             simd_pc = [c for c in st.pc if S.variables(c) & self._arr_names]
             g.saved_simd_pc = getattr(st, 'saved_simd_pc', ()) + tuple(simd_pc)
@@ -3228,8 +3403,8 @@ class StrstrBase(MemmemBase):
                 S.not_(S.is_zero(b_cur)),
                 S.is_zero(S.band(b_cur, S.bnot(bo))),
                 S.ult(c64, const(64, w_win)),
-                S.ule(p_cur, self.hl),
-                S.or_(S.not_(in_win(base_off, self.hl)), bit_set(b_cur, dw_nul)),
+                S.ule(np_cur, self.hl),
+                S.or_(S.not_(in_win(n_base, self.hl)), bit_set(b_cur, dw_nul)),
                 S.or_(S.not_(S.and_(self.w_valid, in_win(base_off, self.w), bit_set(bo, dw))), bit_set(b_cur, dw)),
             ]
             if hi_mask:
@@ -3314,9 +3489,11 @@ class StrstrBase(MemmemBase):
 class StrstrPageScan(StrstrBase):
     """Formal proof of strstr_page_scan (SSE2, AVX2, EVEX, EVEX-512) for arbitrary lengths."""
     min_nl = 3
+    _require_h_load = False
+    _nul_at_i1 = True
 
     def setup(self, a, align):
-        assume = self._init_strstr(a, align, min_nl=3, max_nl=2048, with_out=True)
+        assume = self._init_strstr(a, align, min_nl=3, max_nl=256, with_out=True)
         self.i1 = var('i1', 64)
         self.i2 = var('i2', 64)
         self.pair = S.bor(self.i1, S.shl(self.i2, const(64, 8)))
@@ -3325,6 +3502,8 @@ class StrstrPageScan(StrstrBase):
         assume += [
             S.ult(self.i1, self.nl), S.ult(self.i2, self.nl),
             S.ult(self.i1, const(64, 256)), S.ult(self.i2, const(64, 256)),
+            # Caller guarantees hay[0..nl-2] has no NUL (so i1 <= nl - 1 <= hl).
+            S.ule(S.sub(self.nl, const(64, 1)), self.hl),
             S.ult(self.slack, const(64, 1 << 50)),
         ]
         return [self.hay, self.n, self.nl, self.pair, self.slack, self.out], assume
@@ -3335,6 +3514,10 @@ class StrstrPageScan(StrstrBase):
     def loop_specs(self, img, entry):
         loops = natural_loops(img, entry)
         specs = {}
+        self._written_2w = frozenset()
+        for head, info in sorted(loops.items()):
+            if len(info['body']) > 100:
+                self._written_2w = written_in_body(info)[0]
         for head, info in sorted(loops.items()):
             bj = [info['insns'][pc] for pc in sorted(info['body'])]
             j0 = info['insns'][head]
@@ -3363,17 +3546,41 @@ class StrstrPageScan(StrstrBase):
                     if r not in stepped:
                         stepped.append(r)
         gprs, vecs, ks, disps = written_in_body(info)
+        # Only treat stack slots that are read-modify-written by `step` (via add/sub or lea step(r)) as stepped pointer slots.
         spilled_regs = set()
         stepped_disps = []
-        for j in bj:
-            if j['mnemonic'] == 'mov' and j['ops'][0]['kind'] == 'Memory' and j['ops'][0]['mem'].get('base') == 'rsp' \
-                    and j['ops'][1]['kind'] == 'Register' and j['ops'][0]['mem'].get('disp', 0) in disps:
-                r = X.GPR[j['ops'][1]['reg']][0]
-                if r in stepped:
-                    spilled_regs.add(r)
-                    d = j['ops'][0]['mem'].get('disp', 0)
-                    if d not in stepped_disps:
-                        stepped_disps.append(d)
+        pcs = sorted(info['body'])
+        for idx, pc in enumerate(pcs):
+            j = info['insns'][pc]
+            r_in = r_out = None
+            if j['mnemonic'] in ('add', 'sub') and j['ops'][0]['kind'] == 'Register' and j['ops'][1]['kind'] == 'Immediate':
+                v = -j['ops'][1]['imm'] if j['mnemonic'] == 'sub' else j['ops'][1]['imm']
+                if v == step:
+                    r_in = r_out = X.GPR[j['ops'][0]['reg']][0]
+            elif j['mnemonic'] == 'lea' and j['ops'][0]['kind'] == 'Register' and j['ops'][1]['kind'] == 'Memory':
+                m = j['ops'][1]['mem']
+                if m.get('base') not in (None, 'none') and m.get('index') in (None, 'none') and m.get('disp', 0) == step:
+                    r_in = X.GPR[m['base']][0]
+                    r_out = X.GPR[j['ops'][0]['reg']][0]
+            if r_in is None:
+                continue
+            d_load = None
+            for k in range(max(0, idx - 3), idx):
+                jk = info['insns'][pcs[k]]
+                if jk['mnemonic'] == 'mov' and jk['ops'][0]['kind'] == 'Register' and X.GPR[jk['ops'][0]['reg']][0] == r_in \
+                        and jk['ops'][1]['kind'] == 'Memory' and jk['ops'][1]['mem'].get('base') == 'rsp':
+                    d_load = jk['ops'][1]['mem'].get('disp', 0)
+            if d_load is not None:
+                for k in range(idx + 1, min(len(pcs), idx + 6)):
+                    jk = info['insns'][pcs[k]]
+                    if jk['mnemonic'] == 'mov' and jk['ops'][0]['kind'] == 'Memory' and jk['ops'][0]['mem'].get('base') == 'rsp' \
+                            and jk['ops'][0]['mem'].get('disp', 0) == d_load \
+                            and jk['ops'][1]['kind'] == 'Register' and X.GPR[jk['ops'][1]['reg']][0] == r_out:
+                        spilled_regs.add(r_in)
+                        spilled_regs.add(r_out)
+                        if d_load not in stepped_disps:
+                            stepped_disps.append(d_load)
+                        break
         stepped = [r for r in stepped if r not in spilled_regs]
         # Find r_h (stepped reg compared against lim) and r_work (unstepped reg compared in work escalation).
         r_h, r_work = None, None
@@ -3422,10 +3629,10 @@ class StrstrPageScan(StrstrBase):
                 ('%s: work <= slack + h_off' % tag, [S.not_(S.ule(work, S.add(self.slack, h_off)))]),
             ]
             if back or not is_2w:
-                obs += self._no_nul_obs(st, '%s: h_off <= hl' % tag, h_off)
+                obs += self._no_nul_obs(st, '%s: h_off + i1 <= hl' % tag, h_off)
                 obs += self._completeness_obs(st, '%s: completeness h_off <= w' % tag, [self.w_valid, S.ult(self.w, h_off)])
             else:
-                obs.append(('%s: h_off <= hl' % tag, [S.ult(self.hl, h_off)]))
+                obs.append(('%s: h_off + i1 <= hl' % tag, [S.ult(self.hl, S.add(h_off, self.i1))]))
                 obs.append(('%s: completeness h_off <= w' % tag, [self.w_valid, S.ult(self.w, h_off)]))
             prover.prove(st, obs, self.show() + [h_off, work])
             return (loc_p1, loc_p2)
@@ -3438,8 +3645,8 @@ class StrstrPageScan(StrstrBase):
                 self._simd1w_done = True
             g = st.copy()
             pfx = 'ps%s%d_' % ('2w' if is_2w else '1w', prover.loops)
-            # For deduplicated simd1w, havoc all loop-variant scratch GPRs so skip and exit paths share one sound frame.
-            hgprs = gprs if is_2w else (gprs | frozenset(('rax', 'rbx', 'rcx', 'rbp', 'r11', 'r12', 'r13', 'r14', 'r15')))
+            # For deduplicated simd1w, havoc scratch GPRs written in 1w or 2w (preserve hoisted prologue constants!).
+            hgprs = gprs if is_2w else (gprs | self._written_2w | frozenset(('rax', 'rcx', 'rdi', 'r8', 'r9', 'r10', 'r11')))
             havoc_regs(g, pfx, hgprs, vecs, ks)
             h_off = var(pfx + 'hoff', 64)
             h_ptr = S.add(self.hay, h_off)
@@ -3459,7 +3666,7 @@ class StrstrPageScan(StrstrBase):
             bound = S.and_(S.ule(self.hay, h_ptr), S.ule(h_ptr, lim2)) if is_2w else S.and_(S.ule(self.hay, h_ptr), S.ult(h_ptr, self.page_end))
             g.pc = [
                 bound,
-                S.ule(h_off, self.hl),
+                S.ule(S.add(h_off, self.i1), self.hl),
                 S.ule(work, S.add(self.slack, h_off)),
                 S.or_(S.not_(self.w_valid), S.ule(h_off, self.w)),
             ]
@@ -3593,10 +3800,11 @@ class StrstrLong(StrstrBase):
         i1 = S.band(pair_arg, const(64, 255))
         i2 = S.lshr(pair_arg, const(64, 8))
         prover.prove(st, [
-            ('page_scan h_off <= hl', [S.not_(S.ule(h_off, self.hl))]),
+            ('page_scan h_off <= hl and h_off + nl - 1 <= hl',
+             [S.not_(S.and_(S.ule(h_off, self.hl), S.ule(S.add(h_off, S.sub(self.nl, const(64, 1))), self.hl)))]),
             ('page_scan n_arg == n', [S.not_(S.eq(n_arg, self.n))]),
-            ('page_scan nl_arg == nl and 3 <= nl < 2048',
-             [S.not_(S.and_(S.eq(nl_arg, self.nl), S.ule(const(64, 3), self.nl), S.ult(self.nl, const(64, 2048))))]),
+            ('page_scan nl_arg == nl and 3 <= nl < 256',
+             [S.not_(S.and_(S.eq(nl_arg, self.nl), S.ule(const(64, 3), self.nl), S.ult(self.nl, const(64, 256))))]),
             ('page_scan pair valid (i1, i2 < min(nl, 256))',
              [S.not_(S.and_(S.ult(i1, self.nl), S.ult(i2, self.nl), S.ult(i2, const(64, 256))))]),
             ('page_scan slack < 2^50', [S.not_(S.ult(slack_arg, const(64, 1 << 50)))]),
@@ -3676,25 +3884,78 @@ class StrstrLong(StrstrBase):
 
     def loop_specs(self, img, entry):
         loops = natural_loops(img, entry)
+        ps_targets = set(find_targets(img, entry, ('strstr_page_scan',)))
         specs = {}
         for head, info in sorted(loops.items()):
             bj = [info['insns'][pc] for pc in sorted(info['body'])]
             if any(j['mnemonic'] == 'lea' and j['ops'][1]['kind'] == 'Memory' and j['ops'][1]['mem'].get('rip_rel')
                    and j['offset'] + j['len'] + j['ops'][1]['mem']['disp'] == self.br_addr for j in bj):
                 specs[head] = self._build_pick_rare(head, info)
-            else:
+            elif any(j['mnemonic'] == 'call' and j.get('branch_target') in ps_targets for j in bj):
                 specs[head] = self._build_long_outer(head, info)
+            else:
+                specs[head] = self._build_chunk_loop(head, info)
         return specs
+
+    def _build_chunk_loop(self, head, info):
+        gprs, vecs, ks, disps = written_in_body(info)
+        disps = tuple(sorted(set(disps) | {-8}))
+        hgprs = gprs | frozenset(P.CALLER_GPRS) | frozenset(('rax',))
+        j0 = info['insns'][head]
+        j1 = info['insns'][head + j0['len']]
+        r_h = X.GPR[j0['ops'][1]['reg']][0]
+        r_chunk = X.GPR[j1['ops'][1]['reg']][0]
+        self._chunk_done = False
+
+        def want_chunk():
+            return S.ite(S.ult(self.nl, const(64, 1024)), const(64, 16384), S.shl(self.nl, const(64, 4)))
+
+        def chk(prover, st, hit, back):
+            h_off = S.sub(st.gpr[r_h], self.hay)
+            chunk = st.gpr[r_chunk]
+            tag = 'slong_chunk_%s' % ('step' if back else 'base')
+            prover.prove(st, [
+                ('%s: 256 <= nl <= 2^28' % tag,
+                 [S.not_(S.and_(S.ule(const(64, 256), self.nl), S.ule(self.nl, const(64, 1 << 28))))]),
+                ('%s: chunk matches' % tag, [S.not_(S.eq(chunk, want_chunk()))]),
+                ('%s: h_off <= hl' % tag, [S.not_(S.ule(h_off, self.hl))]),
+                ('%s: completeness h_off <= w' % tag, [self.w_valid, S.ult(self.w, h_off)]),
+            ], self.show() + [h_off, chunk])
+            return None
+
+        def hav(prover, st, ctx):
+            if self._chunk_done:
+                return None, None
+            self._chunk_done = True
+            g = st.copy()
+            pfx = 'slc%d_' % prover.loops
+            havoc_regs(g, pfx, hgprs, vecs, ks)
+            h_off = var(pfx + 'hoff', 64)
+            g.gpr[r_h] = S.add(self.hay, h_off)
+            g.gpr[r_chunk] = want_chunk()
+            g.pc = [
+                S.ule(const(64, 256), self.nl), S.ule(self.nl, const(64, 1 << 28)),
+                S.ule(h_off, self.hl),
+                S.or_(S.not_(self.w_valid), S.ule(h_off, self.w)),
+            ]
+            regions = {}
+            if disps:
+                rsp_off = S.signed(X.offset_from(st.gpr['rsp'], X.RSP0))
+                g.regions[-1] = (X.RSP0, havoc_stack_slots(st.regions[-1][1], rsp_off, disps, pfx))
+                regions[len(g.regions) - 1] = tuple((rsp_off + d, rsp_off + d + 8) for d in disps)
+            return g, {'gprs': hgprs, 'vecs': 'all', 'ks': 'all', 'regions': regions}
+
+        return LoopSpec(info['body'], chk, hav)
 
     def _build_long_outer(self, head, info):
         gprs, vecs, ks, disps = written_in_body(info)
         # -8(%rsp) is the call return-address slot; 0(%rsp) is written by strstr_page_scan(&res).
         disps = tuple(sorted(set(disps) | {-8, 0}))
-        hgprs = gprs | frozenset(P.CALLER_GPRS) | frozenset(('rdi', 'r8'))
-        # Locate stack disp holding `pair` (`mov disp(%rsp), %rcx` right before `call strstr_page_scan`).
-        pair_disp = next(j['ops'][1]['mem'].get('disp', 0) for j in info['insns'].values()
-                         if j['mnemonic'] == 'mov' and j['ops'][0].get('reg') == 'rcx'
-                         and j['ops'][1]['kind'] == 'Memory' and j['ops'][1]['mem'].get('base') == 'rsp')
+        hgprs = gprs | frozenset(P.CALLER_GPRS) | frozenset(('rax',)) | frozenset(('rdi', 'r8'))
+        # Locate stack disp holding `pair` (`mov disp(%rsp), %rcx` inside outer loop body before `call strstr_page_scan`).
+        pair_disp = next(info['insns'][pc]['ops'][1]['mem'].get('disp', 0) for pc in sorted(info['body'])
+                         if info['insns'][pc]['mnemonic'] == 'mov' and info['insns'][pc]['ops'][0].get('reg') == 'rcx'
+                         and info['insns'][pc]['ops'][1]['kind'] == 'Memory' and info['insns'][pc]['ops'][1]['mem'].get('base') == 'rsp')
         self._long_outer_done = False
 
         def chk(prover, st, hit, back):
@@ -3708,9 +3969,10 @@ class StrstrLong(StrstrBase):
             if not back:
                 st_c.pc = [c for c in st.pc if not S.has_array(c)]
             prover.prove(st_c, [
-                ('%s: 3 <= nl < 2048' % tag, [S.not_(S.and_(S.ule(const(64, 3), self.nl), S.ult(self.nl, const(64, 2048))))]),
+                ('%s: 3 <= nl < 256' % tag, [S.not_(S.and_(S.ule(const(64, 3), self.nl), S.ult(self.nl, const(64, 256))))]),
                 ('%s: pair valid' % tag, [S.not_(S.and_(S.ult(i1, self.nl), S.ult(i2, self.nl), S.ult(i2, const(64, 256))))]),
-                ('%s: h_off <= hl' % tag, [S.not_(S.ule(h_off, self.hl))]),
+                ('%s: h_off <= hl and h_off + nl - 1 <= hl' % tag,
+                 [S.not_(S.and_(S.ule(h_off, self.hl), S.ule(S.add(h_off, S.sub(self.nl, const(64, 1))), self.hl)))]),
                 ('%s: slack <= 256 + h_off' % tag, [S.not_(S.ule(slack, S.add(const(64, 256), h_off)))]),
                 ('%s: completeness h_off <= w' % tag, [self.w_valid, S.ult(self.w, h_off)]),
             ], self.show() + [h_off, slack, pair])
@@ -3730,9 +3992,9 @@ class StrstrLong(StrstrBase):
             pair = read_u64(st.regions[-1][1], self._slot_off(st, pair_disp))
             i1, i2 = S.band(pair, const(64, 255)), S.lshr(pair, const(64, 8))
             g.pc = [
-                S.ule(const(64, 3), self.nl), S.ult(self.nl, const(64, 2048)),
+                S.ule(const(64, 3), self.nl), S.ult(self.nl, const(64, 256)),
                 S.ult(i1, self.nl), S.ult(i2, self.nl), S.ult(i2, const(64, 256)),
-                S.ule(h_off, self.hl),
+                S.ule(h_off, self.hl), S.ule(S.add(h_off, S.sub(self.nl, const(64, 1))), self.hl),
                 S.ule(slack, S.add(const(64, 256), h_off)),
                 S.or_(S.not_(self.w_valid), S.ule(h_off, self.w)),
             ]

@@ -1650,6 +1650,7 @@ def prove_str_dispatch(img, solver, records, isa_cache):
     t_chosen_ready = img.symbols['chosen_ready']
     t_memmem_fn = img.symbols['memmem_fn']
     t_strstr_fn = img.symbols['strstr_fn']
+    t_bcmp_fn = img.symbols['bcmp_fn']
 
     def _bundle_addr_ok(b_term, f_bits):
         return S.or_(*[
@@ -1738,6 +1739,7 @@ def prove_str_dispatch(img, solver, records, isa_cache):
         (const(64, t_chosen_ready), 4),
         (const(64, t_memmem_fn), 8),
         (const(64, t_strstr_fn), 8),
+        (const(64, t_bcmp_fn), 8),
     ]
     allowed_ro = allowed_rw + [(const(64, img.symbols['str_bundles']), img.object_sizes['str_bundles'])]
     _check_accesses(solver, assumps, log.loads, allowed_ro, 'load', 'str_dispatch')
@@ -1759,7 +1761,14 @@ def prove_str_dispatch(img, solver, records, isa_cache):
               S.bor(S.ite(hw_avx512, const(32, STR_AVX512), const(32, 0)),
                     S.ite(hw_zmm, const(32, STR_ZMM), const(32, 0)))),
     )
-    for fn_sym, fn_addr in (('memmem_fn', t_memmem_fn), ('strstr_fn', t_strstr_fn)):
+    for fn_sym, fn_addr in (('memmem_fn', t_memmem_fn), ('strstr_fn', t_strstr_fn), ('bcmp_fn', t_bcmp_fn)):
+        # Also verify the exported C entry `str_<name>` is a single tail-jump through `*<name>_fn(%rip)`.
+        pub_sym = 'str_' + fn_sym.removesuffix('_fn')
+        pub_j = img.decode(img.symbols[pub_sym])
+        if (pub_j['mnemonic'] != 'jmp' or not pub_j['ops'] or pub_j['ops'][0]['kind'] != 'Memory'
+                or not pub_j['ops'][0]['mem'].get('rip_rel')
+                or pub_j['offset'] + pub_j['len'] + pub_j['ops'][0]['mem']['disp'] != fn_addr):
+            raise ProofError('%s is not a direct tail-jump through %s (%s)' % (pub_sym, fn_sym, pub_j['gas']))
         ptr = _load_bv(final, const(64, fn_addr), 8)
         prefix = fn_sym.replace('_fn', '_scan_')
         cands = [img.symbols[prefix + tier] for tier in ('sse2', 'avx2', 'evex', 'evex512')]
