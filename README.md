@@ -3,20 +3,20 @@
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`str` is a standalone x86-64 string and memory library covering 26 libc routines (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, plus 14 derived functions). It builds into a single ELF object (`libstr.a`) with zero external dependencies and zero syscalls, so it links on Linux, FreeBSD, and other x86-64 System V ELF targets. You can also build a shared `libstr.so` to run unmodified binaries via `LD_PRELOAD`.
+`str` is a standalone x86-64 string and memory library covering 26 libc routines (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, plus 14 derived functions including `memmem` and `strstr`). It builds into a single ELF object (`libstr.a`) with zero external dependencies and zero syscalls, so it links on Linux, FreeBSD, and other x86-64 System V ELF targets, or drops into unmodified binaries via `LD_PRELOAD` (`libstr.so`).
 
-This started as an effort to get fast string routines for my own musl-based builds. Ordinary programs spend 5 to 10 percent of their time copying, scanning, and zeroing memory, and glibc's hand-written assembly is hard to match. What began as post-processing clang's output turned into a pure-Python optimizing compiler (`dev/opt/`) and a small indentation-based DSL (`.sk`, "String Kernel"). Owning the language and compiler meant we did not have to fight C's UB rules or obey SysV ABI on internal calls: the compiler computes exact register clobbers across the call graph, keeps 8-byte internal stack alignment, restricts EVEX/AVX-512 to `ymm16..31`/`zmm16..31` so `vzeroupper` is never emitted, and treats `tail` calls as a hard contract. All 26 routines live in 112 KiB of `.sk` source instead of roughly a megabyte of hand-written `.S` in glibc. Building `libstr.a` needs Python 3 only (no `cc`, `as`, `ld`, or LLVM).
+All 26 routines are written in ~120 KiB of a custom DSL (`.sk`, vs. ~1 MiB of hand-written `.S` in glibc) and compiled directly to ELF machine code by a pure-Python optimizing compiler (`dev/opt/`). Building `libstr.a` requires Python 3 only (no `cc`, `as`, `ld`, or LLVM). Owning the compiler removes C's UB and internal SysV ABI overhead: exact cross-call register clobbers, zero `vzeroupper` (EVEX/AVX-512 stays in `ymm16..31`/`zmm16..31`), and hard zero-frame `tail` calls.
 
-Because SIMD edge cases and page boundaries are easy to get wrong, verification is part of the build: Bitwuzla checks 141 SSA IR obligations (page safety, pass validation, and bounded `@spec` equivalence), while the machine-code prover symbolically executes the linked x86-64 ELF with Bitwuzla and Z3 using unbounded loop induction across every kernel family (including `rep`, non-temporal `nt`/`nt2` two-page prefetch loops, overlapping `memmove`, and `memmem`/`strstr`). The single mathematical lemma behind `two_way` (the Crochemore-Perrin Critical Factorization Theorem for `maximal_suffix`) is formally proved in pure Lean 4 core ([`dev/proof/cft.lean`](dev/proof/cft.lean), zero Mathlib, zero `sorry`), and runtime dispatch itself (`dispatch.sk` and `dev/configs.sk`) is symbolically proved in SMT directly on the linked ELF ([`dev/proof/dispatch.py`](dev/proof/dispatch.py)) for all unconstrained CPUID, `XCR0`, and `rdpid` inputs, decoding all 223 reachable `.text` kernels to rule out foreign-ISA `#UD`, division faults, and out-of-bounds table accesses. CI runs all 141 IR checks, the dispatch SMT proof (with 4 live binary mutant checks), Lean 4 CFT verification, full-`.text` differential verification of the custom x86 encoder/decoder against independent `llvm-objdump`, host-ISA hardware replay comparing the symbolic emulator against the runner's CPU, and 163 K-hash-cached inductive machine-code proofs (50 smoke cases, all 24 `memmem`/`strstr` targets, and 89 unbounded size-class kernels, automatically re-proving any changed kernel); the full extended proof graph tracks all 7 bundles, all 108 size-class kernels (including JCC-padded twins), all 24 substring targets, and all 12 derived wrappers. Instead of hand-maintained per-CPU tables, startup dispatch evaluates a 4.3 KiB `i16` Tikhonov-regularized linear model in `.rodata` from CPUID and cache geometry, plus a lock-free `rdpid` cache for P/E-core switching on hybrid Intel chips. The dispatcher is evaluated by leave-one-architecture-out: drop an entire CPU family from the training set and check how close the predicted kernels stay to optimal.
+Correctness is formally proved on the linked x86-64 ELF itself: Bitwuzla and Z3 symbolically execute the compiled machine code with unbounded loop induction to prove functional equivalence and page-boundary safety, the Critical Factorization Theorem behind `memmem`/`strstr` is proved in pure Lean 4 (zero Mathlib, zero `sorry`), and runtime dispatch is SMT-proved across all possible `CPUID`/`XCR0`/`rdpid` states so an illegal instruction (`#UD`) or out-of-bounds table access is impossible. Instead of hand-maintained per-CPU tables, startup dispatch runs a 4 KiB linear model over CPUID and cache geometry (trained to generalize to unseen CPU families) alongside a lock-free `rdpid` cache that switches kernels live between P-cores and E-cores on hybrid Intel chips.
 
 ## Benchmarks vs. glibc 2.43
 
-Measured across **56 x86-64 CPUs (32 microarchitectures)** under active L3/SMT background load with mandatory read-after-write ([interactive fleet explorer](https://view.homelab.cam/view/8bbd7417fb6986b14243b78301fba4e4b249a680dfae868c7b598bd07cacebb1/)).
+Measured across **58 x86-64 CPUs (31 microarchitectures)** under active L3/SMT background load with mandatory read-after-write ([interactive fleet explorer](https://view.homelab.cam/view/db1f5e17dbf3f813d81e5b31734c4f954e51b0272322082dc06abc632f14c2d2/)).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-56cpu-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-56cpu-light.svg">
-  <img alt="str vs. glibc 2.43 across 56 x86-64 CPUs" src="doc/fleet-56cpu-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-58cpu-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-58cpu-light.svg">
+  <img alt="str vs. glibc 2.43 across 58 x86-64 CPUs" src="doc/fleet-58cpu-light.svg">
 </picture>
 
 ## Build and try
@@ -132,7 +132,7 @@ strlen_evex512:
 - [`doc/benchmarking.md`](doc/benchmarking.md): harness design and why idle benchmarks lie about L3 and stores.
 - [`doc/dispatch-ml.md`](doc/dispatch-ml.md): Tikhonov runtime dispatch, the Intel `CPUID.04` cache-sharing bug, hybrid P/E `rdpid` switching, and LOAO-CV.
 - [`dev/proof/README.md`](dev/proof/README.md): Bitwuzla IR proofs and Z3 symbolic execution of linked machine code.
-- [`dev/lab/README.md`](dev/lab/README.md): running the lab, retraining weights from the 56-CPU fleet, interactive HTML fleet explorer, and chroot benchmarks.
+- [`dev/lab/README.md`](dev/lab/README.md): running the lab, retraining weights from the 58-CPU fleet, interactive HTML fleet explorer, and chroot benchmarks.
 
 ## Prior work
 
