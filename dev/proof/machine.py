@@ -1368,7 +1368,7 @@ class Machine:
     def _kbin(self, st, ops, fn, width):
         d, a, b = ops
         v = fn(S.extract(read_reg(st, a['reg']), width - 1, 0), S.extract(read_reg(st, b['reg']), width - 1, 0))
-        write_reg(st, d['reg'], S.zext(v, 64))
+        write_k(st, d['reg'], v, width)
 
     def i_korq(self, st, j, ops):
         self._kbin(st, ops, S.bor, 64)
@@ -1400,7 +1400,7 @@ class Machine:
     def _knot(self, st, ops, width):
         d, s = ops
         v = S.bnot(S.extract(read_reg(st, s['reg']), width - 1, 0))
-        write_reg(st, d['reg'], S.zext(v, 64))
+        write_k(st, d['reg'], v, width)
 
     def i_knotq(self, st, j, ops):
         self._knot(st, ops, 64)

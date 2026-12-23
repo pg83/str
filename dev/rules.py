@@ -98,7 +98,9 @@ ZMM_STORE_PREFIXES = ('memcpy_', 'memmove_', 'memset_', 'strcpy_', 'strcat_', 'c
 TIKHONOV_HW_BITS = ('ERMS', 'FSRM', 'FSRS', 'FZRM', 'L3_INCL', 'AMD', 'JCC', 'ZEN5', 'HV', 'ECORE')
 TIKHONOV_INTEL_BITS = ('ERMS', 'FSRM', 'FSRS', 'L3_INCL', 'ECORE')
 TIKHONOV_AMD_BITS = ('ERMS', 'ZEN5', 'HV')
-TIKHONOV_SCALAR_HW_BITS = ('ZMM',) + TIKHONOV_HW_BITS  # build-time scalar Tikhonov features (cross-tier)
+# Scalar SIMD entry slots never execute rep movsb/stosb, so exclude ERMS/FSRM/FSRS/FZRM
+# to prevent spurious splits on synthetic SSE42+FZRM bitsets.
+TIKHONOV_SCALAR_HW_BITS = ('ZMM', 'AMD', 'ZEN5', 'JCC', 'HV', 'ECORE', 'L3_INCL')
 MODE_HW_BITS = TIKHONOV_HW_BITS  # backward-compatible alias
 
 # Fixed-point Tikhonov runtime parameters (MUST match enum in dispatch.sk).

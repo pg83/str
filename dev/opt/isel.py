@@ -1277,6 +1277,15 @@ class ISel:
             return
         a, b = op.args
         k = op.kind
+        if (k == 'or' and self.evex and op.ty.bits in KSUFFIX
+                and a in self.kview and b in self.kview
+                and a not in self.vregs and b not in self.vregs):
+            kd = self.new('mask')
+            self.kview[op.result] = kd
+            self.emit('kor' + KSUFFIX[op.ty.bits], Reg(kd, op.ty.bits),
+                      Reg(self.kview[a], op.ty.bits), Reg(self.kview[b], op.ty.bits), acc='w r r')
+            self._maybe_kmov(op, kd)
+            return
         bits = 8 if op.ty is I1 else 64 if op.ty.bits == 64 else 32
         dst = self.define(op.result)
         dst = Reg(dst.r, bits)
@@ -2018,15 +2027,38 @@ class ISel:
                 ops.append(Imm(pred, 8))
                 acc += ' r'
             self.emit(mnemonic, *ops, acc=acc, mask=write_mask)
-        has_zero_test = any(
-            u.kind == 'icmp' and u.args[0] is op.result and u.args[1].const in (0, op.ty.mask)
-            and u.attrs['pred'] in ('eq', 'ne') and u in self.skip and u.block is op.block
-            for u in op.result.uses)
+        self._maybe_kmov(op, k)
+
+    def _kview_producer(self, v, block):
+        op = v.op
+        if op.block is not block or v.ty.bits not in KSUFFIX:
+            return False
+        if op.kind == 'vop' and op.attrs.get('name') in MASK_CMP:
+            return True
+        if op.kind == 'or':
+            return all(self._kview_producer(x, block) for x in op.args)
+        return False
+
+    def _mask_has_zero_test(self, v, block):
+        for u in v.uses:
+            if (u.kind == 'icmp' and u.args[0] is v and u.args[1].const in (0, v.ty.mask)
+                    and u.attrs['pred'] in ('eq', 'ne') and u in self.skip and u.block is block):
+                return True
+            if (self.evex and u.kind == 'or' and u.block is block and u.ty.bits in KSUFFIX
+                    and all(self._kview_producer(x, block) for x in u.args)
+                    and self._mask_has_zero_test(u.result, block)):
+                return True
+        return False
+
+    def _maybe_kmov(self, op, k):
+        has_zero_test = self._mask_has_zero_test(op.result, op.block)
         gpr_uses = [u for u in op.result.uses if not (
             u.kind == 'icmp' and u.args[1].const in (0, op.ty.mask) and u.attrs['pred'] in ('eq', 'ne') and u in self.skip
             or u.kind == 'vop' and (u.attrs['name'].endswith('_masked') and u.args[0] is op.result
                                     or u.attrs['name'] in ('masked_load',) and u.args[0] is op.result
-                                    or u.attrs['name'] == 'masked_store' and u.args[1] is op.result))]
+                                    or u.attrs['name'] == 'masked_store' and u.args[1] is op.result)
+            or self.evex and u.kind == 'or' and u.block is op.block and u.ty.bits in KSUFFIX
+            and all(self._kview_producer(x, op.block) for x in u.args))]
         if gpr_uses:
             gpr_blocks = set()
             for u in gpr_uses:

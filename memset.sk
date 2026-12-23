@@ -54,8 +54,8 @@ inline fill_fwd<const nt: bool>(d: *mut u8[n], c: i32, n: usize) -> *mut void wh
         store(d, splat<H64>(v))
         break align_down_mut(d, 64) + 64
     else:
-        store(d, p4)
-        break align_down_mut(d + pack4.BYTES, W)
+        store(d, v)
+        break align_down_mut(d + W, W)
 
     @unroll(1)
     while dp < end step dp += pack4.BYTES:
@@ -88,58 +88,73 @@ kernel memset(dst: *mut void, c: i32, n: usize) -> *mut void:
     d: *mut u8 = dst
 
     when isa == evex512:
+        v = splat<v64>(i8(c))
+
         if n <= 64:
-            unlikely if not n:
-                return dst
-
-            v = splat<v64>(i8(c))
-
-            likely if in_page(d, 64):
-                mstore(d, low_mask<v64>(n), v)
-            else:
-                mstore(d + n - 64, ~low_mask<v64>(64 - n), v)
-
+            mstore(d, low_mask<v64>(n), v)
             return dst
 
         if n <= 128:
-            fill_pair<H64>(d, c, n)
+            store(d, v)
+            store(d + n - 64, v)
+            return dst
+
+        if n <= 256:
+            p2 = splat<H128>(v)
+            store(d, p2)
+            store(d + n - 128, p2)
+            return dst
+
+        if n <= 512:
+            p4 = splat<H256>(v)
+            store(d, p4)
+            store(d + n - 256, p4)
             return dst
     else:
         if n <= 32:
             fill_small(d, c, n)
             return dst
 
+        v = splat(i8(c))
+
         when isa < avx2:
             if n <= 64:
-                fill_pair<pack2>(d, c, n)
+                p2 = splat<pack2>(v)
+                store(d, p2)
+                store(d + n - 32, p2)
                 return dst
 
             if n <= 128:
-                fill_pair<H64>(d, c, n)
+                p4 = splat<H64>(v)
+                store(d, p4)
+                store(d + n - 64, p4)
                 return dst
 
             if n <= 512:
                 return fill_fwd<false>(d, c, n)
         else:
             if n <= 64:
-                fill_pair<v32>(d, c, n)
+                store(d, v)
+                store(d + n - 32, v)
                 return dst
 
             if n <= 128:
-                fill_pair<H64>(d, c, n)
+                p2 = splat<H64>(v)
+                store(d, p2)
+                store(d + n - 64, p2)
                 return dst
 
-    when isa >= avx2:
-        if n <= 256:
-            fill_pair<H128>(d, c, n)
-            return dst
-
-        if n <= 512:
-            when isa == evex512:
-                fill_pair<H256>(d, c, n)
+            if n <= 256:
+                p4 = splat<H128>(v)
+                store(d, p4)
+                store(d + n - 128, p4)
                 return dst
-            else:
-                return fill_fwd<false>(d, c, n)
+
+            if n <= 512:
+                p8 = splat<H256>(v)
+                store(d, p8)
+                store(d + n - 256, p8)
+                return dst
 
     return call_regime(str_table.fill, str_table.fill_cut, d, c, n)
 

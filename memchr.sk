@@ -114,10 +114,10 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
 
         when is_chr:
             rem = n - (a - s)
-            steps = 128 / W
+            steps = 4
 
             for k in 0..steps step a += W, rem -= W:
-                if i = first(load_aligned(a) == v):
+                unlikely if i = first(load_aligned(a) == v):
                     return select(i < rem, (*mut void)(a + i), null)
 
                 if rem <= W:
@@ -125,22 +125,22 @@ inline find_byte_bounded<R, const is_chr: bool>(s: *u8[n], c: u8, n: usize) -> R
 
             return call_regime(str_table.chr, str_table.chr_cut, a - 32, c, rem + 32)
         else:
-            off = a - s
+            rem = n - (a - s)
 
-            likely if n - off > 4 * W:
-                unroll for _ in 0..4 step a += W if i = first(load_aligned(a) == 0):
-                    return (a - s) + i
+            if rem <= 4 * W:
+                unroll for _ in 0..4 step a += W, rem -= W:
+                    unlikely if i = first(load_aligned(a) == 0):
+                        return min((a - s) + i, n)
 
-                tail str_table.strnlen_large(s, a - 32, n)
+                    if rem <= W:
+                        return n
 
-            unroll for _ in 0..4 step a += W:
-                if i = first(load_aligned(a) == 0):
-                    return min((a - s) + i, n)
+                return n
 
-                if (a - s) + W >= n:
-                    return n
+            unroll for _ in 0..4 step a += W unlikely if i = first(load_aligned(a) == 0):
+                return (a - s) + i
 
-            return n
+            tail str_table.strnlen_large(s, a - 32, n)
 
 
 when isa < avx2:
@@ -254,10 +254,23 @@ else:
             a = align_down(a0 + 4 * W, 4 * W)
 
             while a < end step a += 4 * W:
-                x = load_aligned<pack4>(a) ^ v
+                m0 = load_aligned(a) == v
+                x1 = load_aligned(a + W) ^ v
+                x2 = load_aligned(a + 2 * W) ^ v
+                x3 = load_aligned(a + 3 * W) ^ v
+                m123 = x1.min_u8(x2).min_u8(x3) == 0
 
-                if i = first(x == 0):
-                    return simd_found_before(a + i, end)
+                if (m0 | m123).any():
+                    if i = first(m0):
+                        return simd_found_before(a + i, end)
+
+                    if i = first(x1 == 0):
+                        return simd_found_before(a + W + i, end)
+
+                    if i = first(x2 == 0):
+                        return simd_found_before(a + 2 * W + i, end)
+
+                    return simd_found_before(a + 3 * W + (x3 == 0).first(), end)
 
         return null
 

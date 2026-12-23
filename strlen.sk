@@ -84,17 +84,23 @@ kernel strnlen_large(s: *u8, from: *u8, n_in: usize) -> usize where from >= s:
 
         break a0
 
-    while not aligned(a, 4 * W) and end - a >= W step a += W if i = first(load_aligned(a) == 0):
+    while not aligned(a, 4 * W) and end - a >= W step a += W unlikely if i = first(load_aligned(a) == 0):
         return (a - s) + i
 
-    while end - a >= 4 * W step a += 4 * W:
-        g = load_aligned<pack4>(a)
+    if end - a >= 4 * W:
+        lim4 = end - 4 * W
 
-        if i = first(g == 0):
+        while a <= lim4 step a += 4 * W:
+            g = load_aligned<pack4>(a)
+
+            if i = first(g == 0):
+                return (a - s) + i
+
+    if end - a >= W:
+        lim1 = end - W
+
+        while a <= lim1 step a += W unlikely if i = first(load_aligned(a) == 0):
             return (a - s) + i
-
-    while end - a >= W step a += W if i = first(load_aligned(a) == 0):
-        return (a - s) + i
 
     if a < end:
         when isa < evex512 where in_page(end - W, W):

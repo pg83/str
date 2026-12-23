@@ -193,13 +193,19 @@ inline copy_entry<const is_move: bool>(dst: *mut void, src: *void, n: usize) -> 
     d: *mut u8 = dst
     s: *u8 = src
 
-    if n <= 32:
-        copy_small(d, s, n)
-        return dst
+    when isa == evex512:
+        if n <= 64:
+            k = low_mask<v64>(n)
+            mstore(d, k, mload(s, k))
+            return dst
+    else:
+        if n <= 32:
+            copy_small(d, s, n)
+            return dst
 
-    if n <= 64:
-        copy_pair<H32>(d, s, n)
-        return dst
+        if n <= 64:
+            copy_pair<H32>(d, s, n)
+            return dst
 
     if n <= 128:
         copy_pair<H64>(d, s, n)
