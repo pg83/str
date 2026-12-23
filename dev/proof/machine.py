@@ -57,6 +57,8 @@ class State:
         self.aliases = []
         self.fork = 0
         self.free = False
+        self.global_mem = False
+        self.slots = None
 
     def copy(self):
         s = State.__new__(State)
@@ -72,6 +74,8 @@ class State:
         s.pc, s.loads, s.aligned, s.stores, s.trace = list(self.pc), list(self.loads), list(self.aligned), list(self.stores), list(self.trace)
         s.requires = list(self.requires)
         s.fork, s.free = self.fork, self.free
+        s.global_mem = self.global_mem
+        s.slots = None if self.slots is None else {k: dict(v) for k, v in self.slots.items()}
         for k, v in self.__dict__.items():
             if k not in s.__dict__:
                 s.__dict__[k] = v
@@ -299,24 +303,152 @@ def region_of(st, addr):
     if len(hits) == 1:
         k = hits[0]
         return k, S.sub(addr, st.regions[k][0])
-    if hits or (st.regions and not S.is_const(addr) and st.cmem is None):
+    if hits or (st.regions and not S.is_const(addr) and st.cmem is None and not getattr(st, 'global_mem', False)):
         raise Unsupported('an address of no single region: %r' % addr)
     return None
 
 
+def _const_cases(t, budget=8):
+    """Expand a small pure-ite/arithmetic term into [(cond, const_val), ...], or None."""
+    if budget <= 0:
+        return None
+    if S.is_const(t):
+        return [(S.TRUE, t)]
+    if t.op == 'ite':
+        a = _const_cases(t.args[1], budget // 2)
+        b = _const_cases(t.args[2], budget // 2)
+        if a is None or b is None:
+            return None
+        c = t.args[0]
+        return [(S.and_(c, ca), va) for ca, va in a] + [(S.and_(S.not_(c), cb), vb) for cb, vb in b]
+    if t.op in ('zext', 'sext'):
+        sub = _const_cases(t.args[0], budget)
+        if sub is None:
+            return None
+        fn = S.zext if t.op == 'zext' else S.sext
+        return [(c, fn(v, t.w)) for c, v in sub]
+    if t.op == 'extract':
+        sub = _const_cases(t.args[0], budget)
+        if sub is None:
+            return None
+        return [(c, S.extract(v, t.args[1], t.args[2])) for c, v in sub]
+    if t.op in ('add', 'sub', 'mul', 'shl', 'lshr', 'and', 'or', 'xor'):
+        a = _const_cases(t.args[0], budget)
+        b = _const_cases(t.args[1], budget)
+        if a is None or b is None or len(a) * len(b) > budget:
+            return None
+        fn = {'add': S.add, 'sub': S.sub, 'mul': S.mul, 'shl': S.shl, 'lshr': S.lshr,
+              'and': S.band, 'or': S.bor, 'xor': S.bxor}[t.op]
+        out = []
+        for ca, va in a:
+            for cb, vb in b:
+                cond = S.and_(ca, cb)
+                if cond is not S.FALSE:
+                    out.append((cond, fn(va, vb)))
+        return out
+    return None
+
+
+def _group_cases(cases):
+    grouped = {}
+    for c, v in cases:
+        if c is S.FALSE:
+            continue
+        grouped[v] = S.or_(grouped[v], c) if v in grouped else c
+    return list(grouped.items())
+
+
+def flush_slots(st, key=None):
+    """Materialize pending O(1) constant-offset writes in st.slots back into SMT arrays."""
+    if not getattr(st, 'slots', None):
+        return
+    keys = list(st.slots) if key is None else ([key] if key in st.slots else [])
+    for k in keys:
+        d = st.slots.pop(k, None)
+        if not d:
+            continue
+        if k == 'mem':
+            arr = st.mem
+            for off, bv in sorted(d.items()):
+                arr = S.store(arr, const(64, off), bv)
+            st.mem = arr
+        else:
+            base, arr = st.regions[k]
+            for off, bv in sorted(d.items()):
+                arr = S.store(arr, const(64, off), bv)
+            st.regions[k] = (base, arr)
+
+
+def _slot_get(st, key, arr, off):
+    if st.slots is not None:
+        d = st.slots.get(key)
+        if d is not None and off.val in d:
+            return d[off.val]
+    return S.select(arr, off)
+
+
+def _slot_set(st, key, off, v):
+    if st.slots is None:
+        st.slots = {}
+    d = st.slots.get(key)
+    if d is None:
+        d = {}
+        st.slots[key] = d
+    d[off.val] = v
+
+
 def byte(st, addr):
+    gmem = getattr(st, 'global_mem', False)
     r = region_of(st, addr)
     if r is not None:
-        return S.select(st.regions[r[0]][1], r[1])
+        k, off = r
+        arr = st.regions[k][1]
+        if gmem:
+            if S.is_const(off):
+                return _slot_get(st, k, arr, off)
+            cases = _const_cases(off)
+            if cases is not None:
+                grouped = _group_cases(cases)
+                acc = _slot_get(st, k, arr, grouped[-1][0])
+                for coff, cond in reversed(grouped[:-1]):
+                    acc = S.ite(cond, _slot_get(st, k, arr, coff), acc)
+                return acc
+            flush_slots(st, k)
+            arr = st.regions[k][1]
+        return S.select(arr, off)
+    if gmem:
+        if S.is_const(addr):
+            return _slot_get(st, 'mem', st.mem, addr)
+        flush_slots(st, 'mem')
     return S.select(st.mem, addr)
 
 
 def write_byte(st, addr, v):
+    gmem = getattr(st, 'global_mem', False)
     r = region_of(st, addr)
     if r is not None:
         k, off = r
-        st.regions[k] = (st.regions[k][0], S.store(st.regions[k][1], off, v))
+        arr = st.regions[k][1]
+        if gmem:
+            if S.is_const(off):
+                _slot_set(st, k, off, v)
+                return
+            cases = _const_cases(off)
+            if cases is not None:
+                grouped = _group_cases(cases)
+                olds = [(_slot_get(st, k, arr, coff), coff, cond) for coff, cond in grouped]
+                for old, coff, cond in olds:
+                    _slot_set(st, k, coff, S.ite(cond, v, old))
+                return
+            flush_slots(st, k)
+            arr = st.regions[k][1]
+        st.regions[k] = (st.regions[k][0], S.store(arr, off, v))
     else:
+        if gmem:
+            if S.is_const(addr):
+                _slot_set(st, 'mem', addr, v)
+                return
+            flush_slots(st, 'mem')
         st.mem = S.store(st.mem, addr, v)
 
 
@@ -359,6 +491,43 @@ def stack_offset(st, addr):
     return S.signed(off) if off is not None and S.is_const(off) else None
 
 
+def _ro_load(img, addr, n, budget=64):
+    if budget <= 0:
+        return None
+    if S.is_const(addr):
+        sec = img.section_at(addr.val)
+        if sec is not None and (not sec.flags & 1 or sec.name == '.data.rel.ro') and addr.val + n <= sec.addr + sec.size:
+            return [const(8, img.byte(addr.val + i)) for i in range(n)]
+        return None
+    if addr.op == 'ite':
+        a = _ro_load(img, addr.args[1], n, budget // 2)
+        b = _ro_load(img, addr.args[2], n, budget // 2)
+        if a is not None and b is not None:
+            return [S.ite(addr.args[0], x, y) for x, y in zip(a, b)]
+        return None
+    if addr.op == 'add':
+        for i, arg in enumerate(addr.args):
+            if arg.op == 'ite':
+                other = addr.args[1 - i]
+                return _ro_load(img, S.ite(arg.args[0], S.add(arg.args[1], other), S.add(arg.args[2], other)), n, budget)
+            if arg.op == 'mul' and arg.args[0].op == 'ite':
+                it = arg.args[0]
+                other = addr.args[1 - i]
+                k = arg.args[1]
+                return _ro_load(img, S.ite(it.args[0], S.add(S.mul(it.args[1], k), other), S.add(S.mul(it.args[2], k), other)), n, budget)
+            if arg.op == 'zext' and arg.args[0].op == 'ite':
+                it = arg.args[0]
+                other = addr.args[1 - i]
+                return _ro_load(img, S.ite(it.args[0], S.add(S.zext(it.args[1], arg.w), other), S.add(S.zext(it.args[2], arg.w), other)), n, budget)
+            if arg.op == 'mul' and arg.args[0].op == 'zext' and arg.args[0].args[0].op == 'ite':
+                it = arg.args[0].args[0]
+                other = addr.args[1 - i]
+                k = arg.args[1]
+                w = arg.args[0].w
+                return _ro_load(img, S.ite(it.args[0], S.add(S.mul(S.zext(it.args[1], w), k), other), S.add(S.mul(S.zext(it.args[2], w), k), other)), n, budget)
+    return None
+
+
 def load(m, st, addr, n, rip, conds=None):
     if st.cmem is not None and conds is not None:
         # A masked byte outside the mapped pages is never accessed. The
@@ -372,10 +541,15 @@ def load(m, st, addr, n, rip, conds=None):
         if any(off + i not in st.stack for i in range(n)):
             raise Fault('a load of the stack not written at rsp0%+d' % off)
         return [st.stack[off + i] for i in range(n)]
+    gmem = getattr(st, 'global_mem', False)
     sec = m.image.section_at(addr.val) if S.is_const(addr) else None
-    if sec is not None and not sec.flags & 1:
+    if sec is not None and (not sec.flags & 1 or (gmem and sec.name == '.data.rel.ro')):
         return [const(8, m.image.byte(addr.val + i)) for i in range(n)]
-    if sec is not None:
+    if gmem and not S.is_const(addr):
+        ro = _ro_load(m.image, addr, n)
+        if ro is not None:
+            return ro
+    if sec is not None and not gmem:
         for dsym in ('str_table', 'memmem_fn', 'strstr_fn'):
             if dsym in m.image.symbols:
                 tb = m.image.symbols[dsym]
@@ -519,6 +693,12 @@ def copy_bytes(m, st, dst, src, count, rip):
         return
     rd, rs = region_of(st, dst), region_of(st, src)
     if rd is None or rs is None:
+        if getattr(st, 'global_mem', False) and S.is_const(count) and count.val <= 4096:
+            if count.val:
+                st.requires.append((S.and_(S.ult(src, dst), S.ult(dst, S.add(src, count))), 'rep movs with its destination inside its source', rip))
+                lanes = load(m, st, src, count.val, rip)
+                store_bytes(m, st, dst, lanes, rip)
+            return
         raise Unsupported('rep movs outside the regions at %#x' % rip)
     if rd[0] == rs[0]:
         st.requires.append((S.and_(S.not_(S.is_zero(count)), S.ult(src, dst), S.ult(dst, S.add(src, count))), 'rep movs with its destination inside its source', rip))
@@ -797,6 +977,9 @@ class Machine:
         self.bmi = bmi
         self.fresh_n = 0
         self.decide = None
+        self.cpuid_hook = None
+        self.xgetbv_hook = None
+        self.rdpid_hook = None
 
     def step(self, st):
         j = self.image.decode(st.rip)
@@ -988,7 +1171,7 @@ class Machine:
         write_reg(st, ops[0]['reg'], S.sext(op_value(self, st, j, ops[1], opw(ops[1])), w))
 
     i_movabs = i_mov
-    i_movsxd = i_movsx
+    i_movsxd = i_movslq = i_movsx
     i_movzb = i_movzw = i_movzbl = i_movzwl = i_movzx
     i_movsw = i_movsx
 
@@ -1036,6 +1219,40 @@ class Machine:
         ov = S.not_(S.eq(prod, S.sext(r, 2 * w)))
         st.flags = {'CF': ov, 'OF': ov, 'ZF': None, 'SF': None, 'PF': None}
         write_reg(st, ops[0]['reg'], r)
+
+    def i_div(self, st, j, ops):
+        w = opw(ops[0])
+        if w not in (32, 64):
+            raise Unsupported('%d-bit div at %#x' % (w, st.rip))
+        d = op_value(self, st, j, ops[0], w)
+        hi = read_reg(st, 'edx' if w == 32 else 'rdx')
+        lo = read_reg(st, 'eax' if w == 32 else 'rax')
+        st.requires.append((S.is_zero(d), 'division by zero', st.rip))
+        st.requires.append((S.ule(d, hi), 'division quotient overflow', st.rip))
+        if hi is const(w, 0):
+            q, r = S.udiv(lo, d), S.urem(lo, d)
+        else:
+            num, den = S.concat(hi, lo), S.zext(d, 2 * w)
+            q = S.extract(S.udiv(num, den), w - 1, 0)
+            r = S.extract(S.urem(num, den), w - 1, 0)
+        write_reg(st, 'eax' if w == 32 else 'rax', q)
+        write_reg(st, 'edx' if w == 32 else 'rdx', r)
+        st.flags = {'CF': None, 'OF': None, 'SF': None, 'ZF': None, 'PF': None}
+
+    def i_cpuid(self, st, j, ops):
+        if self.cpuid_hook is None:
+            raise Unsupported('cpuid at %#x' % st.rip)
+        self.cpuid_hook(st, j)
+
+    def i_xgetbv(self, st, j, ops):
+        if self.xgetbv_hook is None:
+            raise Unsupported('xgetbv at %#x' % st.rip)
+        self.xgetbv_hook(st, j)
+
+    def i_rdpid(self, st, j, ops):
+        if self.rdpid_hook is None:
+            raise Unsupported('rdpid at %#x' % st.rip)
+        write_reg(st, ops[0]['reg'], self.rdpid_hook(st, j))
 
     def i_lea(self, st, j, ops):
         a = mem_addr(st, j, ops[1]['mem'])

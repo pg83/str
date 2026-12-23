@@ -255,6 +255,24 @@ def mul(a, b):
     return _mk('mul', a.w, (a, b))
 
 
+def udiv(a, b):
+    assert a.w == b.w > 0
+    if is_const(a) and is_const(b) and b.val:
+        return const(a.w, a.val // b.val)
+    if is_const(b) and b.val == 1:
+        return a
+    return _mk('udiv', a.w, (a, b))
+
+
+def urem(a, b):
+    assert a.w == b.w > 0
+    if is_const(a) and is_const(b) and b.val:
+        return const(a.w, a.val % b.val)
+    if is_const(b) and b.val == 1:
+        return const(a.w, 0)
+    return _mk('urem', a.w, (a, b))
+
+
 def low_part(t, j):
     if j <= 0:
         return const(t.w, 0)
@@ -833,7 +851,8 @@ def sort(w):
     return '(_ BitVec %d)' % w
 
 
-BIN = {'add': 'bvadd', 'sub': 'bvsub', 'mul': 'bvmul', 'and': 'bvand', 'or': 'bvor', 'xor': 'bvxor', 'shl': 'bvshl', 'lshr': 'bvlshr',
+BIN = {'add': 'bvadd', 'sub': 'bvsub', 'mul': 'bvmul', 'udiv': 'bvudiv', 'urem': 'bvurem',
+       'and': 'bvand', 'or': 'bvor', 'xor': 'bvxor', 'shl': 'bvshl', 'lshr': 'bvlshr',
        'ashr': 'bvashr', 'ult': 'bvult', 'ule': 'bvule', 'slt': 'bvslt', 'sle': 'bvsle', 'eq': '='}
 
 

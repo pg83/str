@@ -27,11 +27,56 @@ def ssh(host, cmd, **kw):
     return subprocess.run(['ssh', '-o', 'LogLevel=ERROR', 'root@%s.mesh' % host, cmd], **kw)
 
 
+def _rip_operand_key(img, at, size):
+    """Hash RIP-relative data or symbol reference (including size==0 `lea sym(%rip)`)."""
+    sec = img.section_at(at)
+    if size > 0:
+        if sec is not None and not (sec.flags & 1):
+            return ['data', size, [img.byte(at + i) for i in range(size)]]
+        # Writable global (e.g. str_table, memmem_fn, str_core_kind): identify by symbol + offset.
+        best = None
+        for nm, addr in img.symbols.items():
+            osz = img.object_sizes.get(nm, 0)
+            if osz and addr <= at < addr + osz:
+                cand = (at - addr, nm.split('.', 1)[-1])
+                if best is None or cand < best:
+                    best = cand
+        if best is not None:
+            return ['global', size, best[1], best[0]]
+        return ['data', size, [img.byte(at + i) for i in range(size)]]
+    # size == 0 (`lea sym(%rip), reg`): hash the target object's name/offset and read-only bytes.
+    best = None
+    for nm, addr in img.symbols.items():
+        osz = img.object_sizes.get(nm, 0)
+        if osz and addr <= at < addr + osz:
+            cand = (at - addr, nm, osz)
+            if best is None or cand < best:
+                best = cand
+    if best is not None:
+        off, nm, osz = best
+        short = nm.split('.', 1)[-1]
+        if sec is not None and not (sec.flags & 1):
+            raw = bytes(img.byte(at - off + i) for i in range(osz))
+            return ['lea_ro', short, off, osz, hashlib.sha256(raw).hexdigest()]
+        return ['lea_rw', short, off, osz]
+    return ['lea_sym', img.names.get(at, '').split('.', 1)[-1]]
+
+
 def fingerprint(img, entry, stops=()):
     names = {a: n for n, a in img.symbols.items()}
-    order, index, todo = [], {}, [entry]
+
+    def skip_nop(a):
+        while a not in stops:
+            j = img.decode(a)
+            if j['mnemonic'].startswith('nop') or j['mnemonic'] == 'endbr64':
+                a += j['len']
+            else:
+                break
+        return a
+
+    order, index, todo = [], {}, [skip_nop(entry)]
     while todo:
-        a = todo.pop(0)
+        a = skip_nop(todo.pop(0))
         while a not in index and a not in stops:
             index[a] = len(order)
             j = img.decode(a)
@@ -39,22 +84,24 @@ def fingerprint(img, entry, stops=()):
             if j['mnemonic'] == 'int3':
                 break
             if j.get('branch_target') is not None:
-                todo.append(j['branch_target'])
+                todo.append(skip_nop(j['branch_target']))
             if j['mnemonic'] in ('ret', 'jmp'):
                 break
-            a += j['len']
+            a = skip_nop(a + j['len'])
     out = []
     for j in order:
         ops = []
         for o in j['ops']:
             if o['kind'] == 'NearBranch':
-                tgt = j['branch_target']
+                tgt = skip_nop(j['branch_target'])
                 o = ['to', index.get(tgt, -1), names.get(tgt, '').split('.', 1)[-1]]
             elif o['kind'] == 'Memory' and o['mem'].get('rip_rel'):
                 at = j['offset'] + j['len'] + o['mem']['disp']
-                o = ['data', o['mem']['size'], [img.byte(at + i) for i in range(o['mem']['size'])]]
+                o = _rip_operand_key(img, at, o['mem']['size'])
             ops.append(o)
-        out.append([j['mnemonic'], j['cc'], j['encoding'], j['op_mask'], j['zeroing'], j['bcast'], j['rep'], j['lock'], j['form'], ops])
+        form = j.get('form')
+        wbit = form.get('W') if isinstance(form, dict) else None
+        out.append([j['mnemonic'], j['cc'], j['encoding'], j['op_mask'], j['zeroing'], j['bcast'], j['rep'], j['lock'], wbit, ops])
     return hashlib.sha256(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()
 
 

@@ -476,6 +476,25 @@ proof_check_smt = command(
     color="light-magenta",
 )
 
+proof_dispatch = command(
+    name="proof_dispatch",
+    deps=[proof_elf],
+    inputs=["$(B)/proof/libstr.elf", "$(S)/dev/proof/dispatch.py", *PROOF_INPUTS],
+    outputs=["$(B)/proof/dispatch.txt"],
+    cmd=["sh", "-c", 'python3 "$0" --check-mutants "$1" > "$2"', "$(S)/dev/proof/dispatch.py", "$(B)/proof/libstr.elf", "$(B)/proof/dispatch.txt"],
+    descr="PR",
+    color="light-magenta",
+)
+
+proof_cft = command(
+    name="proof_cft",
+    inputs=["$(S)/dev/proof/cft.lean", "$(S)/dev/proof/check_cft.py"],
+    outputs=["$(B)/proof/cft.txt"],
+    cmd=["sh", "-c", 'python3 "$0" "$1" > "$2"', "$(S)/dev/proof/check_cft.py", "$(S)/dev/proof/cft.lean", "$(B)/proof/cft.txt"],
+    descr="PR",
+    color="light-magenta",
+)
+
 proof_check_x86 = command(
     name="proof_check_x86",
     deps=[proof_elf, libstr_wasm2o],
@@ -550,12 +569,14 @@ prove_asm_nodes = [
     command(
         name=f"proof_asm_{pname}",
         deps=[proof_elf],
-        inputs=["$(B)/proof/libstr.elf", *PROOF_INPUTS],
+        inputs=["$(B)/proof/libstr.elf", "$(S)/dev/proof/node.py", "$(S)/dev/proof/run.py", *PROOF_INPUTS],
         outputs=[f"$(B)/proof/asm/{pname}.txt"],
         cmd=[
-            "sh", "-c",
-            f'PROVE_WORKERS=1 python3 "$0" --elf "$1" --func {pfunc} --spec {pspec} {" ".join(pextra)} > "$2"',
-            "$(S)/dev/proof/prove.py", "$(B)/proof/libstr.elf", f"$(B)/proof/asm/{pname}.txt",
+            "python3", "$(S)/dev/proof/node.py", "--standalone",
+            "--elf", "$(B)/proof/libstr.elf",
+            "--func", pfunc, "--spec", pspec,
+            "--out", f"$(B)/proof/asm/{pname}.txt",
+            *[a for a in pextra if a != "--induct"],
         ],
         descr="PR",
         color="light-magenta",
@@ -564,7 +585,7 @@ prove_asm_nodes = [
 ]
 
 # Symbolic execution does not require the target ISA or the lab sysroot.
-asm_symbolic = [proof_elf, proof_check_x86, proof_check_targets, proof_check_smt, *prove_asm_nodes]
+asm_symbolic = [proof_elf, proof_check_x86, proof_check_targets, proof_check_smt, proof_dispatch, *prove_asm_nodes]
 group("prove_symbolic", prove_ir, *asm_symbolic)
 asm_checks = [*asm_symbolic, proof_oracle, proof_replay]
 group("prove_asm", *asm_checks)
@@ -573,11 +594,11 @@ group("prove", prove_ir, *asm_checks)
 
 # The extended graph is opt-in. A caller only runs after the named contracts
 # have been proved, including all bundle copies for a derived wrapper.
-def proof_node(name, args, deps):
+def proof_node(name, args, deps, order_deps=()):
     out = f"$(B)/proof/{name}.txt"
     return command(
         name="proof_" + name,
-        deps=[proof_elf, proof_check_targets, *deps],
+        deps=[proof_elf, proof_check_targets, *deps, *order_deps],
         inputs=["$(B)/proof/libstr.elf", "$(S)/dev/proof/node.py", "$(S)/dev/proof/run.py",
                 *PROOF_INPUTS, *[d.outputs[0] for d in deps]],
         outputs=[out],
@@ -590,7 +611,7 @@ def proof_node(name, args, deps):
 shared_proofs = {}
 
 
-def prove_cases(name, spec, func, callees, split=None, setmax=None):
+def prove_cases(name, spec, func, callees, split=None, setmax=None, order_deps=()):
     args = ["--spec", spec, "--func", func]
     if setmax:
         args += ["--setmax", str(setmax)]
@@ -598,9 +619,9 @@ def prove_cases(name, spec, func, callees, split=None, setmax=None):
     if not split:
         # Several bundles point at exactly the same kernel in this ELF. Keep
         # one result per bundle but run each distinct proof command only once.
-        key = (*args, *contract)
+        key = (*args, "--classes", "1", *contract)
         if key not in shared_proofs:
-            shared_proofs[key] = proof_node(name, key, callees)
+            shared_proofs[key] = proof_node(name, key, callees, order_deps)
             return shared_proofs[key]
         original = shared_proofs[key]
         out = f"$(B)/proof/{name}.txt"
@@ -613,7 +634,7 @@ def prove_cases(name, spec, func, callees, split=None, setmax=None):
             descr="CP",
             color="cyan",
         )
-    parts = [proof_node(f"{name}_{i}", [*args, "--classes", str(split), "--align", str(i), *contract], callees)
+    parts = [proof_node(f"{name}_{i}", [*args, "--classes", str(split), "--align", str(i), *contract], callees, order_deps)
              for i in range(split)]
     return proof_node(name, [*args, "--of", *[p.outputs[0] for p in parts]], parts)
 
@@ -626,10 +647,21 @@ for spec in proof_targets.order():
         extended[key] = prove_cases(proof_targets.name(*key), spec, proof_targets.FUNCS[spec][config], callees,
                                     proof_targets.SPLIT.get(key), proof_targets.SETMAX.get(key))
 size_class = {}
+size_class_by_func = {}
 for sname, sfunc, sspec in proof_targets.SIZE_CLASS:
-    size_class[sname] = prove_cases(sname, sspec, sfunc, [])
+    # Order JCC-padded twins after their base kernel so cold runs populate
+    # STR_PROOF_CERT_CACHE once and let the twin hit the K-hash cert directly.
+    twin = size_class_by_func.get(sfunc[4:]) if sfunc.startswith("jcc.") else None
+    size_class[sname] = prove_cases(sname, sspec, sfunc, [], order_deps=[twin] if twin else ())
+    size_class_by_func[sfunc] = size_class[sname]
+substring = {}
+for subname, subfunc, subspec, subdeps in proof_targets.SUBSTRING:
+    substring[subname] = prove_cases(subname, subspec, subfunc, [substring[d] for d in subdeps])
 for spec, func in proof_targets.DERIVED.items():
     callees = [extended[d, c] for d in proof_targets.DERIVED_DEPS[spec] for c in proof_targets.configs(d)]
     extended[spec, "all"] = prove_cases(spec, spec, func, callees, proof_targets.DERIVED_CASES.get(spec))
 group("proof_size_class", *size_class.values())
-group("proof", *extended.values(), *size_class.values())
+group("proof_size_class_ci", *[size_class[sname] for sname, _, _ in proof_targets.SIZE_CLASS_CI])
+group("proof_substring", *substring.values())
+group("proof_ci_incremental", *[size_class[sname] for sname, _, _ in proof_targets.SIZE_CLASS_CI], *substring.values())
+group("proof", *extended.values(), *size_class.values(), *substring.values())

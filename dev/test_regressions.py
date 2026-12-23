@@ -3002,5 +3002,165 @@ class ReplayHostSuiteTest(unittest.TestCase):
         self.assertIn('evex512.strlen_evex512', full_cases['strlen'])
 
 
+class DispatchProofTest(unittest.TestCase):
+    """Unit and soundness checks for dev/proof/dispatch.py and machine.py extensions."""
+
+    def test_smt_udiv_urem_and_machine_div_faults(self):
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import machine as X
+        import smt as S
+
+        # Constant folding for udiv / urem.
+        self.assertEqual(S.udiv(S.const(32, 100), S.const(32, 7)).val, 14)
+        self.assertEqual(S.urem(S.const(32, 100), S.const(32, 7)).val, 2)
+        x = S.var('test_div_x', 32)
+        self.assertIs(S.udiv(x, S.const(32, 1)), x)
+        self.assertEqual(S.urem(x, S.const(32, 1)).val, 0)
+
+        # i_div must record both divide-by-zero and quotient-overflow (#DE) fault obligations.
+        m = X.Machine(None)
+        st = X.State()
+        for r in X.x86.R64:
+            st.gpr[r] = S.const(64, 0)
+        d = S.var('test_div_d', 32)
+        hi = S.var('test_div_hi', 32)
+        lo = S.var('test_div_lo', 32)
+        X.write_reg(st, 'ecx', d)
+        X.write_reg(st, 'edx', hi)
+        X.write_reg(st, 'eax', lo)
+        m.i_div(st, {'offset': 0x100}, [{'kind': 'Register', 'reg': 'ecx', 'size': 32}])
+        msgs = [msg for _, msg, _ in st.requires]
+        self.assertIn('division by zero', msgs)
+        self.assertIn('division quotient overflow', msgs)
+
+    def test_kernel_isa_fail_closed_on_unknown_mnemonic(self):
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import dispatch as D
+
+        class FakeSec:
+            addr = 0x1000
+            size = 16
+
+        class FakeImg:
+            text = FakeSec()
+
+            def decode(self, pc):
+                return {'mnemonic': 'rdrand', 'encoding': 'Legacy', 'gas': 'rdrand %rax', 'ops': [], 'len': 3}
+
+        with self.assertRaises(D.ProofError):
+            D.kernel_isa(FakeImg(), 0x1000)
+
+    def test_dispatch_mutants_refuted(self):
+        elf_path = DEV.parent / '.build/proof/libstr.elf'
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import smt as S
+        z3_cmd = S._find_solver_cmd('z3')
+        if not elf_path.exists() or not z3_cmd or not (Path(z3_cmd[0]).exists() or shutil.which(z3_cmd[0])):
+            self.skipTest('requires .build/proof/libstr.elf and z3')
+        import dispatch as D
+        self.assertEqual(D.run_mutant_checks(elf_path), 4)
+
+
+class CftAndCertCacheTest(unittest.TestCase):
+    """Unit tests for Lean 4 CFT axiom verification and K-hash proof certificate cache."""
+
+    def test_cft_source_clean_and_axiom_gate(self):
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import check_cft
+
+        # Committed dev/proof/cft.lean must be free of `sorry` and custom `axiom`.
+        check_cft.verify_source_clean(DEV / 'proof/cft.lean')
+
+        good_out = '\n'.join(
+            f"'{thm}' depends on axioms: [propext, Classical.choice, Quot.sound]"
+            for thm in check_cft.REQUIRED_THEOREMS
+        )
+        check_cft.verify_axioms(check_cft.parse_axioms(good_out))
+
+        # Reject sorryAx.
+        bad_sorry = good_out.replace('Quot.sound', 'sorryAx, Quot.sound', 1)
+        with self.assertRaises(RuntimeError):
+            check_cft.verify_axioms(check_cft.parse_axioms(bad_sorry))
+
+        # Reject custom axiom.
+        bad_custom = good_out.replace('propext', 'StrCFT.fake_axiom', 1)
+        with self.assertRaises(RuntimeError):
+            check_cft.verify_axioms(check_cft.parse_axioms(bad_custom))
+
+        # Reject missing theorem.
+        missing = '\n'.join(good_out.splitlines()[:-1])
+        with self.assertRaises(RuntimeError):
+            check_cft.verify_axioms(check_cft.parse_axioms(missing))
+
+    def test_cert_cache_roundtrip_and_invalidation(self):
+        proof_dir = str(DEV / 'proof')
+        if proof_dir not in sys.path:
+            sys.path.insert(0, proof_dir)
+        import node
+
+        # Prover digest is deterministic 64-hex SHA-256.
+        d1 = node.prover_digest()
+        self.assertEqual(len(d1), 64)
+        self.assertEqual(d1, node.prover_digest())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = 'a' * 64
+            rows = [{
+                'func': 'copy_no_rep_avx2', 'spec': 'copy_no', 'max': 'induct',
+                'classes': 1, 'align': 0, 'prefix': '', 'setmax': 32,
+                'class_lo': None, 'class_hi': None, 'result': 'proved',
+                'paths': 3, 'obligations': 12, 'seconds': 1.1, 'cert_key': key[:16],
+            }]
+            node.save_cert(tmp, key, rows)
+            # Hit under a JCC twin name sharing the same K-hash key rewrites func and sets cached=True.
+            hit = node.load_cert(
+                tmp, key, spec='copy_no', func='jcc.copy_no_rep_avx2',
+                max_mode='induct', classes=1, aligns=[0], setmax=32, class_lo=None, class_hi=None,
+            )
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[0]['func'], 'jcc.copy_no_rep_avx2')
+            self.assertTrue(hit[0]['cached'])
+
+            # Parameter mismatch (e.g. different spec or classes or class_lo) MUST miss.
+            self.assertIsNone(node.load_cert(
+                tmp, key, spec='copy_of', func='copy_no_rep_avx2',
+                max_mode='induct', classes=1, aligns=[0], setmax=32, class_lo=None, class_hi=None,
+            ))
+            self.assertIsNone(node.load_cert(
+                tmp, key, spec='copy_no', func='copy_no_rep_avx2',
+                max_mode='induct', classes=1, aligns=[0], setmax=32, class_lo=9, class_hi=None,
+            ))
+            # Different cert key MUST miss.
+            self.assertIsNone(node.load_cert(
+                tmp, 'b' * 64, spec='copy_no', func='copy_no_rep_avx2',
+                max_mode='induct', classes=1, aligns=[0], setmax=32, class_lo=None, class_hi=None,
+            ))
+
+        # On a built ELF, verify JCC twins share semantic K-hash and mutated code changes cert_key.
+        elf_path = DEV.parent / '.build/proof/libstr.elf'
+        if elf_path.exists():
+            import dispatch as D
+            import machine as X
+            img = X.Image(str(elf_path))
+            k_base = node.cert_key(img, 'copy_no', 'copy_no_rep_avx2', classes=1, align='0', prover_sha='0' * 64)
+            k_jcc = node.cert_key(img, 'copy_no', 'jcc.copy_no_rep_avx2', classes=1, align='0', prover_sha='0' * 64)
+            self.assertEqual(k_base, k_jcc, 'JCC twin should share semantic K-hash')
+            k_prover = node.cert_key(img, 'copy_no', 'copy_no_rep_avx2', classes=1, align='0', prover_sha='1' * 64)
+            self.assertNotEqual(k_base, k_prover, 'prover edit must invalidate cert_key')
+            # Patch a real non-nop instruction -> cert_key MUST change!
+            addr = img.symbols['copy_no_rep_avx2']
+            mut = D._patch_text(img, addr, b'\x90')
+            k_mut = node.cert_key(mut, 'copy_no', 'copy_no_rep_avx2', classes=1, align='0', prover_sha='0' * 64)
+            self.assertNotEqual(k_base, k_mut, 'code mutation must invalidate cert_key')
+
+
 if __name__ == '__main__':
     unittest.main()

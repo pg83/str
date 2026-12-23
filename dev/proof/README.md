@@ -2,7 +2,10 @@
 
 ```sh
 ./build -j8 prove            # both layers and full AVX-512 hardware replay
-./build -j8 prove_symbolic   # both layers + llvm-objdump x86 diff (CI)
+./build -j8 prove_symbolic   # IR + x86 diff + dispatch SMT + smoke proofs (CI)
+./build -j8 proof_dispatch   # symbolic SMT machine-code proof of dispatch.sk (+ 4 mutants)
+./build proof_cft            # Lean 4 proof of Crochemore-Perrin CFT (dev/proof/cft.lean)
+./build -j8 proof_ci_incremental  # K-hash cached 24 substring + 89 size-class proofs (CI)
 ./build -j8 proof_replay_host  # host-ISA hardware replay using host cc (CI)
 ./build -j8 prove_ir         # compiler proofs
 ./build proof_check_x86      # differential check of dev/x86.py vs llvm-objdump
@@ -10,7 +13,8 @@
 ./build -j8 prove_asm        # machine-code smoke suite and replay
 ./build -j8 proof_mempcpy    # a single extended graph with all its dependencies
 ./build -j8 proof            # all extended graphs, potentially very slow
-python3 dev/proof/report.py --check-smoke  # require all requested alignments
+python3 dev/proof/report.py --check-smoke  # require all smoke alignments
+python3 dev/proof/report.py --summary --check-ci  # verify smoke + CI incremental suite
 python3 dev/proof/report.py --summary
 ```
 
@@ -23,16 +27,45 @@ use `python3 dev/strcc.py . -I dev/configs.sk --prove --solver z3`.
 `prove_symbolic` runs `prove_ir`, links the release archive with `ld.lld`,
 differentially checks every emitted instruction in `.build/proof/libstr.elf`
 and `.build/wasm2o/libstr.o` against independent `llvm-objdump`
-(`proof_check_x86`), checks the proof targets, and runs all cases in
-`targets.SMOKE` through the x86-64 emulator. It also checks the SMT rewrites
-on 3,000 random expressions against Z3. A difference or an undecided query
-fails that check. CI additionally runs `check_x86.py` on `.build/libstr.so`
-and runs `proof_replay_host`, which compiles `oracle.c` with the host C
-compiler and replays `machine.py` against the runner's CPU across every ISA
-tier the runner supports.
+(`proof_check_x86`), checks the proof targets, proves runtime dispatch in SMT
+directly on `.build/proof/libstr.elf` (`proof_dispatch`, with 4 live binary
+mutant checks), and runs all 50 cases in `targets.SMOKE` through the x86-64
+emulator. It also checks the SMT rewrites on 3,000 random expressions against
+Z3. A difference or an undecided query fails that check. CI additionally runs
+`proof_cft` (Lean 4.16.0 verification of `dev/proof/cft.lean`),
+`proof_ci_incremental` (all 24 `memmem`/`strstr` targets plus 89 unbounded
+size-class kernels, cached across runs by K-hash certificates in
+`STR_PROOF_CERT_CACHE`), `check_x86.py` on `.build/libstr.so`, and
+`proof_replay_host`, which compiles `oracle.c` with the host C compiler and
+replays `machine.py` against the runner's CPU across every ISA tier the runner
+supports.
 The machine-code prover requires Z3 and can also use Bitwuzla. The smoke
 cases include bounded checks, individual alignments and unbounded proofs
 by induction. See `targets.py` for the precise scope of each case.
+
+`proof_dispatch` (`dev/proof/dispatch.py`) symbolically executes the linked
+`dispatch.sk` and `dev/configs.sk` machine code (`str_dispatch`, `str_choose`,
+`read_caches`, `str_build_table`, `tikhonov_mode_feat`, `tikhonov_dot`,
+`tikhonov_prefer_evex`, `tikhonov_best_seg`, `tikhonov_solve_regimes`, all 6
+`resolve_*_mode` functions, `core_kind_slow`, and all 6 `*_hybrid` gateways)
+using SCC/RPO DAG state merging over unconstrained symbolic CPUID, `XCR0`, and
+`rdpid` inputs. It proves absence of `#UD` (baseline-only instructions in
+`str_dispatch`, `xgetbv` strictly guarded by `CPUID.01.ECX[27]`, extended CPUID
+leaves guarded by `max_leaf`/`ext_max`, `*_hybrid` gateways installed only when
+Intel hybrid + `RDPID` hold, and independent `.text` decoding of all 223
+reachable kernels), absence of `#DE` division faults and `bsr(0)`, strict ISA
+monotonicity (`ZMM -> AVX512 -> AVX2 -> SSE42`), Skylake-X cached-ZMM policy,
+strict `id < 256` bounds on `str_core_kind[id]`, monotonic cuts
+(`cut[0] <= cut[1]`), and exact interprocedural register preservation.
+
+`proof_cft` (`dev/proof/cft.lean`, checked by `dev/proof/check_cft.py`) formally
+proves the Crochemore-Perrin (1991) Critical Factorization Theorem in pure Lean
+4 core with zero Mathlib dependencies and zero `sorry` (`maximalSuffix_spec`,
+`cft_right`, `cft_periodic_ms_le_p`, `cft_left`, and byte-alphabet
+`cft_u8_complete`, verified against the standard axiom allowlist
+`['Classical.choice', 'Quot.sound', 'propext']`). This closes the sole
+mathematical axiom previously assumed at the `maximal_suffix` boundary in
+`dev/proof/search.py`.
 
 `prove_asm` runs the machine-code checks and compares the emulator with
 the native oracle. `prove` adds `prove_ir` to that suite. Both targets need
@@ -47,24 +80,25 @@ Cases include embedded zeros in binary data, periodic inputs that reach
 the two-way search, and needles or haystacks ending at a guard page.
 
 `proof_check_targets` verifies the symbols, bundle pointers, size-class kernel
-coverage and contract dependencies against `.build/proof/libstr.elf` before the
-extended proofs run. It rejects missing and unused direct dependencies,
-including those of the JCC-padded functions, and fails if any runtime-selectable
+coverage, substring targets, and contract dependencies against
+`.build/proof/libstr.elf` before the extended proofs run. It rejects missing
+and unused direct dependencies, including those of the JCC-padded functions and
+the per-ISA substring call graph, and fails if any runtime-selectable
 size-class kernel in the ELF is omitted from `targets.SIZE_CLASS`. It does not
 invoke a solver. The extended graph has 164 bundle function/configuration pairs,
 all 108 runtime-selectable size-class kernels (`loop`, `ls`, `rep`, `nt`, `nt2`,
 `scan`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr` across every ISA tier and
-JCC-padded twin, runnable standalone via `./build -j8 proof_size_class`), and 12
-derived wrappers. Bundles sharing the exact same ELF symbol, specification,
-bounds and callees reuse one solver result. Inductive machine-code proofs for
-`memmem` and `strstr` (`dev/proof/search.py`) cover all 24 substring targets
-across SSE2, AVX2, EVEX, and EVEX-512 (`strstr_chr`, `maximal_suffix`,
-`two_way_{memmem,strstr}`, `memmem_scan`, `memmem_long`, `strstr_page_scan`,
-`strstr_long`, and `strstr_scan`), with the Crochemore-Perrin Critical
-Factorization Theorem stated at the `maximal_suffix` boundary; 50 inductive
-cases covering every ISA tier, size-class family (`loop`, `ls`, `rep`, `nt`,
-`nt2`, `copy_of`, `copy_ob`, `fill_rep`, `fill_nt`, `cmp_scan`, `chr_scan`), and
-substring kernel class run in `targets.SMOKE` on every CI push.
+JCC-padded twin, runnable standalone via `./build -j8 proof_size_class`), all
+24 substring targets (`proof_substring`, covering SSE2, AVX2, EVEX, and EVEX-512
+for `strstr_chr`, `maximal_suffix`, `two_way_{memmem,strstr}`, `memmem_scan`,
+`memmem_long`, `strstr_page_scan`, `strstr_long`, and `strstr_scan`), and 12
+derived wrappers. Setting `STR_PROOF_CERT_CACHE=dir` enables K-hash certificate
+caching in `node.py`: each certificate is keyed by the SHA-256 of the function's
+position-independent, NOP-invariant semantic machine-code fingerprint
+(`run.proof_key`), proof parameters, callee certificate keys, prover/spec/decoder
+sources, and solver versions, so JCC-padded twins share certificates immediately
+and CI re-proves only modified kernels while checking all 163 CI targets (50
+smoke + 24 substring + 89 unbounded size-class kernels).
 
 Choose an individual target with `./build proof_SPEC_CONFIG` or
 `./build proof_WRAPPER`. For example, `proof_mempcpy` depends on the
@@ -425,7 +459,7 @@ then on, the objects apart and the ranges inside what each allows. A jump
 to an entry (bzero, bcmp) is checked for its arguments.
 `memmem` and `strstr` are proved separately by `dev/proof/search.py` (all 24
 targets across SSE2, AVX2, EVEX, and EVEX-512, with the Crochemore-Perrin
-Critical Factorization Theorem stated at the `maximal_suffix` boundary).
+Critical Factorization Theorem formally proved in Lean 4 in `dev/proof/cft.lean`).
 Mutants (strlcpy's k to n,
 strnlen's answer + 1, strsep without its NUL, strncat's NUL a byte late, strtok_r's token a byte late, bzero with ones,
 strlcat's answer + 1) are refuted in a second each.

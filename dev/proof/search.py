@@ -768,7 +768,9 @@ class TwoWay:
         )
 
     def _cft_right_axiom(self, ms, k, d):
-        """Crochemore-Perrin (1991) Theorem 2.1 (Right-Half Mismatch Shift):
+        """Crochemore-Perrin (1991) Theorem 2.1 (Right-Half Mismatch Shift),
+        formally proved in Lean 4 (`StrCFT.cft_right` / `StrCFT.cft_u8_complete`
+        in dev/proof/cft.lean, zero Mathlib, zero sorry):
         For (ms, p) = max(maximal_suffix(n, l, false), maximal_suffix(n, l, true)),
         for any k in [ms, l) and any shift d in [1, k - ms]:
           either N[k - d] == N[k],
@@ -781,7 +783,9 @@ class TwoWay:
         return S.or_(S.not_(ok_kd), S.eq(self.nbyte(S.sub(k, d)), self.nbyte(k)), witness)
 
     def _cft_left_axiom(self, ms, p_orig, periodic, d):
-        """Crochemore-Perrin (1991) Theorem 2.1 & Lemma 2.3 (Left-Half Mismatch Shift):
+        """Crochemore-Perrin (1991) Theorem 2.1 & Lemma 2.3 (Left-Half Mismatch Shift),
+        formally proved in Lean 4 (`StrCFT.cft_left` / `StrCFT.cft_u8_complete`
+        in dev/proof/cft.lean, zero Mathlib, zero sorry):
         For (ms, p_orig) = max(maximal_suffix(n, l, false), maximal_suffix(n, l, true)):
           - If periodic (n[0..ms-1] == n[p_orig..p_orig+ms-1]): for any 1 <= d < p_orig,
             there exists tc with max(ms, d) <= tc < l such that N[tc - d] != N[tc].
@@ -2383,13 +2387,14 @@ class MemmemLong(MemmemBase):
 
     def contracts(self, img, entry):
         c = {t: self.c_two_way for t in find_targets(img, entry, ('two_way',))}
-        self._init_long_meta(img, entry)
-        if self._pair_join_pc is not None:
-            c[self._pair_join_pc] = self.c_pair_join
-        if self._w_join_pc is not None:
-            c[self._w_join_pc] = self.c_w_join
-        if self._ov_join_pc is not None:
-            c[self._ov_join_pc] = self.c_ov_join
+        if hasattr(self, 'W'):
+            self._init_long_meta(img, entry)
+            if self._pair_join_pc is not None:
+                c[self._pair_join_pc] = self.c_pair_join
+            if self._w_join_pc is not None:
+                c[self._w_join_pc] = self.c_w_join
+            if self._ov_join_pc is not None:
+                c[self._ov_join_pc] = self.c_ov_join
         return c
 
     def _init_long_meta(self, img, entry):
@@ -3359,10 +3364,16 @@ class StrstrPageScan(StrstrBase):
                         stepped.append(r)
         gprs, vecs, ks, disps = written_in_body(info)
         spilled_regs = set()
+        stepped_disps = []
         for j in bj:
             if j['mnemonic'] == 'mov' and j['ops'][0]['kind'] == 'Memory' and j['ops'][0]['mem'].get('base') == 'rsp' \
                     and j['ops'][1]['kind'] == 'Register' and j['ops'][0]['mem'].get('disp', 0) in disps:
-                spilled_regs.add(X.GPR[j['ops'][1]['reg']][0])
+                r = X.GPR[j['ops'][1]['reg']][0]
+                if r in stepped:
+                    spilled_regs.add(r)
+                    d = j['ops'][0]['mem'].get('disp', 0)
+                    if d not in stepped_disps:
+                        stepped_disps.append(d)
         stepped = [r for r in stepped if r not in spilled_regs]
         # Find r_h (stepped reg compared against lim) and r_work (unstepped reg compared in work escalation).
         r_h, r_work = None, None
@@ -3375,7 +3386,7 @@ class StrstrPageScan(StrstrBase):
                     r_h = c1
                 elif c0 not in stepped and c1 not in stepped and r_work is None:
                     r_work = c0 if c1 in ('rax', 'r11') else c1
-        locs = [('stack', d) for d in disps] + [('reg', r) for r in stepped if r != r_h]
+        locs = [('stack', d) for d in stepped_disps] + [('reg', r) for r in stepped if r != r_h]
         if r_h is None or r_work is None or len(locs) != 2:
             raise P.Failure('strstr_page_scan simd: bad regs r_h=%r r_work=%r locs=%r' % (r_h, r_work, locs))
 
@@ -3433,6 +3444,9 @@ class StrstrPageScan(StrstrBase):
             h_off = var(pfx + 'hoff', 64)
             h_ptr = S.add(self.hay, h_off)
             g.gpr[r_h] = h_ptr
+            for d in disps:
+                if ('stack', d) not in (loc_p1, loc_p2):
+                    write_loc(g, ('stack', d), var(pfx + 'slot_%d' % abs(d), 64))
             write_loc(g, loc_p1, S.add(h_ptr, self.i1))
             write_loc(g, loc_p2, S.add(h_ptr, self.i2))
             work = g.gpr[r_work]

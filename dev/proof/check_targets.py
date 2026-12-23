@@ -63,11 +63,23 @@ def check(img):
     if missing_sc := elf_size_class - size_class_syms:
         raise ValueError(f'untracked size-class kernels: {sorted(missing_sc)}')
 
+    sub_by_name = {name: (func, spec) for name, func, spec, _ in targets.SUBSTRING}
+    for name, func, spec, dep_names in targets.SUBSTRING:
+        if func not in img.sizes or spec not in prove.SPECS:
+            raise ValueError(f'unknown substring target {spec}:{func}')
+        called = prove.contract_callees(spec, img, img.symbols[func])
+        supplied_addrs = {img.symbols[sub_by_name[d][0]] for d in dep_names}
+        if missing_sub := called - supplied_addrs:
+            raise ValueError(f'{name}: missing substring deps {[img.names.get(a, hex(a)) for a in missing_sub]}')
+        if unused_sub := supplied_addrs - called:
+            raise ValueError(f'{name}: unused substring deps {[img.names.get(a, hex(a)) for a in unused_sub]}')
+
     for spec, func in targets.DERIVED.items():
         supplied = {(f, d) for d in targets.DERIVED_DEPS[spec] for f in targets.FUNCS[d].values()}
         check_dependencies(spec, set(node.derived_requirements(img, spec, func)), supplied)
     return (f'checked {count} targets, {len(targets.SIZE_CLASS)} size-class kernels, '
-            f'{len(targets.DERIVED)} derived wrappers and {len(targets.SMOKE)} smoke cases')
+            f'{len(targets.SUBSTRING)} substring targets, {len(targets.DERIVED)} derived wrappers '
+            f'and {len(targets.SMOKE)} smoke cases')
 
 
 if __name__ == '__main__':

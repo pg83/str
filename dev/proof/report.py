@@ -24,8 +24,17 @@ def extended():
             yield targets.name(spec, config), func, spec, targets.SPLIT.get((spec, config), 1)
     for name, func, spec in targets.SIZE_CLASS:
         yield name, func, spec, 1
+    for name, func, spec, _ in targets.SUBSTRING:
+        yield name, func, spec, 1
     for spec, func in targets.DERIVED.items():
         yield spec, func, spec, targets.DERIVED_CASES.get(spec, 1)
+
+
+def ci_incremental():
+    for name, func, spec in targets.SIZE_CLASS_CI:
+        yield name, func, spec, 1
+    for name, func, spec, _ in targets.SUBSTRING:
+        yield name, func, spec, 1
 
 
 def smoke_complete(rows, flags):
@@ -49,17 +58,22 @@ def extended_complete(rows, classes):
 
 
 def report(title, out, cases, summary, complete):
-    done, missing = [], []
+    done, missing, cached_n = [], [], 0
     for name, func, spec, expected in cases:
         rows = results(out / (name + '.txt'))
         ok = rows and all((r.get('func'), r.get('spec'), r.get('result')) == (func, spec, 'proved') and not r.get('prefix') for r in rows)
         if ok and complete(rows, expected):
             paths = sum(r['paths'] for r in rows)
             seconds = sum(r['seconds'] for r in rows)
-            done.append(f'{name:26} {func:35} {paths:6} paths {seconds:9.1f} s')
+            is_cached = all(r.get('cached') for r in rows)
+            if is_cached:
+                cached_n += 1
+            tag = ' [cached]' if is_cached else ''
+            done.append(f'{name:28} {func:42} {paths:6} paths {seconds:9.1f} s{tag}')
         else:
-            missing.append(f'{name:26} {func}')
-    print(f'{title} proved {len(done)} of {len(done) + len(missing)}')
+            missing.append(f'{name:28} {func}')
+    cache_note = f' ({cached_n} cached, {len(done) - cached_n} proved)' if cached_n else ''
+    print(f'{title} proved {len(done)} of {len(done) + len(missing)}{cache_note}')
     if not summary:
         for line in done:
             print('  ' + line)
@@ -75,11 +89,15 @@ def main():
     ap.add_argument('--build', type=Path, default=HERE.parent.parent / '.build')
     ap.add_argument('--summary', action='store_true')
     ap.add_argument('--check-smoke', action='store_true', help='report only the smoke suite and fail if it is incomplete')
+    ap.add_argument('--check-ci', action='store_true', help='verify smoke + CI incremental size-class + all 24 substring proofs')
     args = ap.parse_args()
     out = args.build / 'proof'
     ok = report('Smoke', out / 'asm', targets.SMOKE, args.summary, smoke_complete)
     if args.check_smoke:
         raise SystemExit(0 if ok else 1)
+    if args.check_ci:
+        ok_inc = report('CI incremental (size-class + substring)', out, ci_incremental(), args.summary, extended_complete)
+        raise SystemExit(0 if (ok and ok_inc) else 1)
     report('Extended', out, extended(), args.summary, extended_complete)
 
 

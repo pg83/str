@@ -106,6 +106,49 @@ def _size_class_entries():
 
 SIZE_CLASS = _size_class_entries()
 
+# Unbounded (--classes 1) size-class kernels verified incrementally in CI by K-hash
+# certificate cache (89 of 108 kernels: all copy_no/copy_of/copy_ob/fill_large plus
+# cmp_scan/chr_scan up through EVEX; cmp_loop/chr_loop and EVEX512 scan are in full
+# proof_size_class and representative alignment classes in SMOKE).
+_SLOW_CI_SC = frozenset({
+    'cmp_loop_sse2', 'cmp_loop_avx2', 'jcc.cmp_loop_avx2',
+    'cmp_loop_evex', 'jcc.cmp_loop_evex', 'cmp_loop_evex512', 'jcc.cmp_loop_evex512',
+    'cmp_scan_evex512', 'jcc.cmp_scan_evex512',
+    'chr_loop_sse2', 'chr_loop_sse42', 'chr_loop_avx2', 'jcc.chr_loop_avx2',
+    'chr_loop_evex', 'jcc.chr_loop_evex', 'chr_loop_evex512', 'jcc.chr_loop_evex512',
+    'chr_scan_evex512', 'jcc.chr_scan_evex512',
+})
+SIZE_CLASS_CI = tuple(entry for entry in SIZE_CLASS if entry[1] not in _SLOW_CI_SC)
+
+
+def _substring_entries():
+    # All 24 substring targets across SSE2, AVX2, EVEX, and EVEX512 in topological order.
+    # Tuple: (node_name, elf_symbol, spec, dep_node_names).
+    tiers = (('sse2', 'IA4sse2'), ('avx2', 'IA4avx2'), ('evex', 'IA4evex'), ('evex512', 'IA7evex512'))
+    out = [
+        ('sub_strstr_chr', 'strstr_chr', 'strstr_chr', ()),
+        ('sub_maximal_suffix', 'maximal_suffix', 'maximal_suffix', ()),
+        ('sub_two_way_memmem', 'two_way', 'two_way_memmem', ('sub_maximal_suffix',)),
+        ('sub_two_way_strstr', 'two_way', 'two_way_strstr', ('sub_maximal_suffix',)),
+    ]
+    for tier, tag in tiers:
+        out.append((f'sub_strstr_page_scan_{tier}', f'_SKN6strstr16strstr_page_scan{tag}EEPKhPKhmmm', 'strstr_page_scan', ()))
+    for tier, tag in tiers:
+        out.append((f'sub_memmem_long_{tier}', f'_SKN6strstr11memmem_long{tag}EEPKhmPKhm', 'memmem_long', ('sub_two_way_memmem',)))
+    for tier, _ in tiers:
+        out.append((f'sub_memmem_scan_{tier}', f'memmem_scan_{tier}', 'memmem_scan', (f'sub_memmem_long_{tier}',)))
+    for tier, tag in tiers:
+        out.append((
+            f'sub_strstr_long_{tier}', f'_SKN6strstr11strstr_long{tag}EEPKhPKh', 'strstr_long',
+            ('sub_two_way_strstr', f'sub_strstr_page_scan_{tier}', f'sub_memmem_scan_{tier}'),
+        ))
+    for tier, _ in tiers:
+        out.append((f'sub_strstr_scan_{tier}', f'strstr_scan_{tier}', 'strstr_scan', ('sub_strstr_chr', f'sub_strstr_long_{tier}')))
+    return tuple(out)
+
+
+SUBSTRING = _substring_entries()
+
 KERNEL_LO = {
     'copy_no_loop_sse2': 9,
     'copy_no_loop_avx2': 9,
