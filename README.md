@@ -11,7 +11,7 @@ Correctness is formally proved on the linked x86-64 ELF itself: Bitwuzla and Z3 
 
 ## Benchmarks vs. glibc 2.43
 
-Measured across **58 x86-64 CPUs (31 microarchitectures)** under active L3/SMT background load with mandatory read-after-write ([interactive fleet explorer](https://view.homelab.cam/view/db1f5e17dbf3f813d81e5b31734c4f954e51b0272322082dc06abc632f14c2d2/)).
+Measured across **58 x86-64 CPUs (31 microarchitectures)** under active L3/SMT background load with mandatory read-after-write: [interactive fleet explorer](https://view.homelab.cam/view/db1f5e17dbf3f813d81e5b31734c4f954e51b0272322082dc06abc632f14c2d2/) and independent [ClickHouse libcBench](https://libcbench.clickhouse.com/) (we are not #1 there because the measurement methodology differs; see [`doc/benchmarking.md`](doc/benchmarking.md)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-58cpu-dark.svg">
