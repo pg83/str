@@ -30,11 +30,19 @@ def extended():
         yield spec, func, spec, targets.DERIVED_CASES.get(spec, 1)
 
 
-def ci_incremental():
+def size_class_ci():
     for name, func, spec in targets.SIZE_CLASS_CI:
         yield name, func, spec, 1
+
+
+def substring_all():
     for name, func, spec, _ in targets.SUBSTRING:
         yield name, func, spec, 1
+
+
+def ci_incremental():
+    yield from size_class_ci()
+    yield from substring_all()
 
 
 def smoke_complete(rows, flags):
@@ -89,9 +97,20 @@ def main():
     ap.add_argument('--build', type=Path, default=HERE.parent.parent / '.build')
     ap.add_argument('--summary', action='store_true')
     ap.add_argument('--check-smoke', action='store_true', help='report only the smoke suite and fail if it is incomplete')
+    ap.add_argument('--check-sc', action='store_true', help='verify CI incremental size-class proofs')
+    ap.add_argument('--check-substring', action='store_true', help='verify all 24 memmem/strstr substring proofs')
     ap.add_argument('--check-ci', action='store_true', help='verify smoke + CI incremental size-class + all 24 substring proofs')
     args = ap.parse_args()
     out = args.build / 'proof'
+    if args.check_sc or args.check_substring:
+        ok = True
+        if args.check_smoke:
+            ok = report('Smoke', out / 'asm', targets.SMOKE, args.summary, smoke_complete) and ok
+        if args.check_sc:
+            ok = report('CI incremental size-class', out, size_class_ci(), args.summary, extended_complete) and ok
+        if args.check_substring:
+            ok = report('Substring (memmem/strstr)', out, substring_all(), args.summary, extended_complete) and ok
+        raise SystemExit(0 if ok else 1)
     ok = report('Smoke', out / 'asm', targets.SMOKE, args.summary, smoke_complete)
     if args.check_smoke:
         raise SystemExit(0 if ok else 1)

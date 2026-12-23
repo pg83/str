@@ -585,6 +585,7 @@ prove_asm_nodes = [
 ]
 
 # Symbolic execution does not require the target ISA or the lab sysroot.
+group("proof_smoke", *prove_asm_nodes)
 asm_symbolic = [proof_elf, proof_check_x86, proof_check_targets, proof_check_smt, proof_dispatch, *prove_asm_nodes]
 group("prove_symbolic", prove_ir, *asm_symbolic)
 asm_checks = [*asm_symbolic, proof_oracle, proof_replay]

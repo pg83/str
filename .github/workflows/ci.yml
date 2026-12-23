@@ -7,14 +7,18 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build
+    name: Build & tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,27 +39,30 @@ jobs:
           ./build -j"$(nproc)" configs_check
           python3 dev/lab/check_dispatch.py
 
+      - name: Reports
+        if: always()
+        run: |
+          cat .build/post/report.txt
+          cat .build/wasm2o/report.txt
+
+  verify-core:
+    name: Verify IR, dispatch, Lean CFT & replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Cache Lean 4 toolchain
-        id: lean-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .build/lean-tool/lean-4.16.0-linux
           key: lean-4.16.0-linux-cdd31f10
 
-      - name: Cache K-hash proof certificates
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: .build/proof-certs
-          key: proof-certs-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-${{ github.run_id }}
-          restore-keys: |
-            proof-certs-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-
-
-      - name: Verify the IR, dispatch, Lean 4 CFT, and linked x86-64 code
+      - name: Install provers and verify IR, dispatch, Lean 4 CFT, x86 diff & replay
         run: |
-          if ! command -v ld.lld || ! command -v llvm-objdump || ! command -v z3; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends lld llvm z3 zstd
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld llvm z3 zstd
           curl --fail --location --retry 3 --silent --show-error \
             https://github.com/bitwuzla/bitwuzla/releases/download/0.9.1/Bitwuzla-Linux-x86_64-static.zip \
             -o "$RUNNER_TEMP/bitwuzla.zip"
@@ -74,19 +81,75 @@ jobs:
           z3 --version
           .build/lean-tool/lean-4.16.0-linux/bin/lean --version
           llvm-objdump --version | head -n 1
-          mkdir -p .build/proof-certs
           PROVE_LEAN="$PWD/.build/lean-tool/lean-4.16.0-linux/bin/lean" \
-            STR_PROOF_CERT_CACHE="$PWD/.build/proof-certs" \
             PATH="$RUNNER_TEMP:$PATH" \
-            ./build -j"$(nproc)" prove_symbolic proof_cft proof_ci_incremental proof_replay_host
+            ./build -j"$(nproc)" libstr_so prove_ir proof_check_x86 proof_check_targets \
+              proof_check_smt proof_dispatch proof_cft proof_replay_host
           python3 dev/proof/check_x86.py .build/libstr.so
           head -n 1 .build/proof/ir_report.txt
           cat .build/proof/check_x86.txt .build/proof/targets.txt .build/proof/check_smt.txt \
               .build/proof/dispatch.txt .build/proof/cft.txt .build/proof/replay_host.txt
-          python3 dev/proof/report.py --summary --check-ci
 
-      - name: Reports
-        if: always()
+  verify-smoke-sc:
+    name: Verify smoke & size-class machine code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache K-hash proof certificates (smoke + size-class)
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .build/proof-certs
+          key: proof-certs-smoke-sc-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-${{ github.run_id }}
+          restore-keys: |
+            proof-certs-smoke-sc-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-
+
+      - name: Install provers and verify smoke + incremental size-class proofs
         run: |
-          cat .build/post/report.txt
-          cat .build/wasm2o/report.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld z3
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/bitwuzla/bitwuzla/releases/download/0.9.1/Bitwuzla-Linux-x86_64-static.zip \
+            -o "$RUNNER_TEMP/bitwuzla.zip"
+          echo "057f1546ae2068df57beb178f3eeab1678f0e5f0c378787a05b7bb294617c9c6  $RUNNER_TEMP/bitwuzla.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/bitwuzla.zip" '*/bin/bitwuzla' > "$RUNNER_TEMP/bitwuzla"
+          chmod +x "$RUNNER_TEMP/bitwuzla"
+          mkdir -p .build/proof-certs
+          STR_PROOF_CERT_CACHE="$PWD/.build/proof-certs" \
+            PATH="$RUNNER_TEMP:$PATH" \
+            ./build -j"$(nproc)" proof_smoke proof_size_class_ci
+          python3 dev/proof/report.py --summary --check-smoke --check-sc
+
+  verify-substring:
+    name: Verify memmem & strstr machine code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache K-hash proof certificates (substring)
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .build/proof-certs
+          key: proof-certs-substring-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-${{ github.run_id }}
+          restore-keys: |
+            proof-certs-substring-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-
+
+      - name: Install provers and verify all 24 memmem/strstr inductive proofs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld z3
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/bitwuzla/bitwuzla/releases/download/0.9.1/Bitwuzla-Linux-x86_64-static.zip \
+            -o "$RUNNER_TEMP/bitwuzla.zip"
+          echo "057f1546ae2068df57beb178f3eeab1678f0e5f0c378787a05b7bb294617c9c6  $RUNNER_TEMP/bitwuzla.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/bitwuzla.zip" '*/bin/bitwuzla' > "$RUNNER_TEMP/bitwuzla"
+          chmod +x "$RUNNER_TEMP/bitwuzla"
+          mkdir -p .build/proof-certs
+          STR_PROOF_CERT_CACHE="$PWD/.build/proof-certs" \
+            PATH="$RUNNER_TEMP:$PATH" \
+            ./build -j"$(nproc)" proof_substring
+          python3 dev/proof/report.py --summary --check-substring
