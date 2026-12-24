@@ -7,25 +7,31 @@
 
 The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
 
-glibc was faster than every other library in the initial benchmarks. But its x86-64 string routines take up about a megabyte of handwritten assembly under the LGPL (unacceptable for static linking with most of open source). All 26 routines in `str` fit in about 120 KiB of [`.sk`](doc/language.md), a small language designed for writing SIMD code.
+glibc was faster than every other library in the initial benchmarks. But its LGPL terms were a poor fit for the statically linked musl builds that started this whole project. And its x86-64 string routines alone take up about a megabyte of handwritten assembly.
 
-Мы начали с clang + intrinsics, но Getting Clang to emit exactly the instructions you want is tricky, especially when the obvious way to write the code in C has undefined behavior. So `str` comes with its own [optimizing compiler](dev/opt/). It's written in pure Python and emits ELF directly. Python 3 is all you need to build `libstr.a`.
+The first attempt at `str` used Clang and C intrinsics. Even with intrinsics, getting Clang to emit exactly the instructions you want is tricky. Sometimes the obvious way to write the code in C has undefined behavior.
 
-Владение компилятором открывает кучу возможностей для оптимизации. Например, One advantage of compiling the whole library at once is that by the time the compiler gets to `strcat`, it knows exactly which registers `strlen` clobbers. That saves some of the usual SysV ABI overhead on internal calls. The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
+So `str` got its own little SIMD language, [`.sk`](doc/language.md), and an [optimizing compiler](dev/opt/) written in pure Python. All 26 routines fit in about 120 KiB of `.sk`. The compiler emits ELF directly, so Python 3 is all you need to build `libstr.a`.
 
-В процессе разработки случилось какое-то количество багов, и я решил, что для прода это недостаточно хорошо. Поэтому мы доказали несколько важных свойство сгенеренного кода! That's why `str` uses Bitwuzla and Z3 to check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
+One nice thing about writing your own compiler is that you get to decide how functions call each other. Take the call to `strlen` in `strcat`. The compiler knows exactly which registers `strlen` clobbers, so `strcat` can skip some of the bookkeeping the SysV ABI would normally require.
+
+The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
+
+A few bugs turned up during development. Before trusting `str` in production, it seemed worth proving a few things about the code. And since the compiler can have bugs too, `str` uses Bitwuzla and Z3 to check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
 
 - The loops for `memcpy`, `memmove`, `memset`, `memcmp` and `memchr` and the search kernels for `memmem` and `strstr` meet their specifications for arbitrary buffer lengths. They never read into an unmapped page or write outside the destination buffer. This includes overlapping moves, `rep` and non-temporal stores (`nt`, `nt2`).
 - The [Lean 4 proof](dev/proof/cft.lean) of the Critical Factorization Theorem behind Two-Way substring search covers all byte strings and uses no `sorry`.
 - For any values of `CPUID`, `XCR0` and `rdpid`, the dispatcher can't trigger an invalid opcode exception (`#UD`), divide by zero or read out of bounds.
 
-Бибилиотека устроена довольно просто - это короткие точки входа для inline обработки коротких входов, и fine tuned ядра для больших входов. glibc хардкодит пороги для таких ядер, а мы сделали лучше!
+The library itself is pretty simple. The entry points handle short inputs inline. For larger inputs, each function has a handful of carefully tuned kernels to choose from. The interesting part is deciding which kernel to use and when to switch.
 
-`str` has no per-CPU tuning table. It uses a [linear model with Tikhonov regularization](doc/dispatch-ml.md) trained on measurements from 58 x86-64 CPUs (31 microarchitectures, from Westmere to Zen 5 and Granite Rapids). At startup the dispatcher вычисляет несколько факторов `CPUID` to find out which instructions are available, how big L1, L2 and L3 are, and how much L3 each thread gets. Дальше регрессор ранжирует ядра и пороги для конкретной машины, и выбирает наилучшие.
+glibc uses handwritten rules to set those thresholds. `str` learns them from benchmarks on 58 x86-64 CPUs covering 31 microarchitectures, from Westmere to Zen 5 and Granite Rapids.
 
-Мы гарантируем, что модель не переобучается, и умеет обобщать новые CPU. Для этого мы считаем, насколько плохо бы мы работали на конкретном CPU, если выбросить его из обучения, по всем ядрам для обучения.
+At startup, the dispatcher uses `CPUID` to find out which instructions are available, how big the L1, L2 and L3 caches are and how much L3 each thread gets. A [linear model with Tikhonov regularization](doc/dispatch-ml.md) uses that information to rank the kernels by buffer size. The dispatcher picks the kernels and the thresholds for that machine. There's no per-CPU tuning table to maintain.
 
-Еще одна наша крутая штука - мы имеем разный набор ядер для P/E cores, в отличие от glibc. On hybrid Intel CPUs, glibc keeps the implementation it chose at startup. `str` builds separate tables for P-cores and E-cores and uses `rdpid` to choose between them as the thread moves around. The difference shows up most clearly on the E-cores in the chart below.
+To see how well the model handles an unfamiliar CPU, leave it out of training. How much slower would the library be on that machine than if it always picked the fastest kernel? The training script runs this experiment for every CPU in turn.
+
+On hybrid Intel CPUs, the best kernel can change simply because the scheduler moved your thread. glibc sticks with the implementation it chose at startup. `str` builds separate tables for P-cores and E-cores and uses `rdpid` to pick the right one as the thread moves around. The difference is easiest to see on the E-cores in the chart below.
 
 ## Benchmarks vs. glibc 2.43
 
