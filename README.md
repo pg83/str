@@ -1,5 +1,3 @@
-# str
-
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![dependencies: 0](https://img.shields.io/badge/dependencies-0-2ea44f)
