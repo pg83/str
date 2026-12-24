@@ -16,9 +16,7 @@
 - Parts of `str` have [formal correctness proofs](dev/proof/README.md) using Lean 4, Z3 and Bitwuzla.
 - Did I mention it's faster than the alternatives?!
 
-The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
-
-You can try musl and `str` together in [ix](https://github.com/pg83/ix), a statically linked Linux distribution by the same author.
+The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%. You can try musl and `str` together in [ix](https://github.com/pg83/ix), a statically linked Linux distribution by the same author, BTW.
 
 glibc was faster than every other library in the initial benchmarks. But its LGPL terms were a poor fit for the statically linked musl builds that started this whole project. And its x86-64 string routines alone take up about a megabyte of handwritten assembly.
 
