@@ -1,4 +1,4 @@
-# A 4 KB Linear Model in `.rodata`: Tikhonov Dispatch Across 32 Microarchitectures
+# A 4 KB Linear Model in `.rodata`: Tikhonov Dispatch Across 31 Microarchitectures
 
 Writing fast SIMD kernels is only half the problem. Picking the **right** kernel on a given x86-64 CPU is where naive `if (has_avx512)` libraries quietly lose 20–50% of their performance:
 
@@ -7,7 +7,7 @@ Writing fast SIMD kernels is only half the problem. Picking the **right** kernel
 - **Non-temporal (`vmovntdq`) thresholds:** Switching to NT stores 1–2 power-of-two classes too early (while the working set still fits in L3) costs up to +40%; switching too late leaves +30% on the table.
 - **Virtualization (`HV=1`):** Cloud VMs (Azure, KVM) expose different L3 topology and memory-controller behavior than bare metal.
 
-Instead of maintaining a brittle tree of hand-tuned `if (family == 6 && model == 0x97)` special cases, `str` learns a **compact `i16` Tikhonov-regularized linear model** from our 56-CPU fleet, embeds **~4.3 KiB of integer weights in `.rodata`**, and solves the exact dispatch table at process startup in microseconds with zero floating-point arithmetic.
+Instead of maintaining a brittle tree of hand-tuned `if (family == 6 && model == 0x97)` special cases, `str` learns a **compact `i16` Tikhonov-regularized linear model** from our 58-CPU fleet, embeds **~4.3 KiB of integer weights in `.rodata`**, and solves the exact dispatch table at process startup in microseconds with zero floating-point arithmetic.
 
 ## Hardware Features and the Intel `CPUID.04` `l3_sharing` Bug
 
@@ -44,11 +44,11 @@ Capping `l3_sharing` via `CPUID.1F` / `CPUID.0B` (`intel_pkg_threads()` in [`dis
 For each of the 6 large-buffer families (`copy_no`, `copy_of`, `copy_ob`, `fill`, `cmp`, `chr`), the library maintains a **3-regime table** in `str_table`: three kernel pointers `fns[0..2]` and two byte-length cutoffs `cuts[0..1]` (`n <= cuts[0]`, `n <= cuts[1]`, `n > cuts[1]`).
 
 ### Training Time (`dev/rules.py`)
-1. From the 56-CPU fleet WLS estimates, we form legal-only relative log-time cost targets (re-zeroed over ISA-legal kernels per host and capped at `+20%` per cell) for every legal mode (`loop`, `ls`, `rep`, `nt`, `nt2`, `scan`, and AVX-512-gated `w512`/`w256` vs non-AVX-512 `w_lo` for `chr`) at every size class `k = 9..23`. Observations use random-effects WLS weights `w = tau^2 / (se^2 + tau^2)` (`tau = 0.05`) so low-SE multi-run VMs do not outweigh bare-metal desktop and workstation CPUs.
+1. From the 58-CPU fleet WLS estimates, we form legal-only relative log-time cost targets (re-zeroed over ISA-legal kernels per host and capped at `+20%` per cell) for every legal mode (`loop`, `ls`, `rep`, `nt`, `nt2`, `scan`, and AVX-512-gated `w512`/`w256` vs non-AVX-512 `w_lo` for `chr`) at every size class `k = 9..23`. Observations use random-effects WLS weights `w = tau^2 / (se^2 + tau^2)` (`tau = 0.05`) so low-SE multi-run VMs do not outweigh bare-metal desktop and workstation CPUs.
 2. Rather than fitting one over-parameterized model across both vendors (where shared features like `HV` leak AMD VM `fill_nt` penalties onto Intel VMs), we fit **three compact Tikhonov-regularized linear models** per mode:
    - **Intel (`38` features):** intercept + 5 Intel bits (`ERMS`, `FSRM`, `FSRS`, `L3_INCL`, `ECORE`) + 10 L2/L3 cache/size regime features (`k <= 11`, `l2`, `l3_share`, total `l3` thresholds, and clamped distances `k - l2`, `k - l3_share`) + 20 bit-by-regime interactions + 2 L1d cache boundary features (`k >= l1 - 1`, `k >= l1`).
    - **AMD (`32` features):** intercept + 3 AMD bits (`ERMS`, `ZEN5`, `HV`) + the same 10 L2/L3 cache/size features + 15 bit-by-regime interactions + 2 L1d boundary features + `ZEN5 * (k >= l1 - 1)`. On non-NT modes, `HV` main and L1/L2 interactions are structurally frozen to zero (keeping `HV` active only on `nt`/`nt2` and L3-tail terms), and `ZEN5` non-NT features use lighter regularization (`alpha = 2.0`) so Zen 5 does not shrink toward Zen 3/4.
-   - **Generic (`38` features):** vendor-blind fallback trained on all 56 CPUs with `AMD`/`INTEL`/`ZEN5`/`HV` stripped, used at runtime if an unknown future x86-64 vendor appears.
+   - **Generic (`38` features):** vendor-blind fallback trained on all 58 CPUs with `AMD`/`INTEL`/`ZEN5`/`HV` stripped, used at runtime if an unknown future x86-64 vendor appears.
    A separate **11-feature EVEX 256b vs 512b width selector** (`alpha_evex = 0.5`) picks `evex` vs `evex512`. Ridge regularization uses `alpha_mode = 8.0` on base features, `2.0` on L3-tail and Zen 5 non-NT features, and `3.0` on `nt`/`nt2`.
 3. To avoid noisy thrashing between modes at adjacent size classes, each regime transition pays a complexity penalty `seg_pen`, **automatically chosen per `(family, vendor)` branch by leave-one-architecture-out cross-validation (LOAO-CV)**.
 4. Mode regressions are trained only on physically legal `(mode, k)` cells, matching the exact runtime guardrails:
@@ -105,13 +105,13 @@ inline is_ecore_now() -> bool:
 - **Lock-free & migration-safe:** `str_core_kind[256]` is a lazily populated byte cache (`0 = unknown`, `1 = P-core`, `2 = E-core`). `core_kind_slow()` re-checks `rdpid()` after `cpuid(0x1a)` so a thread migrated mid-probe never poisons another core's slot, and a benign concurrent store writes the exact same immutable hardware constant.
 - **Fast path:** **12 instructions, 0 `push`/`pop`**, amortized over `>= 4 KiB` buffers (~0.1% overhead).
 
-## Generalization Proof: Leave-One-Architecture-Out CV (56 CPUs / 32 Archs)
+## Generalization Proof: Leave-One-Architecture-Out CV (58 CPUs / 31 Archs)
 
 To prove the model is not memorizing our fleet, we hold out **every machine sharing the same `(vendor, family, model)` microarchitecture** from training, refit the entire Tikhonov model from scratch, and evaluate regret against the held-out machine's WLS oracle:
 
-**Overall LOAO-CV across 56 hosts / 32 microarchitectures (121 validated runs, 5-mode `copy_no`, 2-mode `copy_ob`, 2-mode `cmp`, and 4-mode `chr`):**
-- **Scalar slots (`<= 512B` + derived):** mean regret **`0.56%`**
-- **Large size classes (`k = 9..23`):** mean raw regret **`1.46%`** (`Intel 1.25%`, `AMD 1.85%`), raw max **`3.84%`** (`Ryzen 9 9950X3D`, dominated by `~2.4%` multi-candidate winner's-curse SE floor on PBO desktop runs), **`12`** held-out cells `> 30%` across 5,040 cells. Under strict nested LOAO-CV, mean mode-selection regret is **`1.00%`** (max **`2.11%`** on `E5-2650 v2`, every AMD CPU `<= 1.81%`), and held-out class dispatch beats `glibc 2.43` by **`-3.59%`** (**`55/56`** unseen CPUs faster).
-- **Unknown-vendor fallback (`Generic`):** mean LOAO regret **`2.36%`** across all 56 hosts.
+**Overall LOAO-CV across 58 hosts / 31 microarchitectures (131 validated runs, 5-mode `copy_no`, 2-mode `copy_ob`, 2-mode `cmp`, and 4-mode `chr`):**
+- **Scalar slots (`<= 512B` + derived):** mean regret **`0.67%`**
+- **Large size classes (`k = 9..23`):** mean raw regret **`1.68%`** (`Intel 1.37%`, `AMD 2.30%`), mean legal-only regret **`1.62%`**, mean mode-selection regret **`1.17%`** (`Intel 1.02%`, `AMD 1.48%`), and mean `z > 2` significant regret **`1.24%`**, with **`26`** held-out cells `> 30%` across 5,220 cells. The worst held-out host is `AMD EPYC 9v45 (VM)` (`raw 5.07%`, `mode 4.14%`), the sole virtualized Zen 5 (`ZEN5 + HV`) architecture in the fleet; across all 39 Intel hosts, max mode regret is **`2.21%`** (`Core i9-11900K`) and max raw regret is **`3.08%`** (`Xeon W-2123`).
+- **Unknown-vendor fallback (`Generic`):** mean LOAO regret **`2.14%`** across all 58 hosts.
 
 Even 15-year-old Westmere/Sandy Bridge/Ivy Bridge and recent Emerald/Granite Rapids, Arrow Lake, and Zen 4/Zen 5 generalize directly from hardware facts, without a single hardcoded CPU model check.

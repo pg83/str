@@ -136,7 +136,7 @@ strlen_evex512:
 
 ## Prior work
 
-TL;DR: we are faster than all of these on our hardware fleet.
+In our measurements, the other libraries below were slower than glibc, so we report numerical comparisons only against glibc.
 
 - [glibc (`sysdeps/x86_64/multiarch`)](https://sourceware.org/git/?p=glibc.git;a=tree;f=sysdeps/x86_64/multiarch): the reference hand-written x86-64 assembly suite with IFUNC dispatch, and our primary benchmark baseline.
 - [FreeBSD libc (`lib/libc/amd64/string`)](https://github.com/freebsd/freebsd-src/tree/main/lib/libc/amd64/string): BSD-licensed x86-64 SIMD string implementations using IFUNC dispatch.
