@@ -13,6 +13,7 @@
 - It runs on Linux, FreeBSD and other x86-64 System V ELF targets.
 - A [machine learning model](doc/dispatch-ml.md) tunes `str` at startup, even on CPUs it hasn't seen before.
 - Parts of `str` have [formal correctness proofs](dev/proof/README.md) using Lean 4, Z3 and Bitwuzla.
+- Did I mention что она быстрее альтернатив?!
 
 To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
 
