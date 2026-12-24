@@ -18,8 +18,6 @@
 - Parts of `str` have [formal correctness proofs](dev/proof/README.md) using Lean 4, Z3 and Bitwuzla.
 - Did I mention it's faster than the alternatives?!
 
-To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
-
 The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
 
 You can try musl and `str` together in [ix](https://github.com/pg83/ix), a statically linked Linux distribution by the same author.
