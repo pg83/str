@@ -7,7 +7,7 @@
 
 The whole library fits in a single `libstr.a`, has no dependencies and makes no system calls. It works on Linux, FreeBSD and other x86-64 System V ELF targets. To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
 
-The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
+The project started with a search for faster `mem*` and `str*` routines for musl (BTW, my own statically linked linux with musl and str - https://github.com/pg83/ix). It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
 
 glibc was faster than every other library in the initial benchmarks. But its LGPL terms were a poor fit for the statically linked musl builds that started this whole project. And its x86-64 string routines alone take up about a megabyte of handwritten assembly.
 
