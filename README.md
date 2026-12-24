@@ -5,7 +5,7 @@
 
 `str` is a standalone x86-64 string and memory library covering 26 libc routines (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strcat`, `strcmp`, `strspn`, `strcspn`, plus 14 derived functions including `memmem` and `strstr`). It builds into a single `libstr.a` with zero dependencies and zero syscalls (Linux, FreeBSD, or any x86-64 SysV ELF target), or drops into unmodified binaries via `LD_PRELOAD` (`libstr.so`).
 
-I started this because I needed fast `mem*`/`str*` routines for my own musl builds. Sounds dull until you look at a profile: ordinary programs spend 5-10% of their time copying, scanning, and zeroing memory, and slow stubs can blow that up to 30%+. glibc is fast, but it is LGPL and ~1 MiB of hand-written assembly; everything else I measured was slower than glibc. So things escalated.
+I started this because I needed fast `mem*`/`str*` routines for my own musl builds. Sounds dull until you look at a profile: ordinary programs spend 5-10% of their time copying, scanning, and zeroing memory, and slow stubs can blow that up to 30%+. glibc is fast, but it is LGPL and ~1 MiB of hand-written assembly; everything else I measured was slower than glibc. So str was born.
 
 Fighting clang, C's UB, and SysV ABI overhead got old fast, so I wrote a small SIMD DSL (`.sk`) and a pure-Python optimizing compiler (`dev/opt/`) straight to ELF. Building `libstr.a` takes Python 3 alone (no `cc`, `as`, `ld`, or LLVM), and all 26 routines fit in ~120 KiB of `.sk`. Internal calls ignore SysV ABI completely: the compiler tracks exact register clobbers across the call graph, parks AVX-512 in `ymm16..31`/`zmm16..31` so `vzeroupper` never gets emitted, and makes a tail call a compile error if it cannot lower to a bare `jmp`.
 
