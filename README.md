@@ -16,6 +16,18 @@
 - Parts of `str` have [formal correctness proofs](dev/proof/README.md) using Lean 4, Z3 and Bitwuzla.
 - Did I mention it's faster than the alternatives?!
 
+## Benchmarks vs. glibc 2.43
+
+Measured across **58 x86-64 CPUs (31 microarchitectures)** under active L3/SMT background load with mandatory read-after-write: [interactive fleet explorer](https://view.homelab.cam/view/db1f5e17dbf3f813d81e5b31734c4f954e51b0272322082dc06abc632f14c2d2/) and independent [ClickHouse libcBench](https://libcbench.clickhouse.com/) (we are not #1 there because the measurement methodology differs; see [`doc/benchmarking.md`](doc/benchmarking.md)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-58cpu-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-58cpu-light.svg">
+  <img alt="str vs. glibc 2.43 across 58 x86-64 CPUs" src="doc/fleet-58cpu-light.svg">
+</picture>
+
+## How it works
+
 The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%. You can try musl and `str` together in [ix](https://github.com/pg83/ix), a statically linked Linux distribution by the same author, BTW.
 
 glibc was faster than every other library in the initial benchmarks. But its LGPL terms were a poor fit for the statically linked musl builds that started this whole project. And its x86-64 string routines alone take up about a megabyte of handwritten assembly.
@@ -47,17 +59,7 @@ At startup, the dispatcher uses `CPUID` to find out which instructions are avail
 
 To see how well the model handles an unfamiliar CPU, leave it out of training. How much slower would the library be on that machine than if it always picked the fastest kernel? The training script runs this experiment for every CPU in turn.
 
-On hybrid Intel CPUs, the best kernel can change simply because the scheduler moved your thread. glibc sticks with the implementation it chose at startup. `str` builds separate tables for P-cores and E-cores and uses `rdpid` to pick the right one as the thread moves around. The difference is easiest to see on the E-cores in the chart below.
-
-## Benchmarks vs. glibc 2.43
-
-Measured across **58 x86-64 CPUs (31 microarchitectures)** under active L3/SMT background load with mandatory read-after-write: [interactive fleet explorer](https://view.homelab.cam/view/db1f5e17dbf3f813d81e5b31734c4f954e51b0272322082dc06abc632f14c2d2/) and independent [ClickHouse libcBench](https://libcbench.clickhouse.com/) (we are not #1 there because the measurement methodology differs; see [`doc/benchmarking.md`](doc/benchmarking.md)).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="doc/fleet-58cpu-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="doc/fleet-58cpu-light.svg">
-  <img alt="str vs. glibc 2.43 across 58 x86-64 CPUs" src="doc/fleet-58cpu-light.svg">
-</picture>
+On hybrid Intel CPUs, the best kernel can change simply because the scheduler moved your thread. glibc sticks with the implementation it chose at startup. `str` builds separate tables for P-cores and E-cores and uses `rdpid` to pick the right one as the thread moves around. The difference is easiest to see on the E-cores in the chart above.
 
 ## Build and try
 
