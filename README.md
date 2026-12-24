@@ -15,9 +15,12 @@ The first attempt at `str` used Clang and C intrinsics. Even with intrinsics, ge
 
 So `str` got its own little SIMD language, [`.sk`](doc/language.md), and an [optimizing compiler](dev/opt/) written in pure Python. All 26 routines fit in about 120 KiB of `.sk`. The compiler emits ELF directly, so Python 3 is all you need to build `libstr.a`.
 
-One nice thing about writing your own compiler is that you get to decide how functions call each other. Take the call to `strlen` in `strcat`. The compiler knows exactly which registers `strlen` clobbers, so `strcat` can skip some of the bookkeeping the SysV ABI would normally require.
+Примеры оптимизаций, которые невозможны в clang, но возможны в SK:
+ - functions call each other. Take the call to `strlen` in `strcat`. The compiler knows exactly which registers `strlen` clobbers, so `strcat` can skip some of the bookkeeping the SysV ABI would normally require.
 
-The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
+ - The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. clang вставляет его по делу и без дела.
+
+ - A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
 
 A few bugs turned up during development. Before trusting `str` in production, it seemed worth proving a few things about the code. And since the compiler can have bugs too, `str` uses Bitwuzla and Z3 to check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
 
