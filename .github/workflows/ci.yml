@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - README.md
   workflow_dispatch:
 
 concurrency:
@@ -54,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache Lean 4 toolchain
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/lean-tool/lean-4.16.0-linux
           key: lean-4.16.0-linux-cdd31f10
@@ -99,7 +101,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache K-hash proof certificates (smoke + size-class)
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/proof-certs
           key: proof-certs-smoke-sc-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-${{ github.run_id }}
@@ -131,7 +133,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache K-hash proof certificates (substring)
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/proof-certs
           key: proof-certs-substring-v1-${{ hashFiles('dev/proof/*.py', 'dev/x86.py', 'dev/elf.py') }}-${{ github.run_id }}
