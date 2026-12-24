@@ -3,26 +3,27 @@
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`str` implements [26 libc string and memory functions](dev/lab/str_abi.h#L102-L128) for x86-64, from `memcpy` and `strlen` to `memmem` and `strstr`. It's faster than the alternatives in the [benchmarks below](#benchmarks-vs-glibc-243), and its [MIT license](LICENSE) lets you drop it straight into your own project.
+`str` implements [26 libc string and memory functions](dev/lab/str_abi.h#L102-L128) for x86-64, from `memcpy` and `strlen` to `memmem` and `strstr`. It's faster than the alternatives in the [benchmarks below](#benchmarks-vs-glibc-243), and its [MIT license](LICENSE) lets you drop it straight into your own project!
 
 The whole library fits in a single `libstr.a`, has no dependencies and makes no system calls. It works on Linux, FreeBSD and other x86-64 System V ELF targets. To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
 
-The project started with a search for faster `mem*` and `str*` routines for musl (BTW, my own statically linked linux with musl and str - https://github.com/pg83/ix). It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
+The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
+
+You can try musl and `str` together in [ix](https://github.com/pg83/ix), a statically linked Linux distribution by the same author.
 
 glibc was faster than every other library in the initial benchmarks. But its LGPL terms were a poor fit for the statically linked musl builds that started this whole project. And its x86-64 string routines alone take up about a megabyte of handwritten assembly.
 
-The first attempt at `str` used Clang and C intrinsics. Even with intrinsics, getting Clang to emit exactly the instructions you want is tricky. Скорость генерата плавала +-10% от разных версий clang! Sometimes the obvious way to write the code in C has undefined behavior. А некоторые идеи по ускорению clang не давал выразить вовсе.
+The first version of `str` used Clang and C intrinsics. Even with intrinsics, getting Clang to emit exactly the instructions you want is tricky. Just switching Clang versions could make the same code run 10% faster or slower! Sometimes the obvious way to write the code in C had undefined behavior. And some optimizations were impossible to express with intrinsics.
 
 So `str` got its own little SIMD language, [`.sk`](doc/language.md), and an [optimizing compiler](dev/opt/) written in pure Python. All 26 routines fit in about 120 KiB of `.sk`. The compiler emits ELF directly, so Python 3 is all you need to build `libstr.a`.
 
-Примеры оптимизаций, которые невозможны в clang, но возможны в SK:
- - functions call each other. Take the call to `strlen` in `strcat`. The compiler knows exactly which registers `strlen` clobbers, so `strcat` can skip some of the bookkeeping the SysV ABI would normally require.
+Here are three things the `.sk` compiler can do that Clang couldn't.
 
- - The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. clang вставляет его по делу и без дела.
+- When `strcat` calls `strlen`, the compiler knows exactly which registers `strlen` clobbers. That lets `strcat` skip some of the bookkeeping the SysV ABI would normally require.
+- Clang likes to insert `vzeroupper` whether you need it or not. The EVEX kernels in `str` stick to `ymm16..31` and `zmm16..31`, so they never need it.
+- A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
 
- - A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
-
-A few bugs turned up during development. Before trusting `str` in production, it seemed worth proving a few things about the code. And since the compiler can have bugs too, `str` uses Bitwuzla and Z3 to check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
+A few bugs turned up during development. Passing the tests didn't seem good enough for production, so `str` now comes with proofs of several important properties of the generated code! Since the compiler can have bugs too, Bitwuzla and Z3 check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
 
 - The loops for `memcpy`, `memmove`, `memset`, `memcmp` and `memchr` and the search kernels for `memmem` and `strstr` meet their specifications for arbitrary buffer lengths. They never read into an unmapped page or write outside the destination buffer. This includes overlapping moves, `rep` and non-temporal stores (`nt`, `nt2`).
 - The [Lean 4 proof](dev/proof/cft.lean) of the Critical Factorization Theorem behind Two-Way substring search covers all byte strings and uses no `sorry`.
@@ -30,7 +31,7 @@ A few bugs turned up during development. Before trusting `str` in production, it
 
 The library itself is pretty simple. The entry points handle short inputs inline. For larger inputs, each function has a handful of carefully tuned kernels to choose from. The interesting part is deciding which kernel to use and when to switch.
 
-glibc uses handwritten rules to set those thresholds. `str` learns them from benchmarks on 58 x86-64 CPUs covering 31 microarchitectures, from Westmere to Zen 5 and Granite Rapids.
+glibc uses handwritten rules to set those thresholds. `str` learns them from benchmarks! The training data comes from 58 x86-64 CPUs spanning 31 microarchitectures, from Westmere to Zen 5 and Granite Rapids.
 
 At startup, the dispatcher uses `CPUID` to find out which instructions are available, how big the L1, L2 and L3 caches are and how much L3 each thread gets. A [linear model with Tikhonov regularization](doc/dispatch-ml.md) uses that information to rank the kernels by buffer size. The dispatcher picks the kernels and the thresholds for that machine. There's no per-CPU tuning table to maintain.
 
