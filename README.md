@@ -136,7 +136,7 @@ strlen_evex512:
 
 ## Prior work
 
-In our measurements, the other libraries below were slower than glibc, so we report numerical comparisons only against glibc.
+In our measurements, the other libraries below were slower than glibc, so we report numerical comparisons here only against glibc.
 
 - [glibc (`sysdeps/x86_64/multiarch`)](https://sourceware.org/git/?p=glibc.git;a=tree;f=sysdeps/x86_64/multiarch): the reference hand-written x86-64 assembly suite with IFUNC dispatch, and our primary benchmark baseline.
 - [FreeBSD libc (`lib/libc/amd64/string`)](https://github.com/freebsd/freebsd-src/tree/main/lib/libc/amd64/string): BSD-licensed x86-64 SIMD string implementations using IFUNC dispatch.
@@ -144,6 +144,7 @@ In our measurements, the other libraries below were slower than glibc, so we rep
 - [Agner Fog's `asmlib`](https://www.agner.org/optimize/#asmlib): hand-tuned x86/x86-64 assembly library with CPUID dispatch and microarchitectural tuning across Intel and AMD generations.
 - [Go (`internal/bytealg` and `runtime`)](https://github.com/golang/go/tree/master/src/internal/bytealg): assembly implementations of `IndexByte`, `Equal`, `Compare`, and [`memmove_amd64.s`](https://github.com/golang/go/blob/master/src/runtime/memmove_amd64.s) with runtime CPU feature dispatch.
 - [BurntSushi/memchr](https://github.com/BurntSushi/memchr): Rust SIMD `memchr`, `memrchr`, and `memmem` implementations using SSE2 and AVX2 intrinsics with runtime feature detection.
+- [StringZilla](https://github.com/ashvardanian/StringZilla): C99 header-only SIMD string and memory library (SWAR, AVX2, AVX-512, NEON, SVE) with runtime dispatch; also selectable in our interactive fleet explorer.
 
 ## Scope and license
 
