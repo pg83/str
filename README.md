@@ -7,7 +7,7 @@
 
 The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
 
-glibc was faster than every other library in the initial benchmarks. Its x86-64 string routines take up about a megabyte of handwritten assembly under the LGPL. All 26 routines in `str` fit in about 120 KiB of [`.sk`](doc/language.md), a small language designed for writing SIMD code.
+glibc was faster than every other library in the initial benchmarks. But its x86-64 string routines take up about a megabyte of handwritten assembly under the LGPL (unacceptable for static linking with most of open source). All 26 routines in `str` fit in about 120 KiB of [`.sk`](doc/language.md), a small language designed for writing SIMD code.
 
 Getting Clang to emit exactly the instructions you want is tricky, especially when the obvious way to write the code in C has undefined behavior. So `str` comes with its own [optimizing compiler](dev/opt/). It's written in pure Python and emits ELF directly. Python 3 is all you need to build `libstr.a` (no `cc`, `as`, `ld` or LLVM).
 
