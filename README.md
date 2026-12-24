@@ -9,7 +9,7 @@ The project started with a search for faster `mem*` and `str*` routines for musl
 
 glibc was faster than every other library in the initial benchmarks. But its x86-64 string routines take up about a megabyte of handwritten assembly under the LGPL (unacceptable for static linking with most of open source). All 26 routines in `str` fit in about 120 KiB of [`.sk`](doc/language.md), a small language designed for writing SIMD code.
 
-Getting Clang to emit exactly the instructions you want is tricky, especially when the obvious way to write the code in C has undefined behavior. So `str` comes with its own [optimizing compiler](dev/opt/). It's written in pure Python and emits ELF directly. Python 3 is all you need to build `libstr.a`.
+Мы начали с clang + intrinsics, но Getting Clang to emit exactly the instructions you want is tricky, especially when the obvious way to write the code in C has undefined behavior. So `str` comes with its own [optimizing compiler](dev/opt/). It's written in pure Python and emits ELF directly. Python 3 is all you need to build `libstr.a`.
 
 Владение компилятором открывает кучу возможностей для оптимизации. Например, One advantage of compiling the whole library at once is that by the time the compiler gets to `strcat`, it knows exactly which registers `strlen` clobbers. That saves some of the usual SysV ABI overhead on internal calls. The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
 
