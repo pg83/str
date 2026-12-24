@@ -2,6 +2,9 @@
 
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![dependencies: 0](https://img.shields.io/badge/dependencies-0-2ea44f)
+![syscalls: 0](https://img.shields.io/badge/syscalls-0-2ea44f)
+[![Lean 4: 0 sorry](https://img.shields.io/badge/Lean_4-0_sorry-2ea44f)](dev/proof/cft.lean)
 
 `str` implements [26 libc string and memory functions](dev/lab/str_abi.h#L102-L128) for x86-64, from `memcpy` and `strlen` to `memmem` and `strstr`.
 
@@ -13,7 +16,7 @@
 - It runs on Linux, FreeBSD and other x86-64 System V ELF targets.
 - A [machine learning model](doc/dispatch-ml.md) tunes `str` at startup, even on CPUs it hasn't seen before.
 - Parts of `str` have [formal correctness proofs](dev/proof/README.md) using Lean 4, Z3 and Bitwuzla.
-- Did I mention что она быстрее альтернатив?!
+- Did I mention it's faster than the alternatives?!
 
 To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
 
