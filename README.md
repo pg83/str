@@ -9,25 +9,23 @@ The project started with a search for faster `mem*` and `str*` routines for musl
 
 glibc was faster than every other library in the initial benchmarks. But its x86-64 string routines take up about a megabyte of handwritten assembly under the LGPL (unacceptable for static linking with most of open source). All 26 routines in `str` fit in about 120 KiB of [`.sk`](doc/language.md), a small language designed for writing SIMD code.
 
-Getting Clang to emit exactly the instructions you want is tricky, especially when the obvious way to write the code in C has undefined behavior. So `str` comes with its own [optimizing compiler](dev/opt/). It's written in pure Python and emits ELF directly. Python 3 is all you need to build `libstr.a` (no `cc`, `as`, `ld` or LLVM).
+Getting Clang to emit exactly the instructions you want is tricky, especially when the obvious way to write the code in C has undefined behavior. So `str` comes with its own [optimizing compiler](dev/opt/). It's written in pure Python and emits ELF directly. Python 3 is all you need to build `libstr.a`.
 
-One advantage of compiling the whole library at once is that by the time the compiler gets to `strcat`, it knows exactly which registers `strlen` clobbers. That saves some of the usual SysV ABI overhead on internal calls. The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
+Владение компилятором открывает кучу возможностей для оптимизации. Например, One advantage of compiling the whole library at once is that by the time the compiler gets to `strcat`, it knows exactly which registers `strlen` clobbers. That saves some of the usual SysV ABI overhead on internal calls. The EVEX code sticks to `ymm16..31` and `zmm16..31`, so it never needs `vzeroupper`. A [`tail` call](strlen.sk#L56) compiles to a bare `jmp` or doesn't compile at all.
 
-A perfectly good `memcpy` can still be miscompiled. That's why `str` uses Bitwuzla and Z3 to check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
+В процессе разработки случилось какое-то количество багов, и я решил, что для прода это недостаточно хорошо. Поэтому мы доказали несколько важных свойство сгенеренного кода! That's why `str` uses Bitwuzla and Z3 to check the **linked x86-64 machine code**. CI also checks every instruction the decoder sees against `llvm-objdump`.
 
 - The loops for `memcpy`, `memmove`, `memset`, `memcmp` and `memchr` and the search kernels for `memmem` and `strstr` meet their specifications for arbitrary buffer lengths. They never read into an unmapped page or write outside the destination buffer. This includes overlapping moves, `rep` and non-temporal stores (`nt`, `nt2`).
 - The [Lean 4 proof](dev/proof/cft.lean) of the Critical Factorization Theorem behind Two-Way substring search covers all byte strings and uses no `sorry`.
 - For any values of `CPUID`, `XCR0` and `rdpid`, the dispatcher can't trigger an invalid opcode exception (`#UD`), divide by zero or read out of bounds.
 
-CI also [introduces bugs](dev/proof/dispatch.py#L1856-L1949) into copies of the binary. If the prover misses one, the test fails. See the [proof notes](dev/proof/README.md) for exact coverage.
+Бибилиотека устроена довольно просто - это короткие точки входа для inline обработки коротких входов, и fine tuned ядра для больших входов. glibc хардкодит пороги для таких ядер, а мы сделали лучше!
 
-At what size does `rep movsb` beat a vector loop? On some Intel CPUs even the model number won't tell you. It depends on which core you're running on.
+`str` has no per-CPU tuning table. It uses a [linear model with Tikhonov regularization](doc/dispatch-ml.md) trained on measurements from 58 x86-64 CPUs (31 microarchitectures, from Westmere to Zen 5 and Granite Rapids). At startup the dispatcher вычисляет несколько факторов `CPUID` to find out which instructions are available, how big L1, L2 and L3 are, and how much L3 each thread gets. Дальше регрессор ранжирует ядра и пороги для конкретной машины, и выбирает наилучшие.
 
-`str` has no per-CPU tuning table. It uses a [linear model with Tikhonov regularization](doc/dispatch-ml.md) trained on measurements from 58 x86-64 CPUs (31 microarchitectures, from Westmere to Zen 5 and Granite Rapids). At startup the dispatcher reads `CPUID` to find out which instructions are available, how big L1, L2 and L3 are, and how much L3 each thread gets. A little integer arithmetic picks the loops and the thresholds for `rep` and non-temporal stores.
+Мы гарантируем, что модель не переобучается, и умеет обобщать новые CPU. Для этого мы считаем, насколько плохо бы мы работали на конкретном CPU, если выбросить его из обучения, по всем ядрам для обучения.
 
-Even with an entire microarchitecture left out of training, the model's choices for large buffers on those CPUs came within 1.7% on average of the fastest measured implementation for each size class.
-
-On hybrid Intel CPUs, glibc keeps the implementation it chose at startup. `str` builds separate tables for P-cores and E-cores and uses `rdpid` to choose between them as the thread moves around. The difference shows up most clearly on the E-cores in the chart below.
+Еще одна наша крутая штука - мы имеем разный набор ядер для P/E cores, в отличие от glibc. On hybrid Intel CPUs, glibc keeps the implementation it chose at startup. `str` builds separate tables for P-cores and E-cores and uses `rdpid` to choose between them as the thread moves around. The difference shows up most clearly on the E-cores in the chart below.
 
 ## Benchmarks vs. glibc 2.43
 
