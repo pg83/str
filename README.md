@@ -3,9 +3,9 @@
 [![CI](https://github.com/pg83/str/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pg83/str/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`str` implements [26 libc string and memory functions](dev/lab/str_abi.h#L102-L128) for x86-64, from `memcpy` and `strlen` to `memmem` and `strstr`. The whole library fits in a single `libstr.a`, has no dependencies and makes no system calls. It fast, faster then alternatives, и вы можете невозбранно встроить ее в свой код, gjnjve xnj jyf bltn gjl gthvbccbdyjq kbwtypbtq!
+`str` implements [26 libc string and memory functions](dev/lab/str_abi.h#L102-L128) for x86-64, from `memcpy` and `strlen` to `memmem` and `strstr`. It's faster than the alternatives in the [benchmarks below](#benchmarks-vs-glibc-243), and its [MIT license](LICENSE) lets you drop it straight into your own project.
 
-It works on Linux, FreeBSD and other x86-64 System V ELF targets. To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
+The whole library fits in a single `libstr.a`, has no dependencies and makes no system calls. It works on Linux, FreeBSD and other x86-64 System V ELF targets. To try it without rebuilding your program, load `libstr.so` with `LD_PRELOAD`.
 
 The project started with a search for faster `mem*` and `str*` routines for musl. It's quite common for a program to spend 5–10% of its CPU time copying, scanning and zeroing memory. With slow implementations that figure can climb past 30%.
 
